@@ -24,7 +24,6 @@ const ERR: Record<string, string> = {
   WORKSPACE_NOT_OPEN: "工作区未打开",
   MACHINE_OFFLINE: "机器离线",
   CDP_NOT_READY: CDP_NOT_READY_COPY,
-  CHATGPT_TEXT_ONLY: "ChatGPT 这一版只派发文字",
 };
 
 function parseWorkspaces(raw: string | undefined): { workspaces: string[]; parseFailed: boolean } {
@@ -75,7 +74,7 @@ export function DispatchModal({
   const chatgpt = workspace.startsWith("chatgpt:") && workspace !== "chatgpt:monitor";
   const gptReady = !!selectedMachine?.chatgpt_workspaces?.some((item) => item.root === workspace && item.ready);
   const injectReady = chatgpt ? gptReady : selectedMachine?.cdp_ready === true;
-  const canDispatch = !!machineId && !!workspace && (!!prompt.trim() || files.length > 0) && !sending && injectReady && (!chatgpt || files.length === 0);
+  const canDispatch = !!machineId && !!workspace && (!!prompt.trim() || files.length > 0) && !sending && injectReady;
 
   const submitDispatch = () => {
     const text = promptRef.current?.value ?? prompt;
@@ -139,9 +138,6 @@ export function DispatchModal({
         )}
         {chatgpt && !injectReady && (
           <div className={`${UI_TYPE} text-destructive`}>ChatGPT 调试口没开，不能派发。</div>
-        )}
-        {chatgpt && files.length > 0 && (
-          <div className={`${UI_TYPE} text-destructive`}>ChatGPT 这一版只派发文字</div>
         )}
         <PromptSnippetBar
           snippets={snippets}

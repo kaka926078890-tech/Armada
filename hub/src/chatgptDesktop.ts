@@ -39,6 +39,7 @@ const COMPOSER_NAMES = new Set([
   "使用 ChatGPT Work",
   "随心输入",
   "与 Codex 协作",
+  "和 Codex 一起工作",
 ]);
 
 function onScreen(control: ChatgptControl): boolean {
@@ -84,7 +85,7 @@ export function boardTargets(controls: ChatgptControl[]): { root: string; label:
 }
 
 export function codexComposer(controls: ChatgptControl[]): boolean {
-  return controls.some((control) => onScreen(control) && (control.name === "随心输入" || control.name === "与 Codex 协作"));
+  return controls.some((control) => onScreen(control) && (control.name === "随心输入" || control.name === "与 Codex 协作" || control.name === "和 Codex 一起工作"));
 }
 
 export function inNormalArea(controls: ChatgptControl[]): boolean {
@@ -216,11 +217,15 @@ export function readRollout(jsonl: string): RolloutTurn[] {
     if (payload.type === "item_completed") {
       const item = payload.item as { type?: string; content?: { type?: string; text?: string }[] } | undefined;
       if (item?.type !== "UserMessage") continue;
-      const text = (item.content ?? [])
+      const rawText = (item.content ?? [])
         .filter((part) => part?.type === "text" && typeof part.text === "string")
         .map((part) => part.text as string)
         .join("\n")
         .trim();
+      const requestMarker = "\n## My request:\n";
+      const text = rawText.startsWith("# Files mentioned by the user:") && rawText.includes(requestMarker)
+        ? rawText.slice(rawText.lastIndexOf(requestMarker) + requestMarker.length).trim()
+        : rawText;
       if (text) turn.user = text;
       const at = Date.parse(String(row.timestamp ?? ""));
       if (Number.isFinite(at)) turn.at = at;

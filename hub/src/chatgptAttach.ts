@@ -22,11 +22,11 @@ type MachineLike = {
   chatgpt_port?: "absent" | "down" | "ready";
 };
 
-/** ChatGPT 列挂在本机。Cursor 在线时并进那一台；不在线时单独用本机行。Windows 不加。 */
+/** Codex 列挂在本机。Cursor 在线时并进同 OS 的本机行；不在线时单独用本机行。 */
 export function attachChatgpt<T extends MachineLike>(machines: T[], view: ChatgptMachineView, hostName: string): T[] {
   const withoutLocal = machines.filter((machine) => machine.id !== CHATGPT_LOCAL_MACHINE);
   if (view.port === "absent") return withoutLocal;
-  const local = withoutLocal.filter((machine) => machine.os.startsWith("darwin") && sameHost(machine.name, hostName));
+  const local = withoutLocal.filter((machine) => sameHost(machine.name, hostName));
   const online = local.find((machine) => machine.status === "online");
   const hostId = online?.id ?? CHATGPT_LOCAL_MACHINE;
   const targets: ChatgptTargetView[] = view.port === "ready"
@@ -34,7 +34,7 @@ export function attachChatgpt<T extends MachineLike>(machines: T[], view: Chatgp
     : [{ root: "chatgpt:monitor", label: "需要用监控启动", ready: false }];
   const rows = hostId === CHATGPT_LOCAL_MACHINE
     ? machines.map((machine) => machine.id === CHATGPT_LOCAL_MACHINE
-      ? { ...machine, status: "online", os: machine.os || "darwin", name: machine.name || hostName }
+      ? { ...machine, status: "online", os: machine.os || process.platform, name: machine.name || hostName }
       : machine)
     : withoutLocal;
   return rows.map((machine) => {

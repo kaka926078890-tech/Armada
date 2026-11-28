@@ -19,7 +19,15 @@ function start() {
     ...init,
     headers: { "content-type": "application/json", authorization: `Bearer ${hub!.token}`, ...(init?.headers ?? {}) },
   });
-  return { api };
+  const upload = async (name: string, text: string) => {
+    const form = new FormData();
+    form.append("file", new File([text], name, { type: "text/plain" }));
+    const res = await fetch(`http://127.0.0.1:${hub!.port}/api/blobs`, {
+      method: "POST", headers: { authorization: `Bearer ${hub!.token}` }, body: form,
+    });
+    return await res.json() as { blob?: { id: string } };
+  };
+  return { api, upload };
 }
 
 describe("chatgpt dispatch", () => {
@@ -49,6 +57,34 @@ describe("chatgpt dispatch", () => {
     });
     const body = await second.json() as { run: { status: string } };
     expect(body.run.status).toBe("queued");
+  });
+
+  test("dispatch stores a Codex file attachment and includes it in the claimed send", async () => {
+    const { api, upload } = start();
+    const file = await upload("armada-probe.txt", "ARMADA-ATTACHMENT-PROBE");
+    const res = await api("/api/runs", {
+      method: "POST",
+      body: JSON.stringify({ machineId: "m-1", workspaceRoot: "chatgpt:desk", prompt: "读取附件", attachmentIds: [file.blob!.id] }),
+    });
+    expect(res.status).toBe(201);
+    const body = await res.json() as { run: { id: string; attachments: string } };
+    expect(JSON.parse(body.run.attachments)).toEqual([file.blob!.id]);
+    expect(hub!.runs.claimChatgptSend()?.attachmentIds).toEqual([file.blob!.id]);
+  });
+
+  test("Codex follow-up accepts an attachment and records its id on the run", async () => {
+    const { api, upload } = start();
+    const file = await upload("armada-followup-probe.txt", "ARMADA-FOLLOWUP-ATTACHMENT");
+    hub!.db.query(
+      `INSERT INTO runs (id, machine_id, workspace_root, prompt, status, created_at, started_at, chatgpt_thread_id)
+       VALUES ('r-1','m-1','chatgpt:desk','hello','completed',?1,?1,'session-1')`,
+    ).run(Date.now());
+    const res = await api("/api/runs/r-1/followup", {
+      method: "POST",
+      body: JSON.stringify({ prompt: "读取续聊附件", attachmentIds: [file.blob!.id] }),
+    });
+    expect(res.status).toBe(200);
+    expect(JSON.parse(hub!.runs.get("r-1").attachments)).toEqual([file.blob!.id]);
   });
 
   test("the user line moves a dispatched card to running", () => {
@@ -95,16 +131,16 @@ describe("chatgpt dispatch", () => {
 });
 
 describe("attachChatgpt", () => {
-  test("the column hangs on the online local Mac, not Windows", () => {
+  test("the column hangs on the online local Windows machine", () => {
     const rows = attachChatgpt([
       { id: "win", name: "PF39WTSM", os: "win32-x64", status: "online" },
       { id: "mac", name: "appledeMacBook-Pro.local", os: "darwin-arm64", status: "online" },
       { id: "old", name: "appledeMacBook-Pro.local", os: "darwin-arm64", status: "offline" },
-    ], { port: "ready", targets: [{ root: "chatgpt:", label: "普通区" }] }, "appledeMacBook-Pro.local");
+    ], { port: "ready", targets: [{ root: "chatgpt:", label: "普通区" }] }, "PF39WTSM");
     const mac = rows.find((row) => row.id === "mac");
     const win = rows.find((row) => row.id === "win");
-    expect(mac?.chatgpt_workspaces).toEqual([{ root: "chatgpt:", label: "普通区", ready: true }]);
-    expect(win?.chatgpt_workspaces).toBeUndefined();
+    expect(mac?.chatgpt_workspaces).toBeUndefined();
+    expect(win?.chatgpt_workspaces).toEqual([{ root: "chatgpt:", label: "普通区", ready: true }]);
   });
 
   test("a down debug port is a monitor row, not a dispatch target", () => {

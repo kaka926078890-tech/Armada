@@ -6,13 +6,36 @@ import {
 } from "./chatgptAttach";
 import { boardTargets, inNormalArea, openWorkspace, parseChatgptRoot, sidebarThreadId } from "./chatgptDesktop";
 import { openCreateProject, prepareAndSend, prepareFollowup } from "./chatgptDrive";
-import { readFileSync } from "fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "fs";
+import { tmpdir } from "os";
 import {
   chatgptAppRunning, chatgptPortUp, connectChatgptPage, readRolloutFile, recentRolloutFiles, relaunchChatgptWithPort,
 } from "./chatgptCdp";
 import type { Registry } from "./registry";
 import type { RunService } from "./runs";
 import type { SseHub } from "./sse";
+import type { BlobStore } from "./blobs";
+
+function stageAttachments(blobs: BlobStore, ids: string[]): { dir: string; files: string[] } {
+  const dir = mkdtempSync(join(tmpdir(), "armada-codex-"));
+  const names = new Set<string>();
+  try {
+    const files = ids.map((id, index) => {
+      const blob = blobs.get(id);
+      if (!blob) throw new Error("CHATGPT_ATTACHMENT_MISSING");
+      let name = blob.name.replace(/[<>:\"/\\|?*\x00-\x1f]/g, "_").replace(/^\.+/, "").trim() || `file-${index + 1}`;
+      if (names.has(name.toLowerCase())) name = `${index + 1}-${name}`;
+      names.add(name.toLowerCase());
+      const path = join(dir, name);
+      writeFileSync(path, blob.bytes, { flag: "wx" });
+      return path;
+    });
+    return { dir, files };
+  } catch (err) {
+    rmSync(dir, { recursive: true, force: true });
+    throw err;
+  }
+}
 
 function readThreadBindings(): Record<string, unknown> | null {
   try {
@@ -31,12 +54,14 @@ export class ChatgptBridge {
   private ticking = false;
   private launching = false;
   private fingerprint = "";
+  private stagedByRun = new Map<string, { dir: string; createdAt: number }>();
 
   constructor(
     private db: Database,
     private runs: RunService,
     private registry: Registry,
     private sse: SseHub,
+    private blobs: BlobStore,
   ) {}
 
   view(): ChatgptMachineView {
@@ -86,7 +111,7 @@ export class ChatgptBridge {
 
   private ensureLocalRow(): void {
     const rows = this.registry.listMachines();
-    const local = rows.filter((machine) => machine.id !== CHATGPT_LOCAL_MACHINE && machine.os.startsWith("darwin") && sameHost(machine.name, hostname()));
+    const local = rows.filter((machine) => machine.id !== CHATGPT_LOCAL_MACHINE && sameHost(machine.name, hostname()));
     if (local.some((machine) => machine.status === "online")) {
       this.db.query("UPDATE machines SET status='offline', open_workspaces='[]' WHERE id=?1 AND status!='offline'")
         .run(CHATGPT_LOCAL_MACHINE);
@@ -95,9 +120,9 @@ export class ChatgptBridge {
     const now = Date.now();
     this.db.query(
       `INSERT INTO machines (id, name, os, open_workspaces, status, last_seen_at)
-       VALUES (?1,?2,'darwin','[]','online',?3)
-       ON CONFLICT(id) DO UPDATE SET status='online', last_seen_at=?3, name=?2`,
-    ).run(CHATGPT_LOCAL_MACHINE, hostname(), now);
+       VALUES (?1,?2,?4,'[]','online',?3)
+       ON CONFLICT(id) DO UPDATE SET status='online', last_seen_at=?3, name=?2, os=?4`,
+    ).run(CHATGPT_LOCAL_MACHINE, hostname(), now, process.platform);
   }
 
   private async tick(): Promise<void> {
@@ -131,12 +156,21 @@ export class ChatgptBridge {
 
   private async feedRollouts(): Promise<void> {
     const active = this.runs.activeChatgptRuns();
-    if (!active.length) return;
-    const files = recentRolloutFiles(join(homedir(), ".codex", "sessions"), Date.now() - 10 * 60 * 1000);
-    for (const file of files) {
-      const jsonl = readRolloutFile(file);
-      if (!jsonl) continue;
-      for (const run of active) this.runs.noteChatgptRollout(run.id, jsonl);
+    if (active.length) {
+      const files = recentRolloutFiles(join(homedir(), ".codex", "sessions"), Date.now() - 10 * 60 * 1000);
+      for (const file of files) {
+        const jsonl = readRolloutFile(file);
+        if (!jsonl) continue;
+        for (const run of active) this.runs.noteChatgptRollout(run.id, jsonl);
+      }
+    }
+    const now = Date.now();
+    for (const [runId, staged] of this.stagedByRun) {
+      const run = this.runs.get(runId);
+      if (!run || ["completed", "error", "cancelled", "unknown"].includes(run.status) || now - staged.createdAt > 30 * 60 * 1000) {
+        rmSync(staged.dir, { recursive: true, force: true });
+        this.stagedByRun.delete(runId);
+      }
     }
   }
 
@@ -186,17 +220,23 @@ export class ChatgptBridge {
     const run = this.runs.claimChatgptSend();
     if (!run) return;
     let page;
+    let stagedDir: string | null = null;
     try {
       page = await connectChatgptPage();
+      const staged = run.attachmentIds.length ? stageAttachments(this.blobs, run.attachmentIds) : { dir: "", files: [] };
+      stagedDir = staged.dir || null;
       if (run.chatgpt_thread_id) {
-        await prepareFollowup(page, run.chatgpt_thread_id, sidebarThreadId(readThreadBindings(), run.chatgpt_thread_id), run.prompt);
+        await prepareFollowup(page, run.chatgpt_thread_id, sidebarThreadId(readThreadBindings(), run.chatgpt_thread_id), run.prompt, staged.files);
       } else {
-        await prepareAndSend(page, run.workspace_root, run.prompt);
+        await prepareAndSend(page, run.workspace_root, run.prompt, staged.files);
       }
+      if (stagedDir) this.stagedByRun.set(run.id, { dir: stagedDir, createdAt: Date.now() });
+      stagedDir = null;
     } catch (err) {
       const code = err instanceof Error && err.message.startsWith("CHATGPT_") ? err.message : "CHATGPT_SEND_FAILED";
       this.runs.failChatgpt(run.id, code);
     } finally {
+      if (stagedDir) rmSync(stagedDir, { recursive: true, force: true });
       page?.close();
     }
   }

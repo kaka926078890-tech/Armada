@@ -561,18 +561,18 @@ export class RunService {
     return !!row;
   }
 
-  claimChatgptSend(): { id: string; workspace_root: string; prompt: string; chatgpt_thread_id: string | null } | null {
+  claimChatgptSend(): { id: string; workspace_root: string; prompt: string; chatgpt_thread_id: string | null; attachmentIds: string[] } | null {
     if (this.db.query(
       `SELECT id FROM runs WHERE workspace_root LIKE 'chatgpt:%' AND status='binding' LIMIT 1`,
     ).get()) return null;
     const row = this.db.query(
-      `SELECT id, workspace_root, prompt, chatgpt_thread_id, status FROM runs
+      `SELECT id, workspace_root, prompt, attachments, chatgpt_thread_id, status FROM runs
        WHERE workspace_root LIKE 'chatgpt:%' AND status IN ('queued','dispatched')
        ORDER BY CASE status WHEN 'dispatched' THEN 0 ELSE 1 END, dispatch_seq ASC LIMIT 1`,
-    ).get() as { id: string; workspace_root: string; prompt: string; chatgpt_thread_id: string | null } | null;
+    ).get() as { id: string; workspace_root: string; prompt: string; attachments: string; chatgpt_thread_id: string | null } | null;
     if (!row) return null;
     this.setStatus(row.id, "binding", { started_at: Date.now(), queued_at: null }, "chatgpt");
-    return row;
+    return { ...row, attachmentIds: parseAttachmentIds(row.attachments) };
   }
 
   failChatgpt(runId: string, reason: string): void {
@@ -593,18 +593,25 @@ export class RunService {
     if (!m || m.status !== "online") return { error: "MACHINE_OFFLINE" };
     if (!this.chatgptRoots.has(workspaceRoot)) return { error: "WORKSPACE_NOT_OPEN" };
     const attachmentIds = opts.attachmentIds ?? [];
-    if (attachmentIds.length) return { error: "CHATGPT_TEXT_ONLY" };
-    if (!normalizePrompt(prompt)) return { error: "EMPTY_PROMPT" };
+    if (this.blobs && attachmentIds.length) {
+      const checked = this.blobs.metas(attachmentIds);
+      if (checked.error) return { error: checked.error, status: checked.status };
+    } else if (attachmentIds.length && !this.blobs) {
+      return { error: "ATTACHMENT_NOT_FOUND" };
+    }
+    if (!normalizePrompt(prompt) && attachmentIds.length === 0) return { error: "EMPTY_PROMPT" };
     if (this.countOccupying(machineId) >= this.limits.maxPerMachine) return { error: "RUN_LIMIT" };
     if (this.countOccupying(machineId, workspaceRoot) >= this.limits.maxPerWorkspace) return { error: "RUN_LIMIT" };
-    if (this.hasPromptCollision(machineId, workspaceRoot, prompt, [])) return { error: "PROMPT_COLLISION" };
+    if (this.hasPromptCollision(machineId, workspaceRoot, prompt, attachmentIds)) return { error: "PROMPT_COLLISION" };
     const nextSeq = this.nextDispatchSeq(machineId);
     const id = `r-${randomUUID()}`;
     const status = this.chatgptSendBusy(machineId) ? "queued" : "dispatched";
     const now = Date.now();
+    const attachmentsJson = JSON.stringify(attachmentIds);
     this.db.query(`INSERT INTO runs (id, machine_id, window_id, workspace_root, prompt, status, conversation_id, parent_run_id, created_at, queued_at, dispatch_seq, attachments)
-                   VALUES (?1,?2,NULL,?3,?4,?5,NULL,NULL,?6,?7,?8,'[]')`)
-      .run(id, machineId, workspaceRoot, prompt, status, now, status === "queued" ? now : null, nextSeq);
+                   VALUES (?1,?2,NULL,?3,?4,?5,NULL,NULL,?6,?7,?8,?9)`)
+      .run(id, machineId, workspaceRoot, prompt, status, now, status === "queued" ? now : null, nextSeq, attachmentsJson);
+    this.blobs?.syncRefsFromRuns();
     this.audit("operator", "run.create", id, { machineId, workspaceRoot, via: "chatgpt", status });
     const queuePosition = status === "queued"
       ? (this.db.query(`SELECT COUNT(*) AS n FROM runs WHERE machine_id=?1 AND status='queued' AND dispatch_seq<=?2`).get(machineId, nextSeq) as { n: number }).n
@@ -1622,10 +1629,18 @@ export class RunService {
     attachmentIds: string[],
   ): { error?: string; run?: any } {
     if (!run.chatgpt_thread_id) return { error: "NO_CONVERSATION" };
-    if (attachmentIds.length) return { error: "CHATGPT_TEXT_ONLY" };
-    if (!normalizePrompt(prompt)) return { error: "EMPTY_PROMPT" };
+    if (this.blobs && attachmentIds.length) {
+      const checked = this.blobs.metas(attachmentIds);
+      if (checked.error) return { error: checked.error };
+    } else if (attachmentIds.length && !this.blobs) {
+      return { error: "ATTACHMENT_NOT_FOUND" };
+    }
+    if (!normalizePrompt(prompt) && attachmentIds.length === 0) return { error: "EMPTY_PROMPT" };
     if (["dispatched", "binding", "queued", "running"].includes(run.status)) return { error: "CONVERSATION_BUSY" };
-    this.db.query("UPDATE runs SET chatgpt_turn_id=NULL, prompt=?1 WHERE id=?2").run(prompt, run.id);
+    this.db.query("UPDATE runs SET chatgpt_turn_id=NULL, prompt=?1, attachments=?2 WHERE id=?3")
+      .run(prompt, JSON.stringify(attachmentIds), run.id);
+    this.blobs?.syncRefsFromRuns();
+    this.recordFollowupPrompt(run, prompt, attachmentIds);
     this.noteAlertPrompt(run.id, prompt);
     const status = this.chatgptSendBusy(run.machine_id) ? "queued" : "dispatched";
     const now = Date.now();

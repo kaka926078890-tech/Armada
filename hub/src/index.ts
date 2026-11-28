@@ -59,7 +59,7 @@ export function createServer(opts: { port?: number; hostname?: string; home?: st
   if (stored?.ok) blobs.setMaxAttachments(stored.prefs.maxAttachments);
   const tickets = new JoinTickets(db);
   const runs = new RunService(db, registry, sse, { limits, blobs });
-  const chatgpt = new ChatgptBridge(db, runs, registry, sse);
+  const chatgpt = new ChatgptBridge(db, runs, registry, sse, blobs);
   const fileBroker = new WorkspaceFileBroker(opts.fileReadTimeoutMs);
   const vsixDirs = opts.vsixSearchDirs ?? vsixPackSearchDirs(process.cwd());
   const packPresent = () => findVsixPack(REQUIRED_EXTENSION_VERSION, vsixDirs) != null;
