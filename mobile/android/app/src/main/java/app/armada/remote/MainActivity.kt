@@ -81,7 +81,6 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalConfiguration
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLifecycleOwner
@@ -646,7 +645,7 @@ fun WorkspaceScreen(vm: SessionVm, state: UiState, workspace: WorkspaceDto, onBa
             IosTextField(
                 value = query,
                 onValueChange = { query = it },
-                placeholder = "搜索标题、最初或最近的提示词",
+                placeholder = "搜索派发或最近的提示词",
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
                 maxLines = 1,
             )
@@ -719,17 +718,11 @@ fun WorkspaceScreen(vm: SessionVm, state: UiState, workspace: WorkspaceDto, onBa
 
 @Composable
 fun RunRow(run: RunDto, unread: Boolean) {
-    val cap = when {
-        run.pendingAsk != null && run.status == "running" -> "待处理"
-        run.queuedOutbound.isNotEmpty() -> "队列 ${run.queuedOutbound.size}"
-        run.heldOutbound.isNotEmpty() -> "等待注入"
-        else -> statusLabel(run.status)
-    }
-    val badgeColor = when {
+    val statusColor = when {
         run.pendingAsk != null -> StatusRed
         unread && run.status == "completed" -> StatusGreen
         unread && run.status in setOf("error", "aborted", "unknown") -> StatusRed
-        else -> statusColor(run.status)
+        else -> MaterialTheme.colorScheme.onSurfaceVariant
     }
     val chrome = when (runRowChrome(run, unread)) {
         RowChrome.Green -> StatusGreen
@@ -738,59 +731,53 @@ fun RunRow(run: RunDto, unread: Boolean) {
     }
     val elapsed = boardCardElapsed(run.updatedAt, System.currentTimeMillis())
     Row(Modifier.height(IntrinsicSize.Min), verticalAlignment = Alignment.Top) {
-        Box(
-            Modifier
-                .width(3.dp)
-                .fillMaxHeight()
-                .background(chrome),
-        )
-        Spacer(Modifier.width(12.dp))
-        Column(Modifier.weight(1f)) {
-            Text(run.cardHeadline, maxLines = 3, fontSize = 14.sp, fontWeight = FontWeight.Medium)
-            if (run.promptLines.latest.isNotEmpty()) {
+        Box(Modifier.width(3.dp).fillMaxHeight().background(chrome))
+        Column(Modifier.weight(1f).padding(start = 12.dp)) {
+        Row(verticalAlignment = Alignment.Top) {
+            Text(
+                run.cardHeadline,
+                maxLines = 3,
+                fontSize = 15.sp,
+                fontWeight = FontWeight.Medium,
+                lineHeight = 21.sp,
+                modifier = Modifier.weight(1f),
+            )
+            if (elapsed != null) {
+                Spacer(Modifier.width(8.dp))
                 Text(
-                    "最近 ${run.promptLines.latest}",
-                    maxLines = 3,
+                    elapsed,
                     fontSize = 12.sp,
+                    fontWeight = FontWeight.Medium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(top = 4.dp),
                 )
             }
-            if (run.promptLines.original.isNotEmpty()) {
-                Text(
-                    "最初 ${run.promptLines.original}",
-                    maxLines = 2,
-                    fontSize = 12.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(top = 2.dp),
-                )
+        }
+        if (run.promptLines.latest.isNotEmpty()) {
+            Text(
+                "最近 ${run.promptLines.latest}",
+                maxLines = 2,
+                fontSize = 13.sp,
+                lineHeight = 18.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(top = 4.dp),
+            )
+        }
+        Row(
+            Modifier.padding(top = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (run.pendingAsk != null || unread) {
+                Box(Modifier.size(6.dp).clip(CircleShape).background(statusColor))
+                Spacer(Modifier.width(6.dp))
             }
-            Row(
-                Modifier.padding(top = 8.dp).fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                if (unread) {
-                    Box(
-                        Modifier.size(6.dp).clip(CircleShape)
-                            .background(if (run.status == "completed" && run.pendingAsk == null) StatusGreen else StatusRed),
-                    )
-                    Spacer(Modifier.width(6.dp))
-                }
-                Text(
-                    cap,
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = badgeColor,
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(50))
-                        .background(badgeColor.copy(alpha = 0.14f))
-                        .padding(horizontal = 7.dp, vertical = 3.dp),
-                )
-                Spacer(Modifier.weight(1f))
-                if (elapsed != null) {
-                    Text(elapsed, fontSize = 12.sp, fontWeight = FontWeight.Medium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-            }
+            Text(
+                taskStatusLine(run),
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Medium,
+                color = statusColor,
+                maxLines = 1,
+            )
+        }
         }
     }
 }
@@ -1154,13 +1141,20 @@ fun RunDetailScreen(vm: SessionVm, state: UiState, runId: String, onBack: () -> 
             else {
                 err?.let { Text(it, color = StatusRed) }
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(r.cardHeadline, fontSize = 14.sp, fontWeight = FontWeight.Medium, maxLines = 3, modifier = Modifier.weight(1f))
-                    Spacer(Modifier.width(8.dp))
                     Text(
-                        statusLabel(r.status),
+                        taskStatusLine(r),
                         fontSize = 12.sp,
-                        color = if (r.isLive) StatusBlue else MaterialTheme.colorScheme.onSurfaceVariant,
+                        fontWeight = FontWeight.Medium,
+                        color = when {
+                            r.pendingAsk != null -> StatusRed
+                            r.isLive -> StatusBlue
+                            else -> MaterialTheme.colorScheme.onSurfaceVariant
+                        },
+                        modifier = Modifier.weight(1f),
                     )
+                    boardCardElapsed(r.updatedAt, System.currentTimeMillis())?.let { elapsed ->
+                        Text(elapsed, fontSize = 12.sp, fontWeight = FontWeight.Medium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
                 }
                 val ws = r.let { runDto -> state.workspaces.firstOrNull { it.machineId == runDto.machineId && it.workspaceRoot == runDto.workspaceRoot } }
                 Text(
@@ -1170,15 +1164,11 @@ fun RunDetailScreen(vm: SessionVm, state: UiState, runId: String, onBack: () -> 
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
-                if (r.promptLines.latest.isNotEmpty()) {
-                    Text("最近 ${r.promptLines.latest}", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-                if (r.promptLines.original.isNotEmpty()) {
-                    Text("最初 ${r.promptLines.original}", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
+                DetailPromptCard("派发", dispatchBody(r))
+                val recent = recentBody(r, chatReady, chatTurns)
+                if (recent.isNotEmpty()) DetailPromptCard("最近", recent)
                 r.displayError?.let { Text(operatorMessage(it), color = StatusRed) }
                 if (slot?.canInject == false && r.displayError != "CDP_NOT_READY") Text(operatorMessage("CDP_NOT_READY"), color = StatusRed)
-                if (chatReady) DetailPromptCard(detailUserPrompt(r.prompt, chatTurns))
                 DetailReplyBlock(r.finalText, r.isLive, onOpenFile)
                 Text(
                     "查看对话记录",
@@ -1228,30 +1218,44 @@ fun RunDetailScreen(vm: SessionVm, state: UiState, runId: String, onBack: () -> 
 }
 
 @Composable
-fun DetailPromptCard(text: String) {
+fun DetailPromptCard(label: String, text: String) {
     var contentH by remember(text) { mutableFloatStateOf(40f) }
     var expanded by remember(text) { mutableStateOf(false) }
     val overflows = contentH > DETAIL_PROMPT_MAX_HEIGHT
     val shown = if (expanded) maxOf(contentH, 24f) else detailPromptShownHeight(contentH)
     val bubble = LocalIosPalette.current.secondary
-    val screenWidthDp = LocalConfiguration.current.screenWidthDp
-    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-        Column(
-            Modifier.width(screenWidthDp.dp * 0.78f).clip(RoundedCornerShape(16.dp)).background(bubble).padding(horizontal = 14.dp, vertical = 8.dp),
-            horizontalAlignment = Alignment.End,
-        ) {
+    Column(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(bubble).padding(12.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(label, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Spacer(Modifier.weight(1f))
             if (overflows) BarButton(if (expanded) "收起" else "展开", compact = true) { expanded = !expanded }
-            Box(Modifier.fillMaxWidth().height(shown.dp)) {
-                MarkdownFrame(text, heightDp = maxOf(contentH, 24f), onHeight = { contentH = it })
-                if (overflows && !expanded) {
-                    Box(
-                        Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(28.dp)
-                            .background(Brush.verticalGradient(listOf(bubble.copy(alpha = 0f), bubble))),
-                    )
-                }
+        }
+        Spacer(Modifier.height(8.dp))
+        Box(Modifier.fillMaxWidth().height(shown.dp)) {
+            MarkdownFrame(text, heightDp = maxOf(contentH, 24f), onHeight = { contentH = it })
+            if (overflows && !expanded) {
+                Box(
+                    Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(28.dp)
+                        .background(Brush.verticalGradient(listOf(bubble.copy(alpha = 0f), bubble))),
+                )
             }
         }
     }
+}
+
+private fun dispatchBody(run: RunDto): String {
+    val raw = run.prompt.trim()
+    return if (raw.isEmpty()) run.cardHeadline else run.prompt
+}
+
+private fun recentBody(run: RunDto, chatReady: Boolean, turns: List<ChatTurnDto>): String {
+    if (chatReady) {
+        val follow = detailFollowupPrompt(run.prompt, turns)
+        if (follow.isNotEmpty()) return follow
+    }
+    return run.promptLines.latest
 }
 
 @Composable
@@ -1777,6 +1781,16 @@ fun SnippetEditSheet(
             }
         }
     }
+}
+
+fun taskStatusLine(run: RunDto): String = when {
+    run.pendingAsk != null && run.status == "running" -> "待处理"
+    run.heldOutbound.isNotEmpty() -> "等待打进 Composer"
+    run.queuedOutbound.isNotEmpty() -> "队列 ${run.queuedOutbound.size}"
+    run.status == "binding" -> "正在接上这次对话"
+    run.status == "dispatched" || run.status == "created" -> "已写好，等这台电脑发出"
+    run.status == "queued" -> "排队中"
+    else -> statusLabel(run.status)
 }
 
 fun statusLabel(status: String) = when (status) {

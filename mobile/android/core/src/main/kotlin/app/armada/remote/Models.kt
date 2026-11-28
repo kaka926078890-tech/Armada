@@ -109,6 +109,13 @@ fun detailUserPrompt(cardPrompt: String, turns: List<ChatTurnDto>): String {
     return if (last.isNotEmpty()) last else cardPrompt
 }
 
+/** 详情里单独露出的续聊。和派发相同就不重复。 */
+fun detailFollowupPrompt(dispatch: String, turns: List<ChatTurnDto>): String {
+    val last = turns.lastOrNull { it.role == "user" }?.text?.trim().orEmpty()
+    if (last.isEmpty() || flatPrompt(last) == flatPrompt(dispatch)) return ""
+    return last
+}
+
 fun runDisplayTitle(title: String?, prompt: String, attachmentCount: Int): String {
     val named = title?.trim().orEmpty()
     if (named.isNotEmpty()) return named
@@ -123,7 +130,14 @@ data class CardPromptLines(val latest: String, val original: String)
 
 private val PENDING_OUTBOUND = setOf("injecting", "queued", "steered", "held")
 
-/** 卡片主文案。有续聊就用最近一句，否则才用标题或第一句。 */
+private fun latestOperatorPrompt(alertPrompt: String?, outbound: List<OutboundDto>?): String {
+    val pending = outbound.orEmpty().asReversed().firstOrNull {
+        it.state in PENDING_OUTBOUND && flatPrompt(it.prompt).isNotEmpty()
+    }
+    return flatPrompt(pending?.prompt).ifEmpty { flatPrompt(alertPrompt) }
+}
+
+/** 卡片主文案是派发时的 prompt。续聊不盖住这句，方便和锁屏对上。 */
 fun runCardHeadline(
     title: String?,
     prompt: String,
@@ -131,15 +145,12 @@ fun runCardHeadline(
     outbound: List<OutboundDto>?,
     attachmentCount: Int,
 ): String {
-    val pending = outbound.orEmpty().asReversed().firstOrNull {
-        it.state in PENDING_OUTBOUND && flatPrompt(it.prompt).isNotEmpty()
-    }
-    val latest = flatPrompt(pending?.prompt).ifEmpty { flatPrompt(alertPrompt) }
-    if (latest.isNotEmpty()) return latest
+    val dispatch = flatPrompt(prompt)
+    if (dispatch.isNotEmpty()) return dispatch
     return runDisplayTitle(title, prompt, attachmentCount)
 }
 
-/** 主文案已经是最近一句。这里只在第一句不同时露出最初。 */
+/** 和派发不同的最近一句。相同则留空，避免重复。 */
 fun cardPromptLines(
     title: String?,
     prompt: String,
@@ -148,9 +159,9 @@ fun cardPromptLines(
     attachmentCount: Int,
 ): CardPromptLines {
     val headline = flatPrompt(runCardHeadline(title, prompt, alertPrompt, outbound, attachmentCount))
-    val originalRaw = flatPrompt(prompt)
-    val original = if (originalRaw.isNotEmpty() && originalRaw != headline) originalRaw else ""
-    return CardPromptLines("", original)
+    val latestRaw = latestOperatorPrompt(alertPrompt, outbound)
+    val latest = if (latestRaw.isNotEmpty() && latestRaw != headline) latestRaw else ""
+    return CardPromptLines(latest, "")
 }
 
 fun runMatchesPromptQuery(run: RunDto, query: String): Boolean {

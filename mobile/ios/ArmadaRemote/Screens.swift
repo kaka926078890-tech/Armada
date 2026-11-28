@@ -94,16 +94,16 @@ func fleetClusters(_ slots: [WorkspaceDTO]) -> [FleetCluster] {
     return out
 }
 
-func fleetSlotTitle(_ slot: WorkspaceDTO) -> String {
-    let label = slot.label.trimmingCharacters(in: .whitespacesAndNewlines)
-    if !label.isEmpty { return label }
-    return slot.workspaceRoot.split { $0 == "/" || $0 == "\\" }.map(String.init).last ?? slot.workspaceRoot
-}
-
 func hubEdge(_ color: Color?, hub: Hub.Palette) -> Color {
     if color == .red { return hub.destructive }
     if color == .green { return Hub.done }
     return .clear
+}
+
+func fleetSlotTitle(_ slot: WorkspaceDTO) -> String {
+    let label = slot.label.trimmingCharacters(in: .whitespacesAndNewlines)
+    if !label.isEmpty { return label }
+    return slot.workspaceRoot.split { $0 == "/" || $0 == "\\" }.map(String.init).last ?? slot.workspaceRoot
 }
 
 enum AppRoute: Hashable {
@@ -185,6 +185,19 @@ func statusLabel(_ status: String) -> String {
     case "cancelled": return "已取消"
     case "error", "aborted", "unknown": return "异常"
     default: return status
+    }
+}
+
+/// 卡片底部那一行。措辞和桌面看板的状态句一致，不抢派发正文。
+func taskStatusLine(_ run: RunDTO) -> String {
+    if run.pendingAsk != nil && run.status == "running" { return "待处理" }
+    if !run.heldOutbound.isEmpty { return "等待打进 Composer" }
+    if !run.queuedOutbound.isEmpty { return "队列 \(run.queuedOutbound.count)" }
+    switch run.status {
+    case "binding": return "正在接上这次对话"
+    case "dispatched", "created": return "已写好，等这台电脑发出"
+    case "queued": return "排队中"
+    default: return statusLabel(run.status)
     }
 }
 
@@ -319,64 +332,58 @@ struct RunRow: View {
             Rectangle()
                 .fill(hubEdge(runRowChrome(run, unread: unread), hub: hub))
                 .frame(width: 3)
-            VStack(alignment: .leading, spacing: 8) {
+            VStack(alignment: .leading, spacing: 0) {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
                 Text(run.cardHeadline)
-                    .font(.system(size: 14, weight: .medium))
+                    .font(.system(size: 15, weight: .medium))
                     .foregroundStyle(hub.foreground)
                     .lineLimit(3)
+                    .lineSpacing(2)
                     .multilineTextAlignment(.leading)
-                if !run.promptLines.latest.isEmpty {
-                    Text("最近 \(run.promptLines.latest)")
-                        .font(.system(size: 12))
-                        .foregroundStyle(hub.mutedForeground)
-                        .lineLimit(3)
-                        .multilineTextAlignment(.leading)
-                }
-                if !run.promptLines.original.isEmpty {
-                    Text("最初 \(run.promptLines.original)")
-                        .font(.system(size: 12))
-                        .foregroundStyle(hub.mutedForeground)
-                        .lineLimit(2)
-                        .multilineTextAlignment(.leading)
-                }
-                HStack(spacing: 6) {
-                    if unread {
-                        Circle()
-                            .fill(run.status == "completed" && run.pendingAsk == nil ? Hub.done : hub.destructive)
-                            .frame(width: 6, height: 6)
-                    }
-                    Text(caption)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                if let elapsed = boardCardElapsed(updatedAt: run.updatedAt, now: now) {
+                    Text(elapsed)
                         .font(.system(size: 12, weight: .medium))
-                        .foregroundStyle(badgeForeground)
-                        .padding(.horizontal, 7)
-                        .padding(.vertical, 3)
-                        .background(badgeForeground.opacity(0.14), in: Capsule())
-                    Spacer(minLength: 8)
-                    if let elapsed = boardCardElapsed(updatedAt: run.updatedAt, now: now) {
-                        Text(elapsed)
-                            .font(.system(size: 12, weight: .medium))
-                            .foregroundStyle(hub.mutedForeground)
-                            .monospacedDigit()
-                    }
+                        .foregroundStyle(hub.mutedForeground)
+                        .monospacedDigit()
                 }
+            }
+            if !run.promptLines.latest.isEmpty {
+                Text("最近 \(run.promptLines.latest)")
+                    .font(.system(size: 13))
+                    .foregroundStyle(hub.mutedForeground)
+                    .lineLimit(2)
+                    .lineSpacing(1)
+                    .multilineTextAlignment(.leading)
+                    .padding(.top, 4)
+            }
+            HStack(spacing: 6) {
+                if showsDot {
+                    Circle()
+                        .fill(statusForeground)
+                        .frame(width: 6, height: 6)
+                }
+                Text(taskStatusLine(run))
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(statusForeground)
+                    .lineLimit(1)
+            }
+            .padding(.top, 8)
             }
             .padding(.leading, 12)
             .padding(.vertical, 2)
         }
     }
 
-    private var caption: String {
-        if run.pendingAsk != nil && run.status == "running" { return "待处理" }
-        if !run.queuedOutbound.isEmpty { return "队列 \(run.queuedOutbound.count)" }
-        if !run.heldOutbound.isEmpty { return "等待注入" }
-        return statusLabel(run.status)
+    private var showsDot: Bool {
+        run.pendingAsk != nil || unread
     }
 
-    private var badgeForeground: Color {
+    private var statusForeground: Color {
         if run.pendingAsk != nil { return hub.destructive }
         if unread && run.status == "completed" { return Hub.done }
         if unread && ["error", "aborted", "unknown"].contains(run.status) { return hub.destructive }
-        return statusColor(run.status, hub: hub)
+        return hub.mutedForeground
     }
 }
 
@@ -779,7 +786,7 @@ struct WorkspaceHome: View {
                 .padding(.horizontal, 16)
                 .padding(.vertical, 10)
             }
-            TextField("搜索标题、最初或最近的提示词", text: $query)
+            TextField("搜索派发或最近的提示词", text: $query)
                 .textFieldStyle(.plain)
                 .font(.system(size: 14))
                 .padding(.horizontal, 12)
@@ -1312,6 +1319,7 @@ struct DispatchSheet: View {
 }
 
 struct DetailPromptCard: View {
+    let label: String
     let text: String
     @Binding var contentHeight: CGFloat
     @State private var expanded = false
@@ -1323,37 +1331,40 @@ struct DetailPromptCard: View {
     }
 
     var body: some View {
-        HStack(alignment: .top, spacing: 0) {
-            Spacer(minLength: 0)
-            VStack(alignment: .trailing, spacing: 6) {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .center, spacing: 8) {
+                Text(label)
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(hub.mutedForeground)
+                Spacer(minLength: 8)
                 if overflows {
                     VolumeButton(title: expanded ? "收起" : "展开", kind: .quiet, compact: true, expand: false) {
                         withAnimation(.easeInOut(duration: 0.2)) { expanded.toggle() }
                     }
                 }
-                MarkdownWebView(text: text, height: $contentHeight)
-                    .frame(height: shownHeight, alignment: .top)
-                    .frame(maxWidth: .infinity, alignment: .topLeading)
-                    .clipped()
-                    .overlay(alignment: .bottom) {
-                        if overflows && !expanded {
-                            LinearGradient(
-                                colors: [
-                                    hub.muted.opacity(0.0),
-                                    hub.muted,
-                                ],
-                                startPoint: .top,
-                                endPoint: .bottom
-                            )
-                            .frame(height: 28)
-                            .allowsHitTesting(false)
-                        }
-                    }
             }
-            .padding(12)
-            .background(hub.muted, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-            .containerRelativeFrame(.horizontal) { width, _ in width * 0.78 }
+            MarkdownWebView(text: text, height: $contentHeight)
+                .frame(height: shownHeight, alignment: .top)
+                .frame(maxWidth: .infinity, alignment: .topLeading)
+                .clipped()
+                .overlay(alignment: .bottom) {
+                    if overflows && !expanded {
+                        LinearGradient(
+                            colors: [
+                                hub.muted.opacity(0.0),
+                                hub.muted,
+                            ],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        )
+                        .frame(height: 28)
+                        .allowsHitTesting(false)
+                    }
+                }
         }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(hub.muted, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
         .onChange(of: text) { _, _ in expanded = false }
     }
 }
@@ -1385,6 +1396,14 @@ func detailUserPrompt(cardPrompt: String, turns: [ChatTurnDTO]) -> String {
     return last.isEmpty ? cardPrompt : last
 }
 
+/// 详情里单独露出的续聊。和派发相同就不重复。
+func detailFollowupPrompt(dispatch: String, turns: [ChatTurnDTO]) -> String {
+    let last = turns.last { $0.role == "user" }?.text
+        .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+    if last.isEmpty || flatPrompt(last) == flatPrompt(dispatch) { return "" }
+    return last
+}
+
 struct RunDetailView: View {
     @EnvironmentObject var session: Session
     @Environment(\.hub) private var hub
@@ -1393,6 +1412,7 @@ struct RunDetailView: View {
     @State private var err: String?
     @State private var mdHeight: CGFloat = 120
     @State private var promptHeight: CGFloat = 40
+    @State private var recentHeight: CGFloat = 40
     @State private var chatTurns: [ChatTurnDTO] = []
     @State private var chatReady = false
     @State private var showDispatch = false
@@ -1416,40 +1436,36 @@ struct RunDetailView: View {
                 if let run {
                     if let err { Text(err).foregroundStyle(hub.destructive) }
                     HStack(alignment: .firstTextBaseline, spacing: 8) {
-                        Text(run.cardHeadline)
-                            .font(.system(size: 14, weight: .medium))
-                            .foregroundStyle(hub.foreground)
-                            .lineLimit(2)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                        Text(statusLabel(run.status))
+                        Text(taskStatusLine(run))
                             .font(.system(size: 12, weight: .medium))
-                            .foregroundStyle(run.isLive ? Hub.live : hub.mutedForeground)
+                            .foregroundStyle(run.pendingAsk != nil ? hub.destructive : (run.isLive ? Hub.live : hub.mutedForeground))
+                        Spacer(minLength: 8)
+                        if let elapsed = boardCardElapsed(updatedAt: run.updatedAt) {
+                            Text(elapsed)
+                                .font(.system(size: 12, weight: .medium))
+                                .foregroundStyle(hub.mutedForeground)
+                                .monospacedDigit()
+                        }
                     }
                     Text("\(run.workspace(from: session.workspaces).machineName) · \(run.workspace(from: session.workspaces).label)")
                         .font(.system(size: 12))
                         .foregroundStyle(hub.mutedForeground)
                         .lineLimit(1)
-                    if !run.promptLines.latest.isEmpty {
-                        Text("最近 \(run.promptLines.latest)")
-                            .font(.system(size: 12))
-                            .foregroundStyle(hub.mutedForeground)
-                            .lineLimit(3)
-                    }
-                    if !run.promptLines.original.isEmpty {
-                        Text("最初 \(run.promptLines.original)")
-                            .font(.system(size: 12))
-                            .foregroundStyle(hub.mutedForeground)
-                            .lineLimit(2)
+                    DetailPromptCard(
+                        label: "派发",
+                        text: dispatchBody(run),
+                        contentHeight: $promptHeight
+                    )
+                    if !recentBody(run).isEmpty {
+                        DetailPromptCard(
+                            label: "最近",
+                            text: recentBody(run),
+                            contentHeight: $recentHeight
+                        )
                     }
                     if let e = run.displayError { Text(RelayAPIError.operatorMessage(e)).foregroundStyle(hub.destructive) }
                     if slot?.canInject == false, run.displayError != "CDP_NOT_READY" {
                         Text(RelayAPIError.operatorMessage("CDP_NOT_READY")).foregroundStyle(hub.destructive)
-                    }
-                    if chatReady {
-                        DetailPromptCard(
-                            text: detailUserPrompt(cardPrompt: run.prompt, turns: chatTurns),
-                            contentHeight: $promptHeight
-                        )
                     }
                     DetailReplyBlock(text: run.finalText, isLive: run.isLive, height: $mdHeight, onWorkspaceFile: { filePath = $0 })
                     Button("查看对话记录") { showChat = true }
@@ -1688,6 +1704,19 @@ struct RunDetailView: View {
                 err = error.localizedDescription
             }
         }
+    }
+
+    private func dispatchBody(_ run: RunDTO) -> String {
+        let raw = run.prompt.trimmingCharacters(in: .whitespacesAndNewlines)
+        return raw.isEmpty ? run.cardHeadline : run.prompt
+    }
+
+    private func recentBody(_ run: RunDTO) -> String {
+        if chatReady {
+            let follow = detailFollowupPrompt(dispatch: run.prompt, turns: chatTurns)
+            if !follow.isEmpty { return follow }
+        }
+        return run.promptLines.latest
     }
 
     private func reloadRun() async {
