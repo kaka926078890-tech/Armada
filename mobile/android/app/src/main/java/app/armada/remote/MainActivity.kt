@@ -645,7 +645,7 @@ fun WorkspaceScreen(vm: SessionVm, state: UiState, workspace: WorkspaceDto, onBa
             IosTextField(
                 value = query,
                 onValueChange = { query = it },
-                placeholder = "搜索派发或最近的提示词",
+                placeholder = "搜索标题、最初或最近的提示词",
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
                 maxLines = 1,
             )
@@ -752,9 +752,9 @@ fun RunRow(run: RunDto, unread: Boolean) {
                 )
             }
         }
-        if (run.promptLines.latest.isNotEmpty()) {
+        if (run.promptLines.original.isNotEmpty()) {
             Text(
-                "最近 ${run.promptLines.latest}",
+                "最初 ${run.promptLines.original}",
                 maxLines = 2,
                 fontSize = 13.sp,
                 lineHeight = 18.sp,
@@ -1013,8 +1013,6 @@ fun DispatchSheet(vm: SessionVm, workspace: WorkspaceDto, followupRunId: String?
 @Composable
 fun RunDetailScreen(vm: SessionVm, state: UiState, runId: String, onBack: () -> Unit, onOpenFile: (String) -> Unit = {}, onOpenChat: () -> Unit = {}) {
     var run by remember { mutableStateOf(state.board.runs.find { it.runId == runId } ?: state.board.hidden.find { it.runId == runId }) }
-    var chatTurns by remember { mutableStateOf<List<ChatTurnDto>>(emptyList()) }
-    var chatReady by remember { mutableStateOf(false) }
     var err by remember { mutableStateOf<String?>(null) }
     var showFollow by remember { mutableStateOf(false) }
     var copied by remember { mutableStateOf(false) }
@@ -1042,8 +1040,6 @@ fun RunDetailScreen(vm: SessionVm, state: UiState, runId: String, onBack: () -> 
     }
     suspend fun reloadDetail() {
         reloadRun()
-        runCatching { chatTurns = vm.api().chat(runId) }
-        chatReady = true
     }
     LaunchedEffect(runId) {
         reloadDetail()
@@ -1164,9 +1160,7 @@ fun RunDetailScreen(vm: SessionVm, state: UiState, runId: String, onBack: () -> 
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
-                DetailPromptCard("派发", dispatchBody(r))
-                val recent = recentBody(r, chatReady, chatTurns)
-                if (recent.isNotEmpty()) DetailPromptCard("最近", recent)
+                if (r.latestPromptBody.isNotBlank()) DetailPromptCard("最近", r.latestPromptBody)
                 r.displayError?.let { Text(operatorMessage(it), color = StatusRed) }
                 if (slot?.canInject == false && r.displayError != "CDP_NOT_READY") Text(operatorMessage("CDP_NOT_READY"), color = StatusRed)
                 DetailReplyBlock(r.finalText, r.isLive, onOpenFile)
@@ -1243,19 +1237,6 @@ fun DetailPromptCard(label: String, text: String) {
             }
         }
     }
-}
-
-private fun dispatchBody(run: RunDto): String {
-    val raw = run.prompt.trim()
-    return if (raw.isEmpty()) run.cardHeadline else run.prompt
-}
-
-private fun recentBody(run: RunDto, chatReady: Boolean, turns: List<ChatTurnDto>): String {
-    if (chatReady) {
-        val follow = detailFollowupPrompt(run.prompt, turns)
-        if (follow.isNotEmpty()) return follow
-    }
-    return run.promptLines.latest
 }
 
 @Composable

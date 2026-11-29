@@ -182,23 +182,38 @@ struct RunDTO: Decodable, Identifiable, Hashable {
         return n > 0 ? "[\(n) 张图片]" : prompt
     }
 
-    /// 卡片主文案是派发时的 prompt。续聊不盖住这句，方便和锁屏对上。
+    /// 卡片主文案。有续聊就用最近一句，否则才用标题或第一句。和桌面一致。
     var cardHeadline: String {
-        let dispatch = flatPrompt(prompt)
-        if !dispatch.isEmpty { return dispatch }
+        if !latestOperatorText.isEmpty { return latestOperatorText }
         return displayTitle
     }
 
-    /// 和派发不同的最近一句。相同则留空，避免重复。
+    /// 主文案已经是最近一句。和它不同的第一次派发放在最初。
     var promptLines: (latest: String, original: String) {
         let headline = flatPrompt(cardHeadline)
+        let originalRaw = flatPrompt(prompt)
+        let original = !originalRaw.isEmpty && originalRaw != headline ? originalRaw : ""
+        return ("", original)
+    }
+
+    /// 详情只用这句，不带上第一次派发。队列里的续聊优先。
+    var latestPromptBody: String {
+        let pending = (outbound ?? []).reversed().first { row in
+            ["injecting", "queued", "steered", "held"].contains(row.state) && !flatPrompt(row.prompt).isEmpty
+        }
+        if let pending, !flatPrompt(pending.prompt).isEmpty { return pending.prompt }
+        let alert = (alertPrompt ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        if !alert.isEmpty { return alertPrompt ?? alert }
+        return prompt
+    }
+
+    private var latestOperatorText: String {
         let pending = (outbound ?? []).reversed().first { row in
             ["injecting", "queued", "steered", "held"].contains(row.state) && !flatPrompt(row.prompt).isEmpty
         }
         let pendingText = pending.map { flatPrompt($0.prompt) } ?? ""
-        let latestRaw = pendingText.isEmpty ? flatPrompt(alertPrompt ?? "") : pendingText
-        let latest = !latestRaw.isEmpty && latestRaw != headline ? latestRaw : ""
-        return (latest, "")
+        if !pendingText.isEmpty { return pendingText }
+        return flatPrompt(alertPrompt ?? "")
     }
 
     func matchesPromptQuery(_ query: String) -> Bool {

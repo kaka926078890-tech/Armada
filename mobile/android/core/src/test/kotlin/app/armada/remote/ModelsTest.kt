@@ -49,17 +49,20 @@ class ModelsTest {
             RunAttachmentDto("b"),
         )).displayTitle)
         val followed = run("completed", title = "短标题").copy(prompt = "最初这句", alertPrompt = "最近这句")
-        assertEquals("最初这句", followed.cardHeadline)
-        assertEquals("最近这句", followed.promptLines.latest)
-        assertEquals("", followed.promptLines.original)
+        assertEquals("最近这句", followed.cardHeadline)
+        assertEquals("", followed.promptLines.latest)
+        assertEquals("最初这句", followed.promptLines.original)
+        assertEquals("最近这句", followed.latestPromptBody)
         assertEquals("", run("completed").copy(alertPrompt = "do it").promptLines.latest)
+        assertEquals("do it", run("completed").copy(alertPrompt = "do it").latestPromptBody)
         val queued = run("running").copy(
             prompt = "派发这句",
             alertPrompt = "上一句",
             outbound = listOf(OutboundDto("o", "刚派发的这句", "queue", "queued", 2)),
         )
-        assertEquals("派发这句", queued.cardHeadline)
-        assertEquals("刚派发的这句", queued.promptLines.latest)
+        assertEquals("刚派发的这句", queued.cardHeadline)
+        assertEquals("派发这句", queued.promptLines.original)
+        assertEquals("刚派发的这句", queued.latestPromptBody)
         assertTrue(runMatchesPromptQuery(followed, "短标"))
         assertTrue(runMatchesPromptQuery(followed, "最初"))
         assertTrue(runMatchesPromptQuery(followed, "最近这"))

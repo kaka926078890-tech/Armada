@@ -348,8 +348,8 @@ struct RunRow: View {
                         .monospacedDigit()
                 }
             }
-            if !run.promptLines.latest.isEmpty {
-                Text("最近 \(run.promptLines.latest)")
+            if !run.promptLines.original.isEmpty {
+                Text("最初 \(run.promptLines.original)")
                     .font(.system(size: 13))
                     .foregroundStyle(hub.mutedForeground)
                     .lineLimit(2)
@@ -786,7 +786,7 @@ struct WorkspaceHome: View {
                 .padding(.horizontal, 16)
                 .padding(.vertical, 10)
             }
-            TextField("搜索派发或最近的提示词", text: $query)
+            TextField("搜索标题、最初或最近的提示词", text: $query)
                 .textFieldStyle(.plain)
                 .font(.system(size: 14))
                 .padding(.horizontal, 12)
@@ -1396,14 +1396,6 @@ func detailUserPrompt(cardPrompt: String, turns: [ChatTurnDTO]) -> String {
     return last.isEmpty ? cardPrompt : last
 }
 
-/// 详情里单独露出的续聊。和派发相同就不重复。
-func detailFollowupPrompt(dispatch: String, turns: [ChatTurnDTO]) -> String {
-    let last = turns.last { $0.role == "user" }?.text
-        .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-    if last.isEmpty || flatPrompt(last) == flatPrompt(dispatch) { return "" }
-    return last
-}
-
 struct RunDetailView: View {
     @EnvironmentObject var session: Session
     @Environment(\.hub) private var hub
@@ -1412,9 +1404,6 @@ struct RunDetailView: View {
     @State private var err: String?
     @State private var mdHeight: CGFloat = 120
     @State private var promptHeight: CGFloat = 40
-    @State private var recentHeight: CGFloat = 40
-    @State private var chatTurns: [ChatTurnDTO] = []
-    @State private var chatReady = false
     @State private var showDispatch = false
     @State private var copied = false
     @State private var filePath: String?
@@ -1451,16 +1440,11 @@ struct RunDetailView: View {
                         .font(.system(size: 12))
                         .foregroundStyle(hub.mutedForeground)
                         .lineLimit(1)
-                    DetailPromptCard(
-                        label: "派发",
-                        text: dispatchBody(run),
-                        contentHeight: $promptHeight
-                    )
-                    if !recentBody(run).isEmpty {
+                    if !run.latestPromptBody.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                         DetailPromptCard(
                             label: "最近",
-                            text: recentBody(run),
-                            contentHeight: $recentHeight
+                            text: run.latestPromptBody,
+                            contentHeight: $promptHeight
                         )
                     }
                     if let e = run.displayError { Text(RelayAPIError.operatorMessage(e)).foregroundStyle(hub.destructive) }
@@ -1706,19 +1690,6 @@ struct RunDetailView: View {
         }
     }
 
-    private func dispatchBody(_ run: RunDTO) -> String {
-        let raw = run.prompt.trimmingCharacters(in: .whitespacesAndNewlines)
-        return raw.isEmpty ? run.cardHeadline : run.prompt
-    }
-
-    private func recentBody(_ run: RunDTO) -> String {
-        if chatReady {
-            let follow = detailFollowupPrompt(dispatch: run.prompt, turns: chatTurns)
-            if !follow.isEmpty { return follow }
-        }
-        return run.promptLines.latest
-    }
-
     private func reloadRun() async {
         do {
             let fetched = try await session.api().run(id: runId)
@@ -1732,10 +1703,6 @@ struct RunDetailView: View {
 
     private func reload() async {
         await reloadRun()
-        if let turns = try? await session.api().chat(runId: runId) {
-            chatTurns = turns
-        }
-        chatReady = true
     }
 }
 

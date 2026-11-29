@@ -137,7 +137,7 @@ private fun latestOperatorPrompt(alertPrompt: String?, outbound: List<OutboundDt
     return flatPrompt(pending?.prompt).ifEmpty { flatPrompt(alertPrompt) }
 }
 
-/** 卡片主文案是派发时的 prompt。续聊不盖住这句，方便和锁屏对上。 */
+/** 卡片主文案。有续聊就用最近一句，否则才用标题或第一句。和桌面一致。 */
 fun runCardHeadline(
     title: String?,
     prompt: String,
@@ -145,12 +145,12 @@ fun runCardHeadline(
     outbound: List<OutboundDto>?,
     attachmentCount: Int,
 ): String {
-    val dispatch = flatPrompt(prompt)
-    if (dispatch.isNotEmpty()) return dispatch
+    val latest = latestOperatorPrompt(alertPrompt, outbound)
+    if (latest.isNotEmpty()) return latest
     return runDisplayTitle(title, prompt, attachmentCount)
 }
 
-/** 和派发不同的最近一句。相同则留空，避免重复。 */
+/** 主文案已经是最近一句。和它不同的第一次派发放在最初。 */
 fun cardPromptLines(
     title: String?,
     prompt: String,
@@ -159,9 +159,20 @@ fun cardPromptLines(
     attachmentCount: Int,
 ): CardPromptLines {
     val headline = flatPrompt(runCardHeadline(title, prompt, alertPrompt, outbound, attachmentCount))
-    val latestRaw = latestOperatorPrompt(alertPrompt, outbound)
-    val latest = if (latestRaw.isNotEmpty() && latestRaw != headline) latestRaw else ""
-    return CardPromptLines(latest, "")
+    val originalRaw = flatPrompt(prompt)
+    val original = if (originalRaw.isNotEmpty() && originalRaw != headline) originalRaw else ""
+    return CardPromptLines("", original)
+}
+
+/** 详情只用这句，不带上第一次派发。队列里的续聊优先。 */
+fun runLatestPromptBody(alertPrompt: String?, prompt: String, outbound: List<OutboundDto>?): String {
+    val pending = outbound.orEmpty().asReversed().firstOrNull {
+        it.state in PENDING_OUTBOUND && flatPrompt(it.prompt).isNotEmpty()
+    }
+    if (pending != null && flatPrompt(pending.prompt).isNotEmpty()) return pending.prompt
+    val alert = alertPrompt?.trim().orEmpty()
+    if (alert.isNotEmpty()) return alert
+    return prompt
 }
 
 fun runMatchesPromptQuery(run: RunDto, query: String): Boolean {
@@ -231,6 +242,7 @@ data class RunDto(
     val displayTitle: String get() = runDisplayTitle(title, prompt, attachments.size)
     val cardHeadline: String get() = runCardHeadline(title, prompt, alertPrompt, outbound, attachments.size)
     val promptLines: CardPromptLines get() = cardPromptLines(title, prompt, alertPrompt, outbound, attachments.size)
+    val latestPromptBody: String get() = runLatestPromptBody(alertPrompt, prompt, outbound)
     val showsRetry: Boolean
         get() = canRetry ?: (status in setOf("error", "unknown", "aborted"))
     val displayError: String?

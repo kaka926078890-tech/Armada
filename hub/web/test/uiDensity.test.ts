@@ -87,7 +87,7 @@ describe("App UI density is one scale", () => {
     expect(hits).toEqual([]);
   });
 
-  test("kanban rows keep the hub 3pt edge and lead with the dispatch prompt", () => {
+  test("kanban rows keep the hub 3pt edge and show latest plus original", () => {
     const ios = readFileSync(join(repoRoot, "mobile/ios/ArmadaRemote/Screens.swift"), "utf8");
     const android = androidUi();
     const iosRow = ios.slice(ios.indexOf("struct RunRow"), ios.indexOf("struct BindView"));
@@ -95,13 +95,13 @@ describe("App UI density is one scale", () => {
     expect(iosRow).toContain("runRowChrome");
     expect(iosRow).toContain("frame(width: 3)");
     expect(iosRow).toContain("run.cardHeadline");
-    expect(iosRow).toContain("最近 ");
+    expect(iosRow).toContain("最初 ");
     expect(iosRow).toContain("taskStatusLine");
     expect(iosRow).not.toContain("Capsule()");
     expect(androidRow).toContain("runRowChrome");
     expect(androidRow).toContain("width(3.dp)");
     expect(androidRow).toContain("run.cardHeadline");
-    expect(androidRow).toContain("最近 ");
+    expect(androidRow).toContain("最初 ");
     expect(androidRow).toContain("taskStatusLine");
     expect(androidRow).toContain("boardCardElapsed");
     expect(androidRow).not.toContain("RoundedCornerShape(50)");
