@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { assistantBodyForPrompt, assistantBodyText, lastTurnAssistantBody, operatorChatTurns, eventsToChat, extractUserText, segmentChat, INITIAL_VISIBLE_TURNS, initialHiddenPrefixTurns, recentTurnsWindow, mergeOutboundChat, mergePendingAsk, outboundUserText, queuedOutbound, stampOutboundImages, collapseRepeatedTools, processFoldLabel, CURSOR_PROTOCOL_USER_PREFIXES, userMessageCaption, stampFallbackImageIds, stripAppendedThought } from "../src/chatView";
+import { assistantBodyForPrompt, assistantBodyText, lastTurnAssistantBody, operatorChatTurns, eventsToChat, extractUserText, segmentChat, splitChatTurns, INITIAL_VISIBLE_TURNS, initialHiddenPrefixTurns, recentTurnsWindow, mergeOutboundChat, mergePendingAsk, outboundUserText, queuedOutbound, stampOutboundImages, collapseRepeatedTools, processFoldLabel, CURSOR_PROTOCOL_USER_PREFIXES, userMessageCaption, stampFallbackImageIds, stripAppendedThought } from "../src/chatView";
 import type { ChatBlock } from "../src/chatView";
 import type { RunEvent } from "../src/types";
 
@@ -1275,5 +1275,24 @@ describe("composer reply that grew after the first flush", () => {
     const assistants = blocks.filter((b) => b.kind === "assistant");
     expect(assistants.map((b) => b.kind === "assistant" ? b.text : "")).toEqual([full]);
     expect(blocks.some((b) => b.kind === "thought" && b.text.includes("0.4."))).toBe(false);
+  });
+});
+
+describe("step text belongs to its parent bubble", () => {
+  test("a body that arrives after the next prompt stays on the turn that wrote it", () => {
+    const parent = "54220031-fed1-444c-bc37-c005c7a64146";
+    const blocks = eventsToChat([
+      ev({ seq: 4, source: "db", hook_event_name: "beforeSubmitPrompt", payload: JSON.stringify({ prompt: "去掉并提交代码", bubble_id: parent }) }),
+      ev({ seq: 67, source: "db", hook_event_name: "afterAgentThought", payload: JSON.stringify({ text: "Done. Summarize in Chinese. The report is ready for the operator." }) }),
+      ev({ seq: 68, source: "db", hook_event_name: "stop", payload: JSON.stringify({ status: "completed" }) }),
+      ev({ seq: 69, source: "db", hook_event_name: "beforeSubmitPrompt", payload: JSON.stringify({ prompt: "怎么没有返回正文？", bubble_id: "a0e873b1-ab37-461a-b700-4a1b6470f62e" }) }),
+      ev({ seq: 72, source: "db", hook_event_name: "afterAgentResponse", payload: JSON.stringify({
+        text: "派发框里的选择已经去掉，并推到 origin/master。",
+        bubble_id: `${parent}/s:61`,
+      }) }),
+    ]);
+    const turns = splitChatTurns(blocks);
+    expect(assistantBodyText(turns[0] ?? [])).toContain("已经去掉");
+    expect(assistantBodyText(turns[1] ?? [])).toBe("");
   });
 });

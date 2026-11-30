@@ -613,6 +613,27 @@ export function composerIdleKey(status: string, generationId: string | null, bub
   return `${status}\n${generationId ?? ""}\n${bubbleIds.join("\n")}`;
 }
 
+/** Header list empty: the turn lives in bubble rows. Lengths change when `/s:n` text arrives. */
+function bubbleRowFingerprint(db: Kv, cid: string): string[] {
+  const start = `bubbleId:${cid}:`;
+  const end = `bubbleId:${cid};`;
+  let rows: { key?: unknown; n?: unknown }[] = [];
+  try {
+    rows = db.query("SELECT key, length(value) AS n FROM cursorDiskKV WHERE key >= ?1 AND key < ?2").all(start, end) as { key?: unknown; n?: unknown }[];
+  } catch {
+    return [];
+  }
+  const out: string[] = [];
+  for (const row of rows) {
+    const key = typeof row.key === "string" ? row.key : "";
+    const rest = bubbleRest(key, start);
+    if (!rest) continue;
+    out.push(`${rest}#${Number(row.n) || 0}`);
+  }
+  out.sort();
+  return out;
+}
+
 export function readComposerHead(db: Kv, cid: string): { generationId: string | null; idleKey: string } | null {
   const cell = db.query("SELECT value FROM cursorDiskKV WHERE key=?1").get(`composerData:${cid}`) as { value?: unknown } | null;
   const raw = cellText(cell?.value);
@@ -630,7 +651,9 @@ export function readComposerHead(db: Kv, cid: string): { generationId: string | 
       if (typeof id === "string" && id) ids.push(id);
     }
   }
-  return { generationId: gen, idleKey: composerIdleKey(status, gen, ids) };
+  // An empty header never changes when step text lands in bubbleId rows.
+  const watch = ids.length > 0 ? ids : bubbleRowFingerprint(db, cid);
+  return { generationId: gen, idleKey: composerIdleKey(status, gen, watch) };
 }
 
 /**
@@ -760,6 +783,17 @@ export function planComposerTick(
       });
     }
   };
+
+  // A stopped turn can still receive `/s:n` text. Write that body before any
+  // newer user, or it lands on the next prompt.
+  if (cursor.stopped) {
+    for (const b of snap.bubbles) {
+      const parent = stepParent(b.id);
+      if (!parent || !cursor.users.includes(parent)) continue;
+      const owner = snap.bubbles.find((u) => u.type === 1 && u.id === parent);
+      flushText(b, owner?.requestId.trim() || null);
+    }
+  }
 
   // r-97b7ca05: the feed already emitted later users and moved on, so the
   // turn-boundary flush never saw these text bubbles. Closed turns still owe

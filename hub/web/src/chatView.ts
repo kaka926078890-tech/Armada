@@ -308,6 +308,17 @@ function transcriptBlocks(ev: RunEvent, p: any): ChatBlock[] {
   return out;
 }
 
+/** `/s:<n>` belongs to the user bubble before the slash. Tool rows are not a reply. */
+function stepParentId(id: string): string | null {
+  const slash = id.indexOf("/");
+  const back = id.indexOf("\\");
+  const cut = slash < 0 ? back : back < 0 ? slash : Math.min(slash, back);
+  if (cut <= 0) return null;
+  const tail = id.slice(cut + 1);
+  if (!/^s:\d+$/.test(tail)) return null;
+  return id.slice(0, cut);
+}
+
 function hookUserBody(raw: string): string {
   if (raw.includes("<system_notification>") && !raw.includes("<user_query>")) return "";
   if (raw.includes("<user_query>")) return extractUserText(raw);
@@ -584,6 +595,7 @@ export function eventsToChat(events: RunEvent[]): ChatBlock[] {
   const hookReplies: string[] = [];
   const hookThoughts: string[] = [];
   const assistantByBubble = new Map<string, Extract<ChatBlock, { kind: "assistant" }>>();
+  const userBubbleSeq: { id: string; seq: number }[] = [];
 
   for (const ev of sorted) {
     const p = parsePayload(ev.payload);
@@ -608,7 +620,16 @@ export function eventsToChat(events: RunEvent[]): ChatBlock[] {
       hookThoughts.push(p.text);
     }
     const hb = hookBlocks(ev, p);
+    if (ev.hook_event_name === "beforeSubmitPrompt" && typeof p?.bubble_id === "string" && p.bubble_id) {
+      userBubbleSeq.push({ id: p.bubble_id, seq: ev.seq });
+    }
     if (ev.hook_event_name === "afterAgentResponse" && typeof p?.bubble_id === "string" && hb[0]?.kind === "assistant") {
+      const parent = stepParentId(p.bubble_id);
+      const mine = parent ? userBubbleSeq.find((u) => u.id === parent) : undefined;
+      const later = mine ? userBubbleSeq.filter((u) => u.seq > mine.seq) : [];
+      const nextAt = later.length ? Math.min(...later.map((u) => u.seq)) : null;
+      // Arrival order is not the turn. A step body recorded after the next prompt still belongs to its parent.
+      if (mine && nextAt != null && ev.seq >= nextAt) hb[0] = { ...hb[0], seq: nextAt - 0.5 };
       const prev = assistantByBubble.get(p.bubble_id);
       // r-af47f349: the same step was stored as "……0.4." and later grew.
       // Keep that bubble's place in the thread and show the longer text.

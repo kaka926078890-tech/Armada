@@ -5,7 +5,7 @@ import { hostname, tmpdir } from "os";
 import { join } from "path";
 import { TRANSCRIPT_BIND_WINDOW_MS } from "../../extension/src/transcriptBind";
 import {
-  composerBindAnchor, composerFeedWatches, cursorFromEmitted, dispatchUserText, emptyCursor, matchComposer, matchComposerByCreatedAt, planComposerTick, readComposerView, readHeaderCandidates,
+  composerBindAnchor, composerFeedWatches, cursorFromEmitted, dispatchUserText, emptyCursor, matchComposer, matchComposerByCreatedAt, planComposerTick, readComposerHead, readComposerView, readHeaderCandidates,
   type ComposerBubble, type ComposerView,
 } from "../src/composerDb";
 import { createServer, type HubServer } from "../src/index";
@@ -1448,5 +1448,51 @@ describe("machine event source", () => {
     expect(otherEvents.filter((e) => e.payload.includes("from hook")).map((e) => e.source)).toEqual(["hook"]);
     ws.close();
     other.close();
+  });
+});
+
+describe("empty-header step text", () => {
+  const cid = "3a022492-bb6f-4868-98c1-5cda8b46a103";
+  const parent = "54220031-fed1-444c-bc37-c005c7a64146";
+
+  test("idle key changes when a step row gains text", () => {
+    const db = new Database(":memory:");
+    db.exec("CREATE TABLE cursorDiskKV (key TEXT PRIMARY KEY, value TEXT)");
+    const put = (key: string, value: unknown) => {
+      db.query("INSERT OR REPLACE INTO cursorDiskKV (key, value) VALUES (?1,?2)").run(key, JSON.stringify(value));
+    };
+    put(`composerData:${cid}`, {
+      status: "aborted",
+      chatGenerationUUID: "",
+      fullConversationHeadersOnly: [],
+    });
+    put(`bubbleId:${cid}:${parent}`, { type: 1, text: "去掉并提交代码", requestId: "gen-follow" });
+    const before = readComposerHead(db, cid);
+    put(`bubbleId:${cid}:${parent}/s:61`, { type: 2, text: "派发框里的选择已经去掉。", turnDurationMs: 128681 });
+    const after = readComposerHead(db, cid);
+    expect(before?.idleKey).not.toBe(after?.idleKey);
+    db.close();
+  });
+
+  test("a stopped turn flushes its step text before the next user", () => {
+    const next = "a0e873b1-ab37-461a-b700-4a1b6470f62e";
+    const cursor = cursorFromEmitted([
+      { source: "db", hook: "beforeSubmitPrompt", payload: { prompt: "去掉并提交代码", bubble_id: parent, generation_id: "gen-follow", conversation_id: cid } },
+      { source: "db", hook: "stop", payload: { status: "completed", generation_id: "gen-follow", conversation_id: cid } },
+    ]);
+    const { events } = planComposerTick(snap({
+      cid,
+      status: "aborted",
+      generationId: "gen-next",
+      bubbles: [
+        bubble({ id: parent, type: 1, text: "去掉并提交代码", requestId: "gen-follow" }),
+        bubble({ id: `${parent}/s:61`, type: 2, text: "派发框里的选择已经去掉。", turnDurationMs: 128681 }),
+        bubble({ id: next, type: 1, text: "怎么没有返回正文？", requestId: "gen-next" }),
+      ],
+    }), [], cursor);
+    const bodyAt = events.findIndex((e) => e.hook === "afterAgentResponse" && e.payload.text === "派发框里的选择已经去掉。");
+    const nextAt = events.findIndex((e) => e.hook === "beforeSubmitPrompt" && e.payload.bubble_id === next);
+    expect(bodyAt).toBeGreaterThanOrEqual(0);
+    expect(nextAt).toBeGreaterThan(bodyAt);
   });
 });
