@@ -17,15 +17,22 @@ export interface MachineRow {
   event_source?: string | null;
   queue_message_default_behavior?: string | null;
   cdp_ready?: boolean | null;
+  /** 扩展声明纯文字可以不靠调试口提交。续聊和贴图仍要调试口。 */
+  command_submit?: boolean;
 }
 
 type Conn = {
   ws: ArmadaSocket; machineId: string; windowId: string; openWorkspaces: string[];
   extensionVersion: string | null; cdpReady: boolean | null;
+  commandSubmit: boolean;
 };
 
 export function parseCdpReady(v: unknown): boolean | null {
   return typeof v === "boolean" ? v : null;
+}
+
+export function parseCommandSubmit(v: unknown): boolean {
+  return v === true;
 }
 
 export type InjectRoute =
@@ -104,7 +111,11 @@ export class Registry {
 
   listMachines(): MachineRow[] {
     const rows = this.db.query("SELECT * FROM machines ORDER BY name").all() as MachineRow[];
-    return rows.map((r) => ({ ...r, cdp_ready: this.machineCdpReady(r.id) }));
+    return rows.map((r) => ({
+      ...r,
+      cdp_ready: this.machineCdpReady(r.id),
+      command_submit: this.machineCommandSubmit(r.id),
+    }));
   }
 
   getMachine(id: string): MachineRow | null {
@@ -156,6 +167,7 @@ export class Registry {
       openWorkspaces: msg.openWorkspaces ?? [],
       extensionVersion: typeof msg.extensionVersion === "string" ? msg.extensionVersion : null,
       cdpReady: parseCdpReady(msg.cdpReady),
+      commandSubmit: parseCommandSubmit(msg.commandSubmit),
     });
     this.upsertMachine({
       id: machineId, name: msg.name, os,
@@ -176,6 +188,7 @@ export class Registry {
     if (conn && conn.ws === ws) {
       conn.openWorkspaces = msg.openWorkspaces ?? [];
       if (typeof msg.cdpReady === "boolean") conn.cdpReady = msg.cdpReady;
+      if (typeof msg.commandSubmit === "boolean") conn.commandSubmit = msg.commandSubmit;
     }
     const wsChanged = this.refreshMachineWorkspaces(id);
     const readyChanged = this.machineCdpReady(id) !== prevReady;
@@ -361,6 +374,14 @@ export class Registry {
     if (mine.length === 0) return null;
     if (mine.some((c) => c.cdpReady === true)) return true;
     return false;
+  }
+
+  windowCommandSubmit(machineId: string, windowId: string): boolean {
+    return this.conns.get(`${machineId}:${windowId}`)?.commandSubmit === true;
+  }
+
+  machineCommandSubmit(machineId: string): boolean {
+    return [...this.conns.values()].some((c) => c.machineId === machineId && c.commandSubmit);
   }
 
   routeForInject(machineId: string, workspaceRoot: string): InjectRoute {

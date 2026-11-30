@@ -7,7 +7,7 @@ import {
   workspaceHasUnread, workspaceUnreadCount, formatUnreadCount, canArchiveRun, canRetryRun, isHubArchived, applyHideTickets,
   workspaceFolderName, workspaceHasLiveRun, resolveSelectedWorkspace, isUnreadNeedInput, cardChromeClass, cardChromeOf, columnHasAlert,
   applyMarkAllRead, isBoardUnread, shouldStampSelectedRun, unreadAlertDotClass, unreadBadgeClass,
-  extensionLagNotice, REQUIRED_EXTENSION_VERSION, reloadPendingForMachine, resumeStallCopy, RESUME_STALL_REASON, type RunRow,
+  extensionLagNotice, REQUIRED_EXTENSION_VERSION, reloadPendingForMachine, resumeStallCopy, RESUME_STALL_REASON, textDispatchReady, type RunRow,
   BOARD_SSE_DEBOUNCE_MS, boardSseShouldRefresh,
 } from "../src/boardState";
 
@@ -490,5 +490,15 @@ describe("board SSE refresh filter", () => {
     expect(app).toContain("boardSseShouldRefresh");
     expect(app).toContain("BOARD_SSE_DEBOUNCE_MS");
     expect(app).not.toMatch(/es\.onmessage = \(\) => refresh\(\)/);
+  });
+});
+
+describe("textDispatchReady", () => {
+  test("command submit allows text and still blocks attachments", () => {
+    const win = { cdp_ready: false, command_submit: true };
+    expect(textDispatchReady(win, 0)).toBe(true);
+    expect(textDispatchReady(win, 1)).toBe(false);
+    expect(textDispatchReady({ cdp_ready: false }, 0)).toBe(false);
+    expect(textDispatchReady({ cdp_ready: true, command_submit: false }, 2)).toBe(true);
   });
 });

@@ -391,13 +391,15 @@ export class RunService {
 
   private findStartWindow(machineId: string, workspaceRoot: string): string | null {
     const ready: string[] = [];
+    const command: string[] = [];
     for (const windowId of this.registry.windowsForWorkspace(machineId, workspaceRoot)) {
-      if (this.registry.windowCdpReady(machineId, windowId) !== true) continue;
       if (!this.windowCanAcceptStart(machineId, windowId)) continue;
-      ready.push(windowId);
+      if (this.registry.windowCdpReady(machineId, windowId) === true) ready.push(windowId);
+      else if (this.registry.windowCommandSubmit(machineId, windowId)) command.push(windowId);
     }
-    const idle = ready.find((w) => !this.windowHasProgressing(machineId, w));
-    return idle ?? ready[0] ?? null;
+    const pool = ready.length > 0 ? ready : command;
+    const idle = pool.find((w) => !this.windowHasProgressing(machineId, w));
+    return idle ?? pool[0] ?? null;
   }
 
   private lastOpenWindowAt = new Map<string, number>();
@@ -447,7 +449,7 @@ export class RunService {
         this.sse.broadcast(row.id, { type: "run.status", runId: row.id, status: "dispatched" });
         this.attachHubGenerationIfWindows(row.id, machineId);
         const live = this.get(row.id);
-        this.registry.sendTo(machineId, startWin, this.startMessage(live ?? row, now));
+        this.registry.sendTo(machineId, startWin, this.startMessage(live ?? row, now, startWin));
         break;
       }
     } finally {
@@ -515,9 +517,13 @@ export class RunService {
     this.blobs?.syncRefsFromRuns();
   }
 
-  private startMessage(row: { id: string; workspace_root: string; prompt: string; attachments?: string; live_generation_id?: string | null }, now: number) {
+  private startMessage(row: { id: string; machine_id?: string; workspace_root: string; prompt: string; attachments?: string; live_generation_id?: string | null }, now: number, windowId: string) {
     const attachments = this.wsAttachments(parseAttachmentIds(row.attachments));
     const gen = genOf(row.live_generation_id);
+    const machineId = row.machine_id ?? "";
+    const commandSubmit = !!machineId
+      && this.registry.windowCommandSubmit(machineId, windowId)
+      && this.registry.windowCdpReady(machineId, windowId) !== true;
     return {
       type: "run.start" as const,
       runId: row.id,
@@ -526,6 +532,7 @@ export class RunService {
       dispatchedAt: now,
       ...(attachments && attachments.length ? { attachments } : {}),
       ...(gen ? { generation_id: gen } : {}),
+      ...(commandSubmit ? { commandSubmit: true } : {}),
     };
   }
 
@@ -627,13 +634,15 @@ export class RunService {
     if (!workspacePathIn(workspaceRoot, JSON.parse(m.open_workspaces) as string[])) return { error: "WORKSPACE_NOT_OPEN" };
     const windows = this.registry.windowsForWorkspace(machineId, workspaceRoot);
     if (windows.length === 0) return { error: "WORKSPACE_NOT_OPEN" };
-    if (!windows.some((w) => this.registry.windowCdpReady(machineId, w) === true)) {
+    const attachmentIds = opts.attachmentIds ?? [];
+    const cdpOk = windows.some((w) => this.registry.windowCdpReady(machineId, w) === true);
+    const commandOk = windows.some((w) => this.registry.windowCommandSubmit(machineId, w));
+    if (!cdpOk && !(commandOk && attachmentIds.length === 0 && !!normalizePrompt(prompt))) {
       return { error: "CDP_NOT_READY" };
     }
     const startWin = this.findStartWindow(machineId, workspaceRoot);
     const win = { windowId: startWin ?? windows[0]! };
 
-    const attachmentIds = opts.attachmentIds ?? [];
     if (this.blobs && attachmentIds.length) {
       const checked = this.blobs.metas(attachmentIds);
       if (checked.error) return { error: checked.error, status: checked.status };
@@ -671,7 +680,7 @@ export class RunService {
     this.audit("operator", "run.create", id, { machineId, workspaceRoot, via: opts.via ?? "new", status });
     if (status === "dispatched") {
       this.attachHubGenerationIfWindows(id, machineId);
-      this.registry.sendTo(machineId, win.windowId, this.startMessage(this.get(id), now));
+      this.registry.sendTo(machineId, win.windowId, this.startMessage(this.get(id), now, win.windowId));
       this.audit("hub", "run.dispatched", id);
     }
     const queuePosition = status === "queued"
@@ -1844,7 +1853,9 @@ export class RunService {
     if (!workspacePathIn(run.workspace_root, JSON.parse(m.open_workspaces) as string[])) return { error: "WORKSPACE_NOT_OPEN" };
     const windows = this.registry.windowsForWorkspace(run.machine_id, run.workspace_root);
     if (windows.length === 0) return { error: "WORKSPACE_NOT_OPEN" };
-    if (!windows.some((w) => this.registry.windowCdpReady(run.machine_id, w) === true)) {
+    const cdpOk = windows.some((w) => this.registry.windowCdpReady(run.machine_id, w) === true);
+    const commandOk = windows.some((w) => this.registry.windowCommandSubmit(run.machine_id, w));
+    if (!cdpOk && !(commandOk && attachmentIds.length === 0 && !!normalizePrompt(run.prompt ?? ""))) {
       return { error: "CDP_NOT_READY" };
     }
     const startWin = this.findStartWindow(run.machine_id, run.workspace_root);
@@ -1874,7 +1885,7 @@ export class RunService {
       });
       this.attachHubGenerationIfWindows(run.id, run.machine_id);
       const live = this.get(run.id);
-      this.registry.sendTo(run.machine_id, startWin, this.startMessage(live ?? run, now));
+      this.registry.sendTo(run.machine_id, startWin, this.startMessage(live ?? run, now, startWin));
     } else {
       this.setStatus(run.id, "queued", {
         ended_at: null, end_reason: null, started_at: null, window_id: win.windowId,

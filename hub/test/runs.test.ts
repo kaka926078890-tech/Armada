@@ -15,6 +15,7 @@ async function startWithExt(opts: {
   concurrency?: ConcurrencyLimits;
   os?: string;
   cdpReady?: boolean | "omit";
+  commandSubmit?: boolean;
 } = {}) {
   const home = mkdtempSync(join(tmpdir(), "armada-runs-"));
   hub = createServer({ port: 0, home, concurrency: opts.concurrency });
@@ -29,6 +30,7 @@ async function startWithExt(opts: {
     os: opts.os ?? "darwin-arm64", openWorkspaces: opts.openWorkspaces ?? ["/ws/a"],
     extensionVersion: opts.extensionVersion,
     ...(opts.cdpReady === "omit" ? {} : { cdpReady: opts.cdpReady ?? true }),
+    ...(opts.commandSubmit ? { commandSubmit: true } : {}),
   }));
   await new Promise((r) => setTimeout(r, 100));
   inbound.length = 0; // drop "registered"
@@ -130,6 +132,23 @@ describe("Run dispatch", () => {
   test("rejects cdpReady false (400 CDP_NOT_READY) and does not send run.start", async () => {
     const { inbound, api } = await startWithExt({ cdpReady: false });
     const r = await api("/api/runs", { method: "POST", body: JSON.stringify({ machineId: "m-1", workspaceRoot: "/ws/a", prompt: "x" }) });
+    expect(r.status).toBe(400);
+    expect(((await r.json()) as any).error).toBe("CDP_NOT_READY");
+    expect(inbound.some((m) => m.type === "run.start")).toBe(false);
+  });
+
+  test("text dispatch proceeds when the extension declared commandSubmit and cdp is down", async () => {
+    const { inbound, api } = await startWithExt({ cdpReady: false, commandSubmit: true });
+    const r = await api("/api/runs", { method: "POST", body: JSON.stringify({ machineId: "m-1", workspaceRoot: "/ws/a", prompt: "hello" }) });
+    expect(r.status).toBe(201);
+    const start = inbound.find((m) => m.type === "run.start");
+    expect(start?.prompt).toBe("hello");
+    expect(start?.commandSubmit).toBe(true);
+  });
+
+  test("attachments still need cdp when commandSubmit is set", async () => {
+    const { inbound, api } = await startWithExt({ cdpReady: false, commandSubmit: true });
+    const r = await api("/api/runs", { method: "POST", body: JSON.stringify({ machineId: "m-1", workspaceRoot: "/ws/a", prompt: "hello", attachmentIds: ["blob-1"] }) });
     expect(r.status).toBe(400);
     expect(((await r.json()) as any).error).toBe("CDP_NOT_READY");
     expect(inbound.some((m) => m.type === "run.start")).toBe(false);

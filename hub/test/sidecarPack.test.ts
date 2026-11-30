@@ -130,6 +130,7 @@ describe("packaged sidecar hub", () => {
       "desktop/src-tauri/resources/armada-agent-0.4.66.vsix",
       "desktop/src-tauri/resources/armada-agent-0.4.67.vsix",
       "desktop/src-tauri/resources/armada-agent-0.4.68.vsix",
+      "desktop/src-tauri/resources/armada-agent-0.4.69.vsix",
       "mobile/android/app/google-services.json",
       "mobile/android/local.properties",
       "mobile/android/app/release.keystore",

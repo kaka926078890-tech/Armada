@@ -26,7 +26,7 @@ import { enrichPlanAsk, planDirsFor } from "./planFile";
 import { PENDING_RELOAD_ATTEMPT_NAME, PENDING_RELOAD_NAME, decideReloadFire, decideWindowReload, highestInstalledArmadaAgent, highestInstalledVsix, mergeReloadAttempt, noteReloadCommandSettled, parsePendingReload, parseReloadAttempt, reloadAttemptBlocksWindow, windowHasInFlightArmadaRun, windowHasOpenComposerTurn, windowHasRecentSettle, type ReloadFireState } from "../../desktop-core/src/cursorReload";
 import { readWorkspaceFile } from "./workspaceFileRead";
 
-const EXTENSION_VERSION = "0.4.68";
+const EXTENSION_VERSION = "0.4.69";
 
 let client: { dispose: () => void } | null = null;
 
@@ -498,6 +498,7 @@ export function activate(context: vscode.ExtensionContext): void {
         openWorkspaces: workspaces(),
         activeRunIds: [...boundRuns.keys()],
         ...(probe ? cdpReadyReport(probe) : {}),
+        ...(process.platform === "win32" ? { commandSubmit: true } : {}),
         ...(typeof queueMessageDefaultBehavior === "string" ? { queueMessageDefaultBehavior } : {}),
       });
     };
@@ -771,6 +772,7 @@ export function activate(context: vscode.ExtensionContext): void {
           cursorVersion: vscode.version, extensionVersion: EXTENSION_VERSION,
           openWorkspaces: workspaces(),
           ...(probe ? cdpReadyReport(probe) : {}),
+          ...(process.platform === "win32" ? { commandSubmit: true } : {}),
         });
       };
       // 中台 10 秒内收不到 register 就回 4001。/json 约 3 秒，探活不能挡住注册。

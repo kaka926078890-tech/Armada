@@ -3,7 +3,7 @@ import type { Machine } from "../types";
 import type { RunRow } from "../boardState";
 import {
   encodeWorkspaceKey, extensionLagNotice, filterRunsByWorkspace, formatUnreadCount, groupSlotsByMachine,
-  reloadPendingForMachine, unreadBadgeClass, workspaceFolderName, workspaceHasLiveRun, workspaceUnreadCount,
+  reloadPendingForMachine, textDispatchReady, unreadBadgeClass, workspaceFolderName, workspaceHasLiveRun, workspaceUnreadCount,
   type CursorReloadPendingView, type WorkspaceSlot,
 } from "../boardState";
 import { Button } from "./ui/button";
@@ -117,7 +117,8 @@ export default function Sidebar({
 }) {
   const groups = groupSlotsByMachine(slots);
   const selected = slots.find((s) => encodeWorkspaceKey(s.machineId, s.root) === selectedKey);
-  const canDispatch = !!selected?.online && selected.cdpReady;
+  const selectedMachine = machines.find((m) => m.id === selected?.machineId);
+  const canDispatch = !!selected?.online && textDispatchReady(selectedMachine, 0);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [draft, setDraft] = useState("");
   const [monitoring, setMonitoring] = useState(false);
