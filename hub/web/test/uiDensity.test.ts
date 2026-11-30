@@ -87,19 +87,24 @@ describe("App UI density is one scale", () => {
     expect(hits).toEqual([]);
   });
 
-  test("kanban rows use a 3pt left chrome bar like hub, not only a status dot", () => {
+  test("kanban rows keep the hub 3pt edge and show latest plus original", () => {
     const ios = readFileSync(join(repoRoot, "mobile/ios/ArmadaRemote/Screens.swift"), "utf8");
     const android = androidUi();
     const iosRow = ios.slice(ios.indexOf("struct RunRow"), ios.indexOf("struct BindView"));
     const androidRow = android.slice(android.indexOf("fun RunRow"), android.indexOf("fun DispatchModal"));
     expect(iosRow).toContain("runRowChrome");
     expect(iosRow).toContain("frame(width: 3)");
-    expect(iosRow).toContain("Capsule()");
-    expect(iosRow).not.toContain("Circle().fill(statusColor");
+    expect(iosRow).toContain("run.cardHeadline");
+    expect(iosRow).toContain("最初 ");
+    expect(iosRow).toContain("taskStatusLine");
+    expect(iosRow).not.toContain("Capsule()");
     expect(androidRow).toContain("runRowChrome");
     expect(androidRow).toContain("width(3.dp)");
+    expect(androidRow).toContain("run.cardHeadline");
+    expect(androidRow).toContain("最初 ");
+    expect(androidRow).toContain("taskStatusLine");
     expect(androidRow).toContain("boardCardElapsed");
-    expect(androidRow).not.toContain("size(8.dp).clip(CircleShape).background(statusColor");
+    expect(androidRow).not.toContain("RoundedCornerShape(50)");
   });
 
   test("fleet can mark a machine or workspace read; workspace page has no extra 已读 column", () => {
@@ -175,8 +180,14 @@ describe("App UI density is one scale", () => {
     expect(ios).toContain("struct ComposerBar");
     expect(android).toContain("fun ComposerBar");
     expect(ios).toContain("width * 0.78");
-    expect(android).toContain("screenWidthDp");
     expect(android).toContain("0.78f");
+    const iosPrompt = ios.slice(ios.indexOf("struct DetailPromptCard"), ios.indexOf("struct DetailReplyBlock"));
+    const androidPrompt = android.slice(android.indexOf("fun DetailPromptCard"), android.indexOf("fun DetailReplyBlock"));
+    expect(iosPrompt).toContain("let label: String");
+    expect(iosPrompt).not.toContain("width * 0.78");
+    expect(androidPrompt).toContain("label: String");
+    expect(androidPrompt).toContain("fillMaxWidth()");
+    expect(androidPrompt).not.toContain("0.78f");
     expect(iosDispatch).not.toContain("VolumeButton");
     expect(iosDispatch).not.toContain("minHeight: 220");
     expect(androidDispatch).not.toContain("220.dp");
@@ -255,7 +266,6 @@ describe("App UI density is one scale", () => {
     const android = androidUi();
     expect(android).toContain("‹ 舰队");
     expect(android).toContain("isAppearanceLightStatusBars");
-    expect(android).toContain("screenWidthDp");
     expect(android).toContain("fullSwipe");
     const detail = android.slice(android.indexOf("fun RunDetailScreen"), android.indexOf("fun DetailPromptCard"));
     expect(detail).toContain("navigationBarsPadding");

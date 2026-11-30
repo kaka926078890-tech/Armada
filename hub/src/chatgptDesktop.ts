@@ -39,6 +39,7 @@ const COMPOSER_NAMES = new Set([
   "使用 ChatGPT Work",
   "随心输入",
   "与 Codex 协作",
+  "和 Codex 一起工作",
 ]);
 
 function onScreen(control: ChatgptControl): boolean {
@@ -84,17 +85,18 @@ export function boardTargets(controls: ChatgptControl[]): { root: string; label:
 }
 
 export function codexComposer(controls: ChatgptControl[]): boolean {
-  return controls.some((control) => onScreen(control) && (control.name === "随心输入" || control.name === "与 Codex 协作"));
+  return controls.some((control) => onScreen(control) && (control.name === "随心输入" || control.name === "与 Codex 协作" || control.name === "和 Codex 一起工作"));
 }
 
 export function inNormalArea(controls: ChatgptControl[]): boolean {
   return controls.some((control) => onScreen(control) && control.name === "选择项目");
 }
 
-/** 已经在 Codex 输入框时不用再点。否则指针打开模式菜单，再点 Codex 那一项。 */
+/** 已经在 Codex 输入框，或模式按钮已经写着当前模式是 Codex 时不用再点。否则指针打开模式菜单，再点 Codex 那一项。 */
 export function planCodexMode(controls: ChatgptControl[]): { pointer: { x: number; y: number }; item: string } | null {
   if (codexComposer(controls)) return null;
   const buttons = controls.filter((control) => onScreen(control) && control.kind === "button" && control.name.startsWith("切换模式"));
+  if (buttons.some((control) => control.name.includes("当前模式：Codex"))) return null;
   const button = buttons.find((control) => !control.name.includes("Codex")) ?? buttons[0];
   if (!button) throw new Error("CHATGPT_MODE_MISSING");
   return { pointer: center(button), item: "Codex 构建、调试和发布" };
@@ -154,6 +156,13 @@ export function planStop(controls: ChatgptControl[]): StopPlan {
   const stop = controls.find((control) => onScreen(control) && control.name === "停止");
   if (!stop || stop.disabled) return { error: "not-ready" };
   return { type: "pointer", ...center(stop) };
+}
+
+/** 附件要落在该项目 Codex 能读的目录里。普通区没有项目目录时用调用方给的临时目录。 */
+export function stageParentForProject(project: string | null, roots: { name: string; path: string }[], fallback: string): string {
+  if (!project) return fallback;
+  const hit = roots.find((item) => item.name === project && item.path);
+  return hit?.path || fallback;
 }
 
 export function planAttach(controls: ChatgptControl[], files: string[]): DropPlan {
@@ -216,11 +225,15 @@ export function readRollout(jsonl: string): RolloutTurn[] {
     if (payload.type === "item_completed") {
       const item = payload.item as { type?: string; content?: { type?: string; text?: string }[] } | undefined;
       if (item?.type !== "UserMessage") continue;
-      const text = (item.content ?? [])
+      const rawText = (item.content ?? [])
         .filter((part) => part?.type === "text" && typeof part.text === "string")
         .map((part) => part.text as string)
         .join("\n")
         .trim();
+      const requestMarker = "\n## My request:\n";
+      const text = rawText.startsWith("# Files mentioned by the user:") && rawText.includes(requestMarker)
+        ? rawText.slice(rawText.lastIndexOf(requestMarker) + requestMarker.length).trim()
+        : rawText;
       if (text) turn.user = text;
       const at = Date.parse(String(row.timestamp ?? ""));
       if (Number.isFinite(at)) turn.at = at;

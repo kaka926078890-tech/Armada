@@ -59,7 +59,7 @@ export function createServer(opts: { port?: number; hostname?: string; home?: st
   if (stored?.ok) blobs.setMaxAttachments(stored.prefs.maxAttachments);
   const tickets = new JoinTickets(db);
   const runs = new RunService(db, registry, sse, { limits, blobs });
-  const chatgpt = new ChatgptBridge(db, runs, registry, sse);
+  const chatgpt = new ChatgptBridge(db, runs, registry, sse, blobs);
   const fileBroker = new WorkspaceFileBroker(opts.fileReadTimeoutMs);
   const vsixDirs = opts.vsixSearchDirs ?? vsixPackSearchDirs(process.cwd());
   const packPresent = () => findVsixPack(REQUIRED_EXTENSION_VERSION, vsixDirs) != null;
@@ -270,9 +270,14 @@ export function createServer(opts: { port?: number; hostname?: string; home?: st
     if (error) return c.json({ error }, httpStatusForRunError(error));
     return c.json({ run });
   });
-  app.post("/api/runs/:id/cancel", (c) => {
-    const { error } = runs.onCancelRequested(c.req.param("id"));
+  app.post("/api/runs/:id/cancel", async (c) => {
+    const id = c.req.param("id");
+    const before = runs.get(id);
+    const { error } = runs.onCancelRequested(id);
     if (error) return c.json({ error }, error === "NOT_FOUND" ? 404 : 409);
+    if (before && parseChatgptRoot(before.workspace_root) && ["dispatched", "binding", "running"].includes(before.status)) {
+      await chatgpt.stopVisible();
+    }
     return c.json({ ok: true });
   });
 

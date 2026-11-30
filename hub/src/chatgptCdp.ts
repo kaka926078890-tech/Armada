@@ -1,7 +1,7 @@
 import { readdirSync, readFileSync, statSync } from "fs";
 import { join } from "path";
 import type { ChatgptPage } from "./chatgptDrive";
-import type { ChatgptControl } from "./chatgptDesktop";
+import { planAttach, type ChatgptControl } from "./chatgptDesktop";
 
 const PORT = 9334;
 
@@ -89,6 +89,10 @@ export async function chatgptPortUp(): Promise<boolean> {
 }
 
 export function chatgptAppRunning(): boolean {
+  if (process.platform === "win32") {
+    const proc = Bun.spawnSync(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", "if (Get-Process -Name ChatGPT -ErrorAction SilentlyContinue) { exit 0 } else { exit 1 }"]);
+    return proc.exitCode === 0;
+  }
   const proc = Bun.spawnSync(["pgrep", "-x", "ChatGPT"], { stdout: "ignore", stderr: "ignore" });
   return proc.exitCode === 0;
 }
@@ -146,6 +150,14 @@ export async function connectChatgptPage(): Promise<ChatgptPage> {
       await send("Input.insertText", { text });
       await sleep(150);
     },
+    async dragFiles(files) {
+      const plan = planAttach(await this.controls(), files);
+      const data = { items: [], files, dragOperationsMask: 1 };
+      for (const type of ["dragEnter", "dragOver", "drop"]) {
+        await send("Input.dispatchDragEvent", { type, x: plan.x, y: plan.y, data });
+      }
+      await sleep(500);
+    },
     composerText: async () => String(await evalJs(COMPOSER_JS) ?? ""),
     visibleConversation: async () => String(await evalJs(VISIBLE_CONVERSATION_JS) ?? ""),
     async clickThread(sidebarThreadId) {
@@ -188,6 +200,33 @@ export function afterQuit(running: boolean): "open" | "stuck" {
 
 export async function relaunchChatgptWithPort(): Promise<void> {
   if (await chatgptPortUp()) return;
+  if (process.platform === "win32") {
+    const script = [
+      "$ErrorActionPreference='Stop'",
+      "$procs=@(Get-Process -Name ChatGPT -ErrorAction SilentlyContinue)",
+      "if ($procs.Count -gt 0) {",
+      "  $exe=$procs | Where-Object { $_.Path } | Select-Object -First 1 -ExpandProperty Path",
+      "  foreach ($proc in $procs) { if ($proc.MainWindowHandle -ne 0) { [void]$proc.CloseMainWindow() } }",
+      "  $deadline=(Get-Date).AddSeconds(20)",
+      "  do { Start-Sleep -Milliseconds 300; $left=@(Get-Process -Name ChatGPT -ErrorAction SilentlyContinue) } while ($left.Count -gt 0 -and (Get-Date) -lt $deadline)",
+      "  if ($left.Count -gt 0) { exit 2 }",
+      "} else {",
+      "  $install=(Get-AppxPackage -Name OpenAI.Codex | Select-Object -First 1 -ExpandProperty InstallLocation)",
+      "  if (-not $install) { exit 3 }",
+      "  $exe=Join-Path $install 'app\\ChatGPT.exe'",
+      "}",
+      "if (-not (Test-Path -LiteralPath $exe)) { exit 3 }",
+      "Start-Process -FilePath $exe -ArgumentList '--remote-debugging-port=9334','--remote-debugging-address=127.0.0.1'",
+    ].join(" ");
+    const opened = Bun.spawnSync(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", script], { stdout: "ignore", stderr: "ignore" });
+    if (opened.exitCode !== 0) throw new Error("CHATGPT_PORT_DOWN");
+    const up = Date.now() + 20_000;
+    while (Date.now() < up) {
+      if (await chatgptPortUp()) return;
+      await sleep(400);
+    }
+    throw new Error("CHATGPT_PORT_DOWN");
+  }
   if (chatgptAppRunning()) {
     Bun.spawnSync(["osascript", "-e", 'quit app "ChatGPT"']);
     const gone = Date.now() + 20_000;

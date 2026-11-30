@@ -37,6 +37,19 @@ const codex: ChatgptControl[] = [
 ];
 
 describe("prepareAndSend", () => {
+  test("attaches each Windows file before submitting the prompt", async () => {
+    const withFile: ChatgptControl[] = [
+      ...codex,
+      { name: "armada-codex-file-probe.txt", kind: "button", x: 479, y: 691, w: 140, h: 20 },
+      { name: "移除 armada-codex-file-probe.txt", kind: "button", x: 620, y: 691, w: 20, h: 20 },
+    ];
+    const page = pageOf([codex, codex, withFile, withFile, withFile]) as ChatgptPage & { calls: string[]; dragFiles: (files: string[]) => Promise<void> };
+    page.dragFiles = async (files) => { page.calls.push(`dragFiles:${files.join(",")}`); };
+    await prepareAndSend(page, "chatgpt:desk", "读一下附件", ["C:/tmp/armada-codex-file-probe.txt"]);
+    expect(page.calls).toContain("dragFiles:C:/tmp/armada-codex-file-probe.txt");
+    expect(page.calls.indexOf("dragFiles:C:/tmp/armada-codex-file-probe.txt")).toBeLessThan(page.calls.indexOf("click:发送"));
+  });
+
   test("a project dispatch clicks that project's new chat, then send", async () => {
     const page = pageOf([codex, codex, codex]);
     await prepareAndSend(page, "chatgpt:desk", "只回复 armada-hub-ok");

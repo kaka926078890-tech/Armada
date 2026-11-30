@@ -52,7 +52,17 @@ class ModelsTest {
         assertEquals("最近这句", followed.cardHeadline)
         assertEquals("", followed.promptLines.latest)
         assertEquals("最初这句", followed.promptLines.original)
+        assertEquals("最近这句", followed.latestPromptBody)
         assertEquals("", run("completed").copy(alertPrompt = "do it").promptLines.latest)
+        assertEquals("do it", run("completed").copy(alertPrompt = "do it").latestPromptBody)
+        val queued = run("running").copy(
+            prompt = "派发这句",
+            alertPrompt = "上一句",
+            outbound = listOf(OutboundDto("o", "刚派发的这句", "queue", "queued", 2)),
+        )
+        assertEquals("刚派发的这句", queued.cardHeadline)
+        assertEquals("派发这句", queued.promptLines.original)
+        assertEquals("刚派发的这句", queued.latestPromptBody)
         assertTrue(runMatchesPromptQuery(followed, "短标"))
         assertTrue(runMatchesPromptQuery(followed, "最初"))
         assertTrue(runMatchesPromptQuery(followed, "最近这"))
@@ -175,6 +185,12 @@ class ModelsTest {
         )
         assertEquals("第一句", detailUserPrompt("第一句", emptyList()))
         assertEquals("第一句", detailUserPrompt("第一句", listOf(ChatTurnDto("user", "  "))))
+        assertEquals(
+            "现在这个是客户返回的真实的接口数据？",
+            detailFollowupPrompt("帮我启动一下工作区GuoSen这个Demo的演示", turns),
+        )
+        assertEquals("", detailFollowupPrompt("第一句", listOf(ChatTurnDto("user", "第一句\n"))))
+        assertEquals("", detailFollowupPrompt("第一句", emptyList()))
     }
 
     @Test

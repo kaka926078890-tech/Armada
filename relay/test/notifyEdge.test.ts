@@ -20,11 +20,21 @@ describe("notifyEdges terminal", () => {
     });
   });
 
-  test("terminal body is the latest operator prompt, not the first dispatch", () => {
+  test("terminal body is the dispatch prompt, not the later follow-up", () => {
     const done = notifyEdges(emptyPrev, {
       ...snap,
       status: "completed",
       prompt: "第一句",
+      alertPrompt: "代码改在哪里？",
+    });
+    expect(done.edges[0].body).toBe("第一句");
+  });
+
+  test("terminal body falls back to the latest prompt when dispatch is empty", () => {
+    const done = notifyEdges(emptyPrev, {
+      ...snap,
+      status: "completed",
+      prompt: "  ",
       alertPrompt: "代码改在哪里？",
     });
     expect(done.edges[0].body).toBe("代码改在哪里？");

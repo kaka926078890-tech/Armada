@@ -11,6 +11,7 @@ export type ChatgptPage = {
   move(x: number, y: number): Promise<void>;
   clickName(name: string): Promise<void>;
   insertText(text: string): Promise<void>;
+  dragFiles(files: string[]): Promise<void>;
   composerText(): Promise<string>;
   visibleConversation(): Promise<string>;
   clickThread(sidebarThreadId: string): Promise<void>;
@@ -53,31 +54,50 @@ async function ensureTarget(page: ChatgptPage, controls: ChatgptControl[], proje
   return page.controls();
 }
 
+function fileName(path: string): string {
+  return path.replace(/\\/g, "/").split("/").pop() ?? path;
+}
+
+async function attachFiles(page: ChatgptPage, files: string[]): Promise<void> {
+  if (!files.length) return;
+  await page.dragFiles(files);
+  const expected = files.map(fileName);
+  const deadline = Date.now() + 5_000;
+  while (Date.now() < deadline) {
+    const controls = await page.controls();
+    if (expected.every((name) => controls.some((control) => control.kind === "button" && control.name === name && control.w > 0 && control.h > 0))) return;
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+  throw new Error("CHATGPT_ATTACHMENT_MISSING");
+}
+
 /** 切到 Codex，打开目标，把文字放进输入框并点发送或排队。点下去不算成功；会话文件里出现用户句才算发出。 */
-export async function prepareAndSend(page: ChatgptPage, root: string, text: string): Promise<void> {
+export async function prepareAndSend(page: ChatgptPage, root: string, text: string, files: string[] = []): Promise<void> {
   const target = parseChatgptRoot(root);
   if (!target) throw new Error("CHATGPT_ROOT");
   let controls = await ensureCodex(page, await page.controls());
   controls = await ensureTarget(page, controls, target.project);
+  await attachFiles(page, files);
   const focus = composerFocus(controls);
   await page.pointer(focus.x, focus.y);
-  await page.insertText(text);
+  if (text) await page.insertText(text);
   controls = await page.controls();
   planSend(controls, text);
   await page.clickName(sendButtonName(controls));
 }
 
 /** 回到已绑定的侧栏线程再发送。已经停在这条会话上就不再点侧栏。 */
-export async function prepareFollowup(page: ChatgptPage, sessionId: string, sidebarThreadId: string | null, text: string): Promise<void> {
+export async function prepareFollowup(page: ChatgptPage, sessionId: string, sidebarThreadId: string | null, text: string, files: string[] = []): Promise<void> {
   if ((await page.visibleConversation()) !== sessionId) {
     if (!sidebarThreadId) throw new Error("CHATGPT_THREAD_MISSING");
     await page.clickThread(sidebarThreadId);
     if ((await page.visibleConversation()) !== sessionId) throw new Error("CHATGPT_THREAD_MISSING");
   }
   let controls = await ensureCodex(page, await page.controls());
+  await attachFiles(page, files);
   const focus = composerFocus(controls);
   await page.pointer(focus.x, focus.y);
-  await page.insertText(text);
+  if (text) await page.insertText(text);
   controls = await page.controls();
   planSend(controls, text);
   await page.clickName(sendButtonName(controls));
