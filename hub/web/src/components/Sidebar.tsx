@@ -3,7 +3,7 @@ import type { Machine } from "../types";
 import type { RunRow } from "../boardState";
 import {
   encodeWorkspaceKey, extensionLagNotice, filterRunsByWorkspace, formatUnreadCount, groupSlotsByMachine,
-  reloadPendingForMachine, textDispatchReady, unreadBadgeClass, workspaceFolderName, workspaceHasLiveRun, workspaceUnreadCount,
+  reloadPendingForMachine, unreadBadgeClass, workspaceFolderName, workspaceHasLiveRun, workspaceUnreadCount,
   type CursorReloadPendingView, type WorkspaceSlot,
 } from "../boardState";
 import { Button } from "./ui/button";

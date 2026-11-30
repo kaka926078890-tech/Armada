@@ -505,7 +505,6 @@ export function activate(context: vscode.ExtensionContext): void {
         activeRunIds: [...boundRuns.keys()],
         commandSubmit: true,
         ...(probe ? cdpReadyReport(probe) : {}),
-        ...(process.platform === "win32" ? { commandSubmit: true } : {}),
         ...(typeof queueMessageDefaultBehavior === "string" ? { queueMessageDefaultBehavior } : {}),
       });
     };
@@ -780,7 +779,6 @@ export function activate(context: vscode.ExtensionContext): void {
           openWorkspaces: workspaces(),
           commandSubmit: true,
           ...(probe ? cdpReadyReport(probe) : {}),
-          ...(process.platform === "win32" ? { commandSubmit: true } : {}),
         });
       };
       // 中台 10 秒内收不到 register 就回 4001。/json 约 3 秒，探活不能挡住注册。

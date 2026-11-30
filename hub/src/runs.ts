@@ -397,16 +397,13 @@ export class RunService {
 
   private findStartWindow(machineId: string, workspaceRoot: string, textOnly = false): string | null {
     const ready: string[] = [];
-    const command: string[] = [];
     for (const windowId of this.registry.windowsForWorkspace(machineId, workspaceRoot)) {
       if (!this.windowReadyToStart(machineId, windowId, textOnly)) continue;
       if (!this.windowCanAcceptStart(machineId, windowId)) continue;
-      if (this.registry.windowCdpReady(machineId, windowId) === true) ready.push(windowId);
-      else if (this.registry.windowCommandSubmit(machineId, windowId)) command.push(windowId);
+      ready.push(windowId);
     }
-    const pool = ready.length > 0 ? ready : command;
-    const idle = pool.find((w) => !this.windowHasProgressing(machineId, w));
-    return idle ?? pool[0] ?? null;
+    const idle = ready.find((w) => !this.windowHasProgressing(machineId, w));
+    return idle ?? ready[0] ?? null;
   }
 
   private lastOpenWindowAt = new Map<string, number>();
@@ -457,7 +454,7 @@ export class RunService {
         this.sse.broadcast(row.id, { type: "run.status", runId: row.id, status: "dispatched" });
         this.attachHubGenerationIfWindows(row.id, machineId);
         const live = this.get(row.id);
-        this.registry.sendTo(machineId, startWin, this.startMessage(live ?? row, now, startWin));
+        this.registry.sendTo(machineId, startWin, this.startMessage(live ?? row, now));
         break;
       }
     } finally {
@@ -525,13 +522,9 @@ export class RunService {
     this.blobs?.syncRefsFromRuns();
   }
 
-  private startMessage(row: { id: string; machine_id?: string; workspace_root: string; prompt: string; attachments?: string; live_generation_id?: string | null }, now: number, windowId: string) {
+  private startMessage(row: { id: string; workspace_root: string; prompt: string; attachments?: string; live_generation_id?: string | null }, now: number) {
     const attachments = this.wsAttachments(parseAttachmentIds(row.attachments));
     const gen = genOf(row.live_generation_id);
-    const machineId = row.machine_id ?? "";
-    const commandSubmit = !!machineId
-      && this.registry.windowCommandSubmit(machineId, windowId)
-      && this.registry.windowCdpReady(machineId, windowId) !== true;
     return {
       type: "run.start" as const,
       runId: row.id,
@@ -540,7 +533,6 @@ export class RunService {
       dispatchedAt: now,
       ...(attachments && attachments.length ? { attachments } : {}),
       ...(gen ? { generation_id: gen } : {}),
-      ...(commandSubmit ? { commandSubmit: true } : {}),
     };
   }
 
@@ -687,7 +679,7 @@ export class RunService {
     this.audit("operator", "run.create", id, { machineId, workspaceRoot, via: opts.via ?? "new", status });
     if (status === "dispatched") {
       this.attachHubGenerationIfWindows(id, machineId);
-      this.registry.sendTo(machineId, win.windowId, this.startMessage(this.get(id), now, win.windowId));
+      this.registry.sendTo(machineId, win.windowId, this.startMessage(this.get(id), now));
       this.audit("hub", "run.dispatched", id);
     }
     const queuePosition = status === "queued"
@@ -1891,7 +1883,7 @@ export class RunService {
       });
       this.attachHubGenerationIfWindows(run.id, run.machine_id);
       const live = this.get(run.id);
-      this.registry.sendTo(run.machine_id, startWin, this.startMessage(live ?? run, now, startWin));
+      this.registry.sendTo(run.machine_id, startWin, this.startMessage(live ?? run, now));
     } else {
       this.setStatus(run.id, "queued", {
         ended_at: null, end_reason: null, started_at: null, window_id: win.windowId,

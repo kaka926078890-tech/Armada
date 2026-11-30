@@ -32,10 +32,6 @@ export function parseCdpReady(v: unknown): boolean | null {
   return typeof v === "boolean" ? v : null;
 }
 
-export function parseCommandSubmit(v: unknown): boolean {
-  return v === true;
-}
-
 export type InjectRoute =
   | { ok: true; windowId: string }
   | { ok: false; error: "WORKSPACE_NOT_OPEN" | "CDP_NOT_READY" };
@@ -390,14 +386,6 @@ export class Registry {
     if (mine.length === 0) return null;
     if (mine.some((c) => c.cdpReady === true)) return true;
     return false;
-  }
-
-  windowCommandSubmit(machineId: string, windowId: string): boolean {
-    return this.conns.get(`${machineId}:${windowId}`)?.commandSubmit === true;
-  }
-
-  machineCommandSubmit(machineId: string): boolean {
-    return [...this.conns.values()].some((c) => c.machineId === machineId && c.commandSubmit);
   }
 
   routeForInject(machineId: string, workspaceRoot: string): InjectRoute {
