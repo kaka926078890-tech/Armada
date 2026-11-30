@@ -89,6 +89,14 @@ describe("planCodexMode", () => {
     expect(planCodexMode(windowsCodexComposer)).toBeNull();
   });
 
+  test("a mode button that already says Codex does not open the menu", () => {
+    const controls: ChatgptControl[] = [
+      { name: "切换模式，当前模式：Codex", kind: "button", x: 62, y: 53, w: 87, h: 32 },
+      { name: "给 Codex 写一句", kind: "textbox", x: 416, y: 783, w: 712, h: 40 },
+    ];
+    expect(planCodexMode(controls)).toBeNull();
+  });
+
   test("ChatGPT mode points at the mode button and the Codex menu item", () => {
     const controls: ChatgptControl[] = [
       { name: "切换模式，当前模式：ChatGPT", kind: "button", x: 62, y: 54, w: 108, h: 32 },

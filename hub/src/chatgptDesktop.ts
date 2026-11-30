@@ -92,10 +92,11 @@ export function inNormalArea(controls: ChatgptControl[]): boolean {
   return controls.some((control) => onScreen(control) && control.name === "选择项目");
 }
 
-/** 已经在 Codex 输入框时不用再点。否则指针打开模式菜单，再点 Codex 那一项。 */
+/** 已经在 Codex 输入框，或模式按钮已经写着当前模式是 Codex 时不用再点。否则指针打开模式菜单，再点 Codex 那一项。 */
 export function planCodexMode(controls: ChatgptControl[]): { pointer: { x: number; y: number }; item: string } | null {
   if (codexComposer(controls)) return null;
   const buttons = controls.filter((control) => onScreen(control) && control.kind === "button" && control.name.startsWith("切换模式"));
+  if (buttons.some((control) => control.name.includes("当前模式：Codex"))) return null;
   const button = buttons.find((control) => !control.name.includes("Codex")) ?? buttons[0];
   if (!button) throw new Error("CHATGPT_MODE_MISSING");
   return { pointer: center(button), item: "Codex 构建、调试和发布" };
