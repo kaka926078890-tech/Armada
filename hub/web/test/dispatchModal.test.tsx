@@ -26,21 +26,6 @@ describe("DispatchModal prompt", () => {
     expect(html).not.toContain("Enter 发送，Shift+Enter 换行");
   });
 
-  test("Enter send mode documents the opposite chord", () => {
-    const html = renderToStaticMarkup(
-      <DispatchModal
-        machines={[machine]}
-        preset={{ machineId: "m-1", workspaceRoot: "C:/ws" }}
-        activeOnWorkspace={0}
-        dispatchSendChord="enter"
-        onClose={() => {}}
-        onDone={() => {}}
-      />,
-    );
-    expect(html).toContain("Enter 发送");
-    expect(html).toContain("Shift+Enter 换行");
-  });
-
   test("cdp_ready false lists workspace but blocks dispatch with zombie copy", () => {
     const html = renderToStaticMarkup(
       <DispatchModal

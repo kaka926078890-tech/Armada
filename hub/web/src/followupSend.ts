@@ -1,5 +1,3 @@
-import type { DispatchSendChord } from "./uiPrefs";
-
 export type FollowupSendKey = {
   key: string;
   shiftKey: boolean;
@@ -7,17 +5,13 @@ export type FollowupSendKey = {
   nativeEvent?: { isComposing?: boolean; keyCode?: number };
 };
 
-/** 派发框。默认 Shift+Enter 发送，裸 Enter 留给换行和输入法上屏。 */
-export function isDispatchSendChord(e: FollowupSendKey, chord: DispatchSendChord): boolean {
+export const DISPATCH_SEND_PLACEHOLDER = "写下要做的事。Shift+Enter 发送，Enter 换行";
+
+/** 派发框。Shift+Enter 发送，裸 Enter 留给换行和输入法上屏。 */
+export function isDispatchSendChord(e: FollowupSendKey): boolean {
   if (e.key !== "Enter" && e.key !== "NumpadEnter") return false;
   if (e.isComposing || e.nativeEvent?.isComposing) return false;
-  return chord === "shiftEnter" ? e.shiftKey : !e.shiftKey;
-}
-
-export function dispatchSendPlaceholder(chord: DispatchSendChord): string {
-  return chord === "shiftEnter"
-    ? "写下要做的事。Shift+Enter 发送，Enter 换行"
-    : "写下要做的事。Enter 发送，Shift+Enter 换行";
+  return e.shiftKey;
 }
 
 export function isFollowupSendEnter(e: FollowupSendKey): boolean {
