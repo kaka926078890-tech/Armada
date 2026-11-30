@@ -88,8 +88,17 @@ export interface ExecutorDeps {
   onInjected?: (runId: string) => void;
   /**
    * 注入前探 9222。不通则禁止 createNew / openComposer，也不能用剪贴板冒充已发送。
+   * 纯文字且带了 commandSubmit 时，口不通改走 composer.createNew，仍不走剪贴板。
    */
   probeCdp?: () => Promise<{ ok: boolean; reason?: string }>;
+  /**
+   * 调试口不通时的纯文字新派发。Cursor 3.32 生产包拒绝 --remote-debugging-port。
+   * 续聊和附件仍走 CDP。
+   */
+  commandSubmit?: (
+    prompt: string,
+    opts?: { shouldAbort?: () => boolean },
+  ) => Promise<{ ok: boolean; reason?: string }>;
   /**
    * 全自动提交(CDP DOM 注入)。true / `{ ok:true }` 表示已写入并回车。
    * `NON_EMPTY_INPUT*`：框里是别人的草稿/引用芯片，禁止剪贴板往里贴。
@@ -333,6 +342,36 @@ export class Executor {
         return;
       }
       const down = await this.cdpDownReason();
+      if (down && attachments.length === 0 && this.deps.commandSubmit) {
+        if (stop()) {
+          this.rejectCancelled(msg.runId);
+          return;
+        }
+        const anchorAt = Date.now();
+        const submitted = await this.deps.commandSubmit(msg.prompt, { shouldAbort: stop });
+        if (stop()) {
+          this.rejectCancelled(msg.runId);
+          return;
+        }
+        if (!submitted.ok) {
+          this.deps.send({
+            type: "run.ack", runId: msg.runId, status: "rejected", reason: submitted.reason ?? "INJECT_FAILED",
+          });
+          return;
+        }
+        this.deps.addPending?.({
+          runId: msg.runId,
+          workspaceRoot: msg.workspaceRoot,
+          prompt: msg.prompt,
+          dispatchedAt: Date.now(),
+          anchorAt,
+          attachmentIds: [],
+        });
+        pendingAdded = true;
+        this.deps.onInjected?.(msg.runId);
+        this.deps.send({ type: "run.ack", runId: msg.runId, status: "accepted" });
+        return;
+      }
       if (down) {
         this.deps.send({ type: "run.ack", runId: msg.runId, status: "rejected", reason: down });
         return;

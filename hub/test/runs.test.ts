@@ -137,18 +137,18 @@ describe("Run dispatch", () => {
     expect(inbound.some((m) => m.type === "run.start")).toBe(false);
   });
 
-  test("text dispatch proceeds when the extension declared commandSubmit and cdp is down", async () => {
+  test("text dispatch without cdp is accepted when the extension can commandSubmit", async () => {
     const { inbound, api } = await startWithExt({ cdpReady: false, commandSubmit: true });
     const r = await api("/api/runs", { method: "POST", body: JSON.stringify({ machineId: "m-1", workspaceRoot: "/ws/a", prompt: "hello" }) });
     expect(r.status).toBe(201);
-    const start = inbound.find((m) => m.type === "run.start");
-    expect(start?.prompt).toBe("hello");
-    expect(start?.commandSubmit).toBe(true);
+    expect(inbound.some((m) => m.type === "run.start" && m.prompt === "hello")).toBe(true);
   });
 
-  test("attachments still need cdp when commandSubmit is set", async () => {
+  test("image dispatch without cdp stays CDP_NOT_READY even with commandSubmit", async () => {
     const { inbound, api } = await startWithExt({ cdpReady: false, commandSubmit: true });
-    const r = await api("/api/runs", { method: "POST", body: JSON.stringify({ machineId: "m-1", workspaceRoot: "/ws/a", prompt: "hello", attachmentIds: ["blob-1"] }) });
+    const r = await api("/api/runs", { method: "POST", body: JSON.stringify({
+      machineId: "m-1", workspaceRoot: "/ws/a", prompt: "see", attachmentIds: ["abc"],
+    }) });
     expect(r.status).toBe(400);
     expect(((await r.json()) as any).error).toBe("CDP_NOT_READY");
     expect(inbound.some((m) => m.type === "run.start")).toBe(false);

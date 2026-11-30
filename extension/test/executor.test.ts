@@ -23,6 +23,7 @@ mock.module("vscode", () => ({
 
 import { createAskQuestionDriver, createImagePaster } from "../src/cdpInject";
 import { acquireCdpLock, CDP_LOCK_WAIT_MS } from "../src/cdpLock";
+import { composerCreateNewArgs } from "../src/commandSubmit";
 import { CancelWatcher, Executor } from "../src/executor";
 
 function makeExec(over: Partial<ConstructorParameters<typeof Executor>[0]> = {}) {
@@ -527,6 +528,51 @@ describe("Executor dirty composer", () => {
     expect(file.replaceAll("\\", "/").endsWith("/open-windows/desk.code-workspace")).toBe(true);
     const body = JSON.parse(await Bun.file(file).text()) as { folders: { path: string }[] };
     expect(body.folders[0]?.path).toBe("/Users/apple/Desktop/desk");
+  });
+
+  test("composer.createNew args match the no-port probe", () => {
+    expect(composerCreateNewArgs("hello")).toEqual({
+      partialState: { text: "hello" },
+      autoSubmit: true,
+    });
+  });
+
+  test("CDP down text start uses commandSubmit and does not paste", async () => {
+    const seen: string[] = [];
+    const { ex, acks } = makeExec({
+      probeCdp: async () => ({ ok: false, reason: "CDP_UNREACHABLE" }),
+      commandSubmit: async (prompt) => {
+        seen.push(prompt);
+        return { ok: true };
+      },
+      autoSubmit: async () => {
+        throw new Error("cdp should not run");
+      },
+    });
+    await ex.startRun({ runId: "r1", workspaceRoot: "/ws/a", prompt: "hello" });
+    expect(seen).toEqual(["hello"]);
+    expect(clipboardWrites).toEqual([]);
+    expect(commands).not.toContain("composer.createNew");
+    expect(acks[acks.length - 1]).toEqual({ type: "run.ack", runId: "r1", status: "accepted" });
+  });
+
+  test("CDP down with attachments still rejects and does not commandSubmit", async () => {
+    let n = 0;
+    const { ex, acks } = makeExec({
+      probeCdp: async () => ({ ok: false, reason: "CDP_UNREACHABLE" }),
+      commandSubmit: async () => {
+        n += 1;
+        return { ok: true };
+      },
+    });
+    await ex.startRun({
+      runId: "r1", workspaceRoot: "/ws/a", prompt: "see",
+      attachments: [{ sha256: "abc", mime: "image/png", id: "abc" }],
+    });
+    expect(n).toBe(0);
+    expect(acks[acks.length - 1]).toEqual({
+      type: "run.ack", runId: "r1", status: "rejected", reason: "CDP_UNREACHABLE",
+    });
   });
 
   test("CDP_UNREACHABLE rejects startRun without createNew or clipboard", async () => {

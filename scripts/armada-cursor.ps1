@@ -1,13 +1,11 @@
-# Armada Windows 启动器：用 CDP 端口打开 Cursor，中台才能全自动提交。
-#
-# 第一次请看仓库 README「Windows（第一次安装 + 每天怎么开）」。
-# 每天派发前都要用本脚本启动；从开始菜单/桌面图标打开会停在「待本机回车」。
+# Armada Windows 启动器：打开工作区。
+# Cursor 3.32 生产包带调试口参数会立刻退出，所以这里不加。
+# 纯文字派发由扩展调用 composer.createNew。续聊和贴图仍需要调试口。
 #
 # 用法（先托盘右键完全退出 Cursor）：
 #   powershell -NoProfile -ExecutionPolicy Bypass -File scripts\armada-cursor.ps1 C:\绝对路径\工作区
 
 $ErrorActionPreference = 'Stop'
-$port = if ($env:ARMADA_CDP_PORT) { $env:ARMADA_CDP_PORT } else { '9222' }
 
 if ($args.Count -eq 0) {
   Write-Host @"
@@ -45,8 +43,7 @@ if ($running) {
 $ws = $args -join ' '
 Write-Host "Armada 启动器"
 Write-Host "  Cursor : $exe"
-Write-Host "  CDP    : 127.0.0.1:$port（只绑本机，不对局域网开放）"
 Write-Host "  工作区 : $ws"
 Write-Host "启动后约 15 秒，中台控制台左侧应出现本机绿点 + 该工作区。不要再双击图标开第二个 Cursor。"
 
-& $exe "--remote-debugging-port=$port" "--remote-debugging-address=127.0.0.1" @args
+& $exe @args

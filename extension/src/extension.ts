@@ -11,6 +11,7 @@ import { matchHookToPending, claimConversation, eventBelongsToWindow, transcript
 import { TranscriptTailer } from "./transcript";
 import { Executor, CancelWatcher } from "./executor";
 import { createCdpSubmitter, createImagePaster, createFileMentionPaster, createComposerFinisher, createAskQuestionDriver, cdpReadyReport, probeCdpReadyForInject, type AskCdpInspect } from "./cdpInject";
+import { COMPOSER_CREATE_NEW, composerCreateNewArgs } from "./commandSubmit";
 import { createOsClipboardWriter } from "./osClipboard";
 import { mergeHooks, hooksDriftHash, spoolScriptName, shouldInstallArmadaHooks, installBundledSpoolScript } from "./hooksInstall";
 import { collectTranscriptViews, collectTranscriptTails, matchTranscriptToPending, stopPayloadFromTranscriptLine, stopFromTranscriptFileContent, transcriptsDirForWorkspace, isWithinTranscriptBindWindow, bindScanMinMtime, FollowupStopGuard, listSubagentTranscripts, childCidFromSubagentPath, decideLateTranscriptAttach, transcriptJsonlPath } from "./transcriptBind";
@@ -350,6 +351,11 @@ export function activate(context: vscode.ExtensionContext): void {
       if (probe === "down") return { ok: false, reason: "CDP_UNREACHABLE" };
       return { ok: true };
     },
+    commandSubmit: async (prompt, opts) => {
+      if (opts?.shouldAbort?.()) return { ok: false, reason: "CANCELLED" };
+      await vscode.commands.executeCommand(COMPOSER_CREATE_NEW, composerCreateNewArgs(prompt));
+      return { ok: true };
+    },
     bindKnown: ({ runId, conversationId, workspaceRoot }) => {
       const run = pendingRuns.find((r) => r.runId === runId);
       if (!run) return;
@@ -497,6 +503,7 @@ export function activate(context: vscode.ExtensionContext): void {
         type: "heartbeat",
         openWorkspaces: workspaces(),
         activeRunIds: [...boundRuns.keys()],
+        commandSubmit: true,
         ...(probe ? cdpReadyReport(probe) : {}),
         ...(process.platform === "win32" ? { commandSubmit: true } : {}),
         ...(typeof queueMessageDefaultBehavior === "string" ? { queueMessageDefaultBehavior } : {}),
@@ -771,6 +778,7 @@ export function activate(context: vscode.ExtensionContext): void {
           name: hostname(), os: `${process.platform}-${process.arch}`,
           cursorVersion: vscode.version, extensionVersion: EXTENSION_VERSION,
           openWorkspaces: workspaces(),
+          commandSubmit: true,
           ...(probe ? cdpReadyReport(probe) : {}),
           ...(process.platform === "win32" ? { commandSubmit: true } : {}),
         });

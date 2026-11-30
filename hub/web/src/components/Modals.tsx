@@ -5,7 +5,7 @@ import { ConsoleFilePicker } from "./ConsoleFilePicker";
 import { queueComposerCaretRestore, shouldRefocusComposerAfterSend, shouldRestoreComposerFocus } from "../composerFocus";
 import { dispatchSendPlaceholder, endFollowupSend, isDispatchSendChord, tryBeginFollowupSend } from "../followupSend";
 import type { DispatchSendChord } from "../uiPrefs";
-import { CDP_NOT_READY_COPY, textDispatchReady } from "../boardState";
+import { CDP_NOT_READY_COPY, workspaceAllowsCommandSubmit } from "../boardState";
 import { appendSnippetBody } from "../promptSnippets";
 import type { PromptSnippet } from "../uiPrefs";
 import type { Machine } from "../types";
@@ -73,7 +73,9 @@ export function DispatchModal({
   const selectedMachine = machineId ? online.find((m) => m.id === machineId) : undefined;
   const chatgpt = workspace.startsWith("chatgpt:") && workspace !== "chatgpt:monitor";
   const gptReady = !!selectedMachine?.chatgpt_workspaces?.some((item) => item.root === workspace && item.ready);
-  const injectReady = chatgpt ? gptReady : textDispatchReady(selectedMachine, files.length);
+  const cdpReady = selectedMachine?.cdp_ready === true;
+  const textReady = chatgpt ? gptReady : cdpReady || workspaceAllowsCommandSubmit(selectedMachine?.command_submit_workspaces, workspace);
+  const injectReady = chatgpt ? gptReady : (files.length > 0 ? cdpReady : textReady);
   const canDispatch = !!machineId && !!workspace && (!!prompt.trim() || files.length > 0) && !sending && injectReady;
 
   const submitDispatch = () => {
@@ -133,12 +135,11 @@ export function DispatchModal({
         {chatgpt && (
           <div className={`${UI_TYPE} text-muted-foreground`}>模式：Codex</div>
         )}
-        {selectedMachine && !injectReady && !chatgpt && (
-          <div className={`${UI_TYPE} text-destructive`}>
-            {selectedMachine.command_submit === true && files.length > 0
-              ? "续聊和贴图仍要调试口。这次带了附件，纯文字可以直接派发。"
-              : CDP_NOT_READY_COPY}
-          </div>
+        {selectedMachine && !chatgpt && !cdpReady && files.length > 0 && textReady && (
+          <div className={`${UI_TYPE} text-destructive`}>带附件仍要调试口。纯文字可以直接派发。</div>
+        )}
+        {selectedMachine && !textReady && !chatgpt && (
+          <div className={`${UI_TYPE} text-destructive`}>{CDP_NOT_READY_COPY}</div>
         )}
         {chatgpt && !injectReady && (
           <div className={`${UI_TYPE} text-destructive`}>ChatGPT 调试口没开，不能派发。</div>
