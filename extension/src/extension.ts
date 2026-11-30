@@ -37,7 +37,7 @@ import { enrichPlanAsk, planDirsFor } from "./planFile";
 import { PENDING_RELOAD_ATTEMPT_NAME, PENDING_RELOAD_NAME, decideReloadFire, decideWindowReload, highestInstalledArmadaAgent, highestInstalledVsix, mergeReloadAttempt, noteReloadCommandSettled, parsePendingReload, parseReloadAttempt, reloadAttemptBlocksWindow, windowHasInFlightArmadaRun, windowHasOpenComposerTurn, windowHasRecentSettle, type ReloadFireState } from "../../desktop-core/src/cursorReload";
 import { readWorkspaceFile } from "./workspaceFileRead";
 
-const EXTENSION_VERSION = "0.4.73";
+const EXTENSION_VERSION = "0.4.74";
 
 let client: { dispose: () => void } | null = null;
 
@@ -395,6 +395,7 @@ export function activate(context: vscode.ExtensionContext): void {
             });
           } catch (e) {
             const reason = e instanceof Error ? e.message : String(e);
+            log(`key send failed: ${reason}`);
             if (reason === "FOCUS_LOST" || reason === "KEY_SEND_FAILED" || reason === "CANCELLED") {
               return { ok: false, reason };
             }
@@ -418,6 +419,7 @@ export function activate(context: vscode.ExtensionContext): void {
             }, args);
           } catch (e) {
             const reason = e instanceof Error ? e.message : String(e);
+            log(`key send failed: ${reason}`);
             if (reason === "FOCUS_LOST" || reason === "KEY_SEND_FAILED" || reason === "CANCELLED") {
               return { ok: false, reason };
             }

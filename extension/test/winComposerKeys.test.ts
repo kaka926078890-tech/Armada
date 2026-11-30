@@ -1,0 +1,67 @@
+import { describe, expect, test } from "bun:test";
+import { createWinKeySender, winKeyProgram, type WinKeyChild } from "../src/winComposerKeys";
+
+function scriptChild(reply: (op: string) => string): WinKeyChild {
+  let onData: ((chunk: Buffer) => void) | null = null;
+  return {
+    stdin: {
+      write(s: string) {
+        const op = s.replace(/\r?\n$/, "");
+        if (op === "QUIT") return;
+        const line = reply(op);
+        queueMicrotask(() => onData?.(Buffer.from(`${line}\n`)));
+      },
+      end() {},
+    },
+    stdout: {
+      on(_ev: string, cb: (chunk: Buffer) => void) {
+        onData = cb;
+        queueMicrotask(() => onData?.(Buffer.from("READY\n")));
+      },
+    },
+    kill() {},
+  };
+}
+
+describe("windows composer keys", () => {
+  test("the helper posts input and does not install a journal hook", () => {
+    const program = winKeyProgram();
+    expect(program).toContain("SendInput");
+    expect(program).toContain("AttachThreadInput");
+    expect(program).not.toContain("SendKeys");
+    expect(program).not.toContain("System.Windows.Forms");
+  });
+
+  test("paste waits for ready, then accepts OK", async () => {
+    const ops: string[] = [];
+    const sender = createWinKeySender({
+      spawn: () => scriptChild((op) => {
+        ops.push(op);
+        return "OK";
+      }),
+    });
+    await sender.paste();
+    expect(ops).toEqual(["V"]);
+  });
+
+  test("a focus miss stays FOCUS_LOST", async () => {
+    const sender = createWinKeySender({
+      spawn: () => scriptChild(() => "FOCUS"),
+    });
+    await expect(sender.enter()).rejects.toThrow("FOCUS_LOST");
+  });
+
+  test("no reply within the deadline is KEY_SEND_FAILED", async () => {
+    let killed = false;
+    const sender = createWinKeySender({
+      timeoutMs: 30,
+      spawn: () => ({
+        stdin: { write() {}, end() {} },
+        stdout: { on() {} },
+        kill() { killed = true; },
+      }),
+    });
+    await expect(sender.paste()).rejects.toThrow("KEY_SEND_FAILED");
+    expect(killed).toBe(true);
+  });
+});
