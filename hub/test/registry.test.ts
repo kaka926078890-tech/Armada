@@ -236,6 +236,17 @@ describe("Registry", () => {
     expect(reg.routeForInject("m-1", "/ws/b")).toEqual({ ok: true, windowId: "w-2" });
   });
 
+  test("command submit is listed only for the window that declared it", () => {
+    const { reg } = setup();
+    const a = fakeWs();
+    const b = fakeWs();
+    register(reg, a, { windowId: "w-1", openWorkspaces: ["/ws/a"], cdpReady: false, commandSubmit: true });
+    register(reg, b, { windowId: "w-2", openWorkspaces: ["/ws/b"], cdpReady: false });
+    const row = reg.listMachines()[0];
+    expect(row.cdp_ready).toBe(false);
+    expect(row.command_submit_workspaces).toEqual(["/ws/a"]);
+  });
+
   test("offline machine has null cdp_ready", () => {
     const { reg } = setup();
     reg.upsertMachine(machine);

@@ -144,6 +144,19 @@ describe("workspace slots and conversation filter", () => {
     expect(slots[0].cdpReady).toBe(true);
   });
 
+  test("command submit marks only that workspace when the debug port is down", () => {
+    const slots = listWorkspaceSlots([
+      {
+        id: "m-1", name: "a", os: "win32", status: "online", open_workspaces: '["/ws/a","/ws/b"]',
+        cdp_ready: false, command_submit_workspaces: ["/ws/a"],
+      },
+    ]);
+    expect(slots.map((s) => [s.root, s.cdpReady, s.commandSubmit])).toEqual([
+      ["/ws/a", false, true],
+      ["/ws/b", false, false],
+    ]);
+  });
+
   test("groupSlotsByMachine nests workspaces under each computer", () => {
     const grouped = groupSlotsByMachine(listWorkspaceSlots([
       { id: "m-a", name: "电脑A", os: "darwin", status: "online", open_workspaces: '["/ws/a","/ws/b"]' },

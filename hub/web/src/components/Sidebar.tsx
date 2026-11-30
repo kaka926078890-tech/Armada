@@ -117,7 +117,7 @@ export default function Sidebar({
 }) {
   const groups = groupSlotsByMachine(slots);
   const selected = slots.find((s) => encodeWorkspaceKey(s.machineId, s.root) === selectedKey);
-  const canDispatch = !!selected?.online && selected.cdpReady;
+  const canDispatch = !!selected?.online && (selected.cdpReady || selected.commandSubmit === true);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [draft, setDraft] = useState("");
   const [monitoring, setMonitoring] = useState(false);

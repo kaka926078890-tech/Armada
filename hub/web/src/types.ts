@@ -5,6 +5,7 @@ export interface Machine {
   display_name?: string | null;
   local?: boolean;
   cdp_ready?: boolean | null;
+  command_submit_workspaces?: string[];
   chatgpt_workspaces?: { root: string; label: string; ready: boolean }[];
   chatgpt_port?: "absent" | "down" | "ready";
 }

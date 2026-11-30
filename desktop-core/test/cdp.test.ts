@@ -124,6 +124,15 @@ describe("advanceZombiePoll", () => {
   });
 });
 
+describe("windows launcher script", () => {
+  test("does not pass a debug port that Cursor 3.32 rejects", () => {
+    const script = readFileSync(join(import.meta.dir, "../../scripts/armada-cursor.ps1"), "utf8");
+    expect(script).not.toContain("remote-debugging-port");
+    expect(script).not.toContain("remote-debugging-address");
+    expect(script).toContain("& $exe @args");
+  });
+});
+
 describe("macos launcher script", () => {
   test("does not force a second Cursor with open -n", () => {
     const script = readFileSync(join(import.meta.dir, "../../scripts/armada-cursor.sh"), "utf8");

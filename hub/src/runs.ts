@@ -389,10 +389,16 @@ export class RunService {
     return extensionSupportsMultiRunPerWindow(this.registry.windowExtensionVersion(machineId, windowId));
   }
 
-  private findStartWindow(machineId: string, workspaceRoot: string): string | null {
+  /** 调试口通可以派任何任务。口不通时，只有声明了命令提交的窗口能派纯文字。 */
+  private windowReadyToStart(machineId: string, windowId: string, textOnly: boolean): boolean {
+    if (this.registry.windowCdpReady(machineId, windowId) === true) return true;
+    return textOnly && this.registry.windowCommandSubmit(machineId, windowId);
+  }
+
+  private findStartWindow(machineId: string, workspaceRoot: string, textOnly = false): string | null {
     const ready: string[] = [];
     for (const windowId of this.registry.windowsForWorkspace(machineId, workspaceRoot)) {
-      if (this.registry.windowCdpReady(machineId, windowId) !== true) continue;
+      if (!this.windowReadyToStart(machineId, windowId, textOnly)) continue;
       if (!this.windowCanAcceptStart(machineId, windowId)) continue;
       ready.push(windowId);
     }
@@ -438,7 +444,8 @@ export class RunService {
           else if (gone === "open") this.requestOpenWindow(machineId, row.workspace_root);
           continue;
         }
-        const startWin = this.findStartWindow(machineId, row.workspace_root);
+        const textOnly = parseAttachmentIds(row.attachments).length === 0;
+        const startWin = this.findStartWindow(machineId, row.workspace_root, textOnly);
         if (!startWin) continue;
         const now = Date.now();
         this.db.query(`UPDATE runs SET status='dispatched', queued_at=NULL, started_at=?1, window_id=?2 WHERE id=?3`)
@@ -620,13 +627,14 @@ export class RunService {
     if (!workspacePathIn(workspaceRoot, JSON.parse(m.open_workspaces) as string[])) return { error: "WORKSPACE_NOT_OPEN" };
     const windows = this.registry.windowsForWorkspace(machineId, workspaceRoot);
     if (windows.length === 0) return { error: "WORKSPACE_NOT_OPEN" };
-    if (!windows.some((w) => this.registry.windowCdpReady(machineId, w) === true)) {
+    const attachmentIds = opts.attachmentIds ?? [];
+    const textOnly = attachmentIds.length === 0;
+    if (!windows.some((w) => this.windowReadyToStart(machineId, w, textOnly))) {
       return { error: "CDP_NOT_READY" };
     }
-    const startWin = this.findStartWindow(machineId, workspaceRoot);
+    const startWin = this.findStartWindow(machineId, workspaceRoot, textOnly);
     const win = { windowId: startWin ?? windows[0]! };
 
-    const attachmentIds = opts.attachmentIds ?? [];
     if (this.blobs && attachmentIds.length) {
       const checked = this.blobs.metas(attachmentIds);
       if (checked.error) return { error: checked.error, status: checked.status };
@@ -1829,10 +1837,11 @@ export class RunService {
     if (!workspacePathIn(run.workspace_root, JSON.parse(m.open_workspaces) as string[])) return { error: "WORKSPACE_NOT_OPEN" };
     const windows = this.registry.windowsForWorkspace(run.machine_id, run.workspace_root);
     if (windows.length === 0) return { error: "WORKSPACE_NOT_OPEN" };
-    if (!windows.some((w) => this.registry.windowCdpReady(run.machine_id, w) === true)) {
+    const textOnly = attachmentIds.length === 0;
+    if (!windows.some((w) => this.windowReadyToStart(run.machine_id, w, textOnly))) {
       return { error: "CDP_NOT_READY" };
     }
-    const startWin = this.findStartWindow(run.machine_id, run.workspace_root);
+    const startWin = this.findStartWindow(run.machine_id, run.workspace_root, textOnly);
     const win = { windowId: startWin ?? windows[0]! };
     if (!normalizePrompt(run.prompt ?? "") && attachmentIds.length === 0) return { error: "EMPTY_PROMPT" };
     if (this.countOccupying(run.machine_id) >= this.limits.maxPerMachine) return { error: "RUN_LIMIT" };

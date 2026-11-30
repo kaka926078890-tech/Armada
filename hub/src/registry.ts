@@ -17,11 +17,15 @@ export interface MachineRow {
   event_source?: string | null;
   queue_message_default_behavior?: string | null;
   cdp_ready?: boolean | null;
+  /** 这些工作区的窗口声明了 composer.createNew，纯文字派发不要求调试口。 */
+  command_submit_workspaces?: string[];
 }
 
 type Conn = {
   ws: ArmadaSocket; machineId: string; windowId: string; openWorkspaces: string[];
   extensionVersion: string | null; cdpReady: boolean | null;
+  /** 纯文字新派发可以走 composer.createNew，不要求 9222。 */
+  commandSubmit: boolean;
 };
 
 export function parseCdpReady(v: unknown): boolean | null {
@@ -104,7 +108,11 @@ export class Registry {
 
   listMachines(): MachineRow[] {
     const rows = this.db.query("SELECT * FROM machines ORDER BY name").all() as MachineRow[];
-    return rows.map((r) => ({ ...r, cdp_ready: this.machineCdpReady(r.id) }));
+    return rows.map((r) => ({
+      ...r,
+      cdp_ready: this.machineCdpReady(r.id),
+      command_submit_workspaces: this.commandSubmitWorkspaces(r.id),
+    }));
   }
 
   getMachine(id: string): MachineRow | null {
@@ -156,6 +164,7 @@ export class Registry {
       openWorkspaces: msg.openWorkspaces ?? [],
       extensionVersion: typeof msg.extensionVersion === "string" ? msg.extensionVersion : null,
       cdpReady: parseCdpReady(msg.cdpReady),
+      commandSubmit: msg.commandSubmit === true,
     });
     this.upsertMachine({
       id: machineId, name: msg.name, os,
@@ -173,13 +182,16 @@ export class Registry {
     if (!id) return;
     const conn = ws.data.connKey ? this.conns.get(ws.data.connKey) : undefined;
     const prevReady = id ? this.machineCdpReady(id) : null;
+    const prevSubmit = conn ? this.commandSubmitWorkspaces(id) : [];
     if (conn && conn.ws === ws) {
       conn.openWorkspaces = msg.openWorkspaces ?? [];
       if (typeof msg.cdpReady === "boolean") conn.cdpReady = msg.cdpReady;
+      if (typeof msg.commandSubmit === "boolean") conn.commandSubmit = msg.commandSubmit;
     }
     const wsChanged = this.refreshMachineWorkspaces(id);
     const readyChanged = this.machineCdpReady(id) !== prevReady;
-    if (wsChanged || readyChanged) this.onMachinesChanged();
+    const submitChanged = JSON.stringify(prevSubmit) !== JSON.stringify(this.commandSubmitWorkspaces(id));
+    if (wsChanged || readyChanged || submitChanged) this.onMachinesChanged();
     this.db.query(
       "UPDATE machines SET last_seen_at=?1, status='online' WHERE id=?2"
     ).run(Date.now(), id);
@@ -354,6 +366,19 @@ export class Registry {
 
   windowCdpReady(machineId: string, windowId: string): boolean | null {
     return this.conns.get(`${machineId}:${windowId}`)?.cdpReady ?? null;
+  }
+
+  windowCommandSubmit(machineId: string, windowId: string): boolean {
+    return this.conns.get(`${machineId}:${windowId}`)?.commandSubmit === true;
+  }
+
+  commandSubmitWorkspaces(machineId: string): string[] {
+    const roots = new Set<string>();
+    for (const c of this.conns.values()) {
+      if (c.machineId !== machineId || !c.commandSubmit) continue;
+      for (const root of c.openWorkspaces) roots.add(root);
+    }
+    return [...roots];
   }
 
   machineCdpReady(machineId: string): boolean | null {

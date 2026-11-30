@@ -152,7 +152,13 @@ export type WorkspaceSlot = {
   label?: string;
   online: boolean;
   cdpReady: boolean;
+  /** 这个工作区可以不靠调试口派纯文字。 */
+  commandSubmit?: boolean;
 };
+
+export function workspaceAllowsCommandSubmit(roots: string[] | undefined, root: string): boolean {
+  return root.length > 0 && (roots ?? []).includes(root);
+}
 
 export function encodeWorkspaceKey(machineId: string, root: string): string {
   return JSON.stringify([machineId, root]);
@@ -175,7 +181,7 @@ export function machineLabel(m: { name: string; display_name?: string | null }):
 }
 
 /** 中台当前打包的 vsix。落后的被控机看不到 Ask 归属 / Created Plan。 */
-export const REQUIRED_EXTENSION_VERSION = "0.4.68";
+export const REQUIRED_EXTENSION_VERSION = "0.4.69";
 
 export const CDP_NOT_READY_COPY =
   "Cursor 在线但无法注入。请确认已安装最新 Armada 扩展，并用 Armada 打开工作区。若窗口已开、调试口不通：请完全退出 Cursor（Mac Cmd+Q / Windows 托盘 Exit），不要点 Cursor 图标。";
@@ -232,6 +238,7 @@ export function reloadPendingForMachine(
 export function listWorkspaceSlots(machines: Array<{
   id: string; name: string; os: string; status: string; open_workspaces: string; display_name?: string | null;
   cdp_ready?: boolean | null;
+  command_submit_workspaces?: string[];
   chatgpt_workspaces?: { root: string; label: string; ready: boolean }[];
 }>): WorkspaceSlot[] {
   const out: WorkspaceSlot[] = [];
@@ -246,6 +253,7 @@ export function listWorkspaceSlots(machines: Array<{
         machineId: m.id, machineName: machineLabel(m), os: m.os, root,
         online: m.status === "online",
         cdpReady: m.cdp_ready === true,
+        commandSubmit: workspaceAllowsCommandSubmit(m.command_submit_workspaces, root),
       });
     }
     for (const item of m.chatgpt_workspaces ?? []) {
