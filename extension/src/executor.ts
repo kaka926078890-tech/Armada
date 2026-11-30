@@ -166,6 +166,17 @@ export interface ExecutorDeps {
     text?: string;
     picks?: { index: number; letter: string; text?: string }[];
   }) => Promise<{ ok: boolean; reason?: string }>;
+  /**
+   * 调试口不通时用系统按键答问询卡片。Created Plan 的 Build 不走这里。
+   */
+  commandAnswerAsk?: (args: {
+    conversationId: string;
+    action: "continue" | "skip" | "freeform";
+    picks?: { index: number; letter: string; text?: string }[];
+    text?: string;
+    freeformLetter?: string;
+    shouldAbort?: () => boolean;
+  }) => Promise<{ ok: boolean; reason?: string }>;
 }
 
 /** Lazy-load vscode so CancelWatcher stays bun-testable without the vscode runtime. */
@@ -775,8 +786,10 @@ export class Executor {
     answers?: { question_id: string; option_ids: string[]; text?: string }[];
     kind?: "plan";
     text?: string;
+    freeformLetter?: string;
   }): Promise<void> {
     const vscode = vs();
+    const priorCancel = this.injectCancelled(msg.runId);
     const lock = await this.acquireInjectLock();
     if (!lock.ok) {
       this.deps.send({ type: "run.ack", runId: msg.runId, status: "rejected", reason: "CDP_LOCK_TIMEOUT" });
@@ -784,6 +797,28 @@ export class Executor {
     }
     try {
       const down = await this.cdpDownReason();
+      const stop = this.openAttempt(msg.runId, priorCancel);
+      if (down && msg.kind !== "plan" && this.deps.commandAnswerAsk) {
+        const picks = (msg.answers ?? []).map((a, i) => {
+          const m = /^q(\d+)$/.exec(a.question_id);
+          const text = typeof a.text === "string" ? a.text.trim() : "";
+          return { index: m ? Number(m[1]) : i, letter: a.option_ids?.[0] ?? "", ...(text ? { text } : {}) };
+        }).filter((p) => p.letter);
+        const submitted = await this.deps.commandAnswerAsk({
+          conversationId: msg.conversationId,
+          action: msg.action,
+          picks: msg.action === "continue" ? picks : undefined,
+          text: msg.text,
+          freeformLetter: msg.freeformLetter,
+          shouldAbort: stop,
+        });
+        this.deps.send({
+          type: "run.ack", runId: msg.runId,
+          status: submitted.ok ? "accepted" : "rejected",
+          ...(!submitted.ok ? { reason: submitted.reason ?? "ASK_SUBMIT_FAILED" } : {}),
+        });
+        return;
+      }
       if (down) {
         this.deps.send({ type: "run.ack", runId: msg.runId, status: "rejected", reason: down });
         return;

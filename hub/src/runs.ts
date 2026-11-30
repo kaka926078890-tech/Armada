@@ -1528,8 +1528,15 @@ export class RunService {
       text = rawText;
     }
     if (this.askInFlight.has(runId)) return { error: "ASK_IN_FLIGHT" };
-    const routed = this.resolveInjectWindow(run, { requireCdp: true });
+    const routed = this.resolveInjectWindow(run, { requireCdp: false });
     if (!routed.ok) return { error: routed.error };
+    const cdp = this.registry.windowCdpReady(run.machine_id, routed.windowId) === true;
+    const keys = this.registry.windowCommandFollowup(run.machine_id, routed.windowId);
+    const blocked = ask.kind === "plan" ? !cdp : !cdp && !keys;
+    if (blocked) return { error: "CDP_NOT_READY" };
+    const freeform = action === "freeform"
+      ? ask.questions[0]?.options.find((o) => o.freeform === true)
+      : undefined;
 
     this.askInFlight.add(runId);
     const t = setTimeout(() => {
@@ -1549,6 +1556,7 @@ export class RunService {
       action,
       answers,
       ...(text ? { text } : {}),
+      ...(freeform ? { freeformLetter: freeform.id } : {}),
       ...(ask.kind === "plan" ? { kind: "plan" as const } : {}),
     });
     this.audit("operator", "run.answerAsk", runId, {

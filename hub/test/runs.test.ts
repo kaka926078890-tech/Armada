@@ -2024,7 +2024,93 @@ describe("answerAsk kind on wire", () => {
       action: "freeform",
       text: "走平台合同",
       answers: [],
+      freeformLetter: "d",
     });
+    ws.close();
+  });
+
+  test("ask continue without cdp is sent when the window can commandFollowup", async () => {
+    const { ws, inbound, api } = await startWithExt({
+      cdpReady: false, commandSubmit: true, commandFollowup: true,
+    });
+    const r = await api("/api/runs", { method: "POST", body: JSON.stringify({ machineId: "m-1", workspaceRoot: "/ws/a", prompt: "hello" }) });
+    const { run } = await r.json() as any;
+    ws.send(JSON.stringify({ type: "run.ack", runId: run.id, status: "accepted" }));
+    ws.send(JSON.stringify({ type: "run.bound", runId: run.id, conversationId: "cid-1", transcriptPath: "/tmp/t.jsonl", promptMatch: true }));
+    await new Promise((x) => setTimeout(x, 80));
+    ws.send(JSON.stringify({
+      type: "run.event", runId: run.id, conversationId: "cid-1", source: "cdp", hookEventName: "askQuestion", seq: 1, ts: Date.now(),
+      payload: {
+        request_id: "ask-1", conversation_id: "cid-1",
+        questions: [{ id: "q0", prompt: "选一个", options: [{ id: "a", label: "A", text: "甲" }] }],
+        detected_at: 1, detect_via: "db",
+      },
+    }));
+    await new Promise((x) => setTimeout(x, 120));
+    inbound.length = 0;
+    const ans = await api(`/api/runs/${run.id}/answer-ask`, {
+      method: "POST",
+      body: JSON.stringify({ request_id: "ask-1", action: "continue", answers: [{ question_id: "q0", option_ids: ["a"] }] }),
+    });
+    expect(ans.status).toBe(202);
+    await new Promise((x) => setTimeout(x, 80));
+    expect(inbound.find((m) => m.type === "run.answerAsk")).toMatchObject({
+      action: "continue", answers: [{ question_id: "q0", option_ids: ["a"] }],
+    });
+    ws.close();
+  });
+
+  test("ask without cdp stays CDP_NOT_READY when the window cannot commandFollowup", async () => {
+    const { ws, api } = await startWithExt({ cdpReady: false, commandSubmit: true });
+    const r = await api("/api/runs", { method: "POST", body: JSON.stringify({ machineId: "m-1", workspaceRoot: "/ws/a", prompt: "hello" }) });
+    const { run } = await r.json() as any;
+    ws.send(JSON.stringify({ type: "run.ack", runId: run.id, status: "accepted" }));
+    ws.send(JSON.stringify({ type: "run.bound", runId: run.id, conversationId: "cid-1", transcriptPath: "/tmp/t.jsonl", promptMatch: true }));
+    await new Promise((x) => setTimeout(x, 80));
+    ws.send(JSON.stringify({
+      type: "run.event", runId: run.id, conversationId: "cid-1", source: "cdp", hookEventName: "askQuestion", seq: 1, ts: Date.now(),
+      payload: {
+        request_id: "ask-1", conversation_id: "cid-1",
+        questions: [{ id: "q0", prompt: "选一个", options: [{ id: "a", label: "A", text: "甲" }] }],
+        detected_at: 1, detect_via: "db",
+      },
+    }));
+    await new Promise((x) => setTimeout(x, 120));
+    const ans = await api(`/api/runs/${run.id}/answer-ask`, {
+      method: "POST",
+      body: JSON.stringify({ request_id: "ask-1", action: "skip" }),
+    });
+    expect(ans.status).toBe(400);
+    expect(((await ans.json()) as any).error).toBe("CDP_NOT_READY");
+    ws.close();
+  });
+
+  test("plan ask without cdp stays CDP_NOT_READY even when the window can commandFollowup", async () => {
+    const { ws, inbound, api } = await startWithExt({
+      cdpReady: false, commandSubmit: true, commandFollowup: true,
+    });
+    const r = await api("/api/runs", { method: "POST", body: JSON.stringify({ machineId: "m-1", workspaceRoot: "/ws/a", prompt: "hello" }) });
+    const { run } = await r.json() as any;
+    ws.send(JSON.stringify({ type: "run.ack", runId: run.id, status: "accepted" }));
+    ws.send(JSON.stringify({ type: "run.bound", runId: run.id, conversationId: "cid-1", transcriptPath: "/tmp/t.jsonl", promptMatch: true }));
+    await new Promise((x) => setTimeout(x, 80));
+    ws.send(JSON.stringify({
+      type: "run.event", runId: run.id, conversationId: "cid-1", source: "cdp", hookEventName: "askQuestion", seq: 1, ts: Date.now(),
+      payload: {
+        request_id: "ask-plan-1", kind: "plan", filename: "plan", conversation_id: "cid-1",
+        questions: [{ id: "q0", prompt: "Created Plan", options: [{ id: "build", label: "Build", text: "Build" }] }],
+        detected_at: 1, detect_via: "cdp",
+      },
+    }));
+    await new Promise((x) => setTimeout(x, 120));
+    inbound.length = 0;
+    const ans = await api(`/api/runs/${run.id}/answer-ask`, {
+      method: "POST",
+      body: JSON.stringify({ request_id: "ask-plan-1", action: "continue", answers: [{ question_id: "q0", option_ids: ["build"] }] }),
+    });
+    expect(ans.status).toBe(400);
+    expect(((await ans.json()) as any).error).toBe("CDP_NOT_READY");
+    expect(inbound.find((m) => m.type === "run.answerAsk")).toBeUndefined();
     ws.close();
   });
 

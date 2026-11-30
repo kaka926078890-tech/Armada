@@ -11,6 +11,7 @@ import { matchHookToPending, claimConversation, eventBelongsToWindow, transcript
 import { TranscriptTailer } from "./transcript";
 import { Executor, CancelWatcher } from "./executor";
 import { createCdpSubmitter, createImagePaster, createFileMentionPaster, createComposerFinisher, createAskQuestionDriver, cdpReadyReport, probeCdpReadyForInject, type AskCdpInspect } from "./cdpInject";
+import { submitAskByKeys } from "./commandAsk";
 import { submitFollowupByKeys } from "./commandFollowup";
 import { beginComposerCreateNew } from "./commandSubmit";
 import { createOsClipboardWriter } from "./osClipboard";
@@ -29,7 +30,7 @@ import { enrichPlanAsk, planDirsFor } from "./planFile";
 import { PENDING_RELOAD_ATTEMPT_NAME, PENDING_RELOAD_NAME, decideReloadFire, decideWindowReload, highestInstalledArmadaAgent, highestInstalledVsix, mergeReloadAttempt, noteReloadCommandSettled, parsePendingReload, parseReloadAttempt, reloadAttemptBlocksWindow, windowHasInFlightArmadaRun, windowHasOpenComposerTurn, windowHasRecentSettle, type ReloadFireState } from "../../desktop-core/src/cursorReload";
 import { readWorkspaceFile } from "./workspaceFileRead";
 
-const EXTENSION_VERSION = "0.4.71";
+const EXTENSION_VERSION = "0.4.72";
 
 let client: { dispose: () => void } | null = null;
 
@@ -393,6 +394,28 @@ export function activate(context: vscode.ExtensionContext): void {
             return { ok: false, reason: "FOLLOWUP_FAILED" };
           } finally {
             await writer.close();
+            await keys.close();
+          }
+        }
+      : undefined,
+    commandAnswerAsk: process.platform === "win32"
+      ? async (args) => {
+          const keys = createWinKeySender();
+          try {
+            return await submitAskByKeys({
+              executeCommand: (command, ...cmdArgs) => Promise.resolve(vscode.commands.executeCommand(command, ...cmdArgs)),
+              writeText: (text) => vscode.env.clipboard.writeText(text),
+              paste: () => keys.paste(),
+              key: (token) => keys.key(token),
+              sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
+            }, args);
+          } catch (e) {
+            const reason = e instanceof Error ? e.message : String(e);
+            if (reason === "FOCUS_LOST" || reason === "KEY_SEND_FAILED" || reason === "CANCELLED") {
+              return { ok: false, reason };
+            }
+            return { ok: false, reason: "ASK_SUBMIT_FAILED" };
+          } finally {
             await keys.close();
           }
         }

@@ -752,6 +752,40 @@ describe("Executor answerAsk", () => {
     expect(acks[acks.length - 1]).toEqual({ type: "run.ack", runId: "r1", status: "accepted" });
   });
 
+  test("CDP_UNREACHABLE answerAsk uses keys when the window can send them", async () => {
+    const seen: unknown[] = [];
+    const { ex, acks } = makeExec({
+      probeCdp: async () => ({ ok: false, reason: "CDP_UNREACHABLE" }),
+      commandAnswerAsk: async (args) => { seen.push(args); return { ok: true }; },
+    });
+    await ex.answerAsk({
+      runId: "r1", conversationId: "cid", workspaceRoot: "/ws/a",
+      request_id: "req", action: "continue",
+      answers: [{ question_id: "q0", option_ids: ["B"] }],
+    });
+    expect(acks[0]).toMatchObject({ type: "run.ack", status: "accepted" });
+    expect(seen).toEqual([{
+      conversationId: "cid", action: "continue",
+      picks: [{ index: 0, letter: "B" }], text: undefined, freeformLetter: undefined,
+      shouldAbort: expect.any(Function),
+    }]);
+    expect(commands).toEqual([]);
+  });
+
+  test("CDP_UNREACHABLE plan answerAsk does not send keys", async () => {
+    let called = false;
+    const { ex, acks } = makeExec({
+      probeCdp: async () => ({ ok: false, reason: "CDP_UNREACHABLE" }),
+      commandAnswerAsk: async () => { called = true; return { ok: true }; },
+    });
+    await ex.answerAsk({
+      runId: "r1", conversationId: "cid", workspaceRoot: "/ws/a",
+      request_id: "req", action: "continue", kind: "plan",
+    });
+    expect(acks[0]).toMatchObject({ status: "rejected", reason: "CDP_UNREACHABLE" });
+    expect(called).toBe(false);
+  });
+
   test("CDP_UNREACHABLE answerAsk does not openComposer", async () => {
     let cdp = 0;
     const { ex, acks } = makeExec({

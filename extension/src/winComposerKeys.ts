@@ -42,6 +42,10 @@ const SCRIPT = [
   "  try {",
   "    if ($line -eq 'V') { [System.Windows.Forms.SendKeys]::SendWait('^v') }",
   "    elseif ($line -eq 'E') { [System.Windows.Forms.SendKeys]::SendWait('{ENTER}') }",
+  "    elseif ($line -eq 'ESC') { [System.Windows.Forms.SendKeys]::SendWait('{ESC}') }",
+  "    elseif ($line -eq 'TAB') { [System.Windows.Forms.SendKeys]::SendWait('{TAB}') }",
+  "    elseif ($line -eq 'STAB') { [System.Windows.Forms.SendKeys]::SendWait('+{TAB}') }",
+  "    elseif ($line -match '^L([A-Z])$') { [System.Windows.Forms.SendKeys]::SendWait($Matches[1].ToLower()) }",
   "    else { [Console]::Out.WriteLine('BAD'); [Console]::Out.Flush(); continue }",
   "    [Console]::Out.WriteLine('OK')",
   "  } catch {",
@@ -63,9 +67,12 @@ export type WinKeyDeps = {
   spawn: (cmd: string, args: string[], env: NodeJS.ProcessEnv) => WinKeyChild;
 };
 
+export type AskKey = "ENTER" | "ESC" | "TAB" | "STAB" | "A" | "B" | "C" | "D" | "E" | "F" | "G" | "H" | "I" | "J" | "K" | "L" | "M" | "N" | "O" | "P" | "Q" | "R" | "S" | "T" | "U" | "V" | "W" | "X" | "Y" | "Z";
+
 export type WinKeySender = {
   paste(): Promise<void>;
   enter(): Promise<void>;
+  key(token: AskKey): Promise<void>;
   close(): Promise<void>;
 };
 
@@ -142,7 +149,7 @@ export function createWinKeySender(over: Partial<WinKeyDeps> = {}): WinKeySender
   }
 
   let opened = false;
-  async function sendOnce(op: "V" | "E"): Promise<void> {
+  async function sendOnce(op: string): Promise<void> {
     if (!opened) {
       await ready();
       opened = true;
@@ -156,6 +163,7 @@ export function createWinKeySender(over: Partial<WinKeyDeps> = {}): WinKeySender
   return {
     paste: () => sendOnce("V"),
     enter: () => sendOnce("E"),
+    key: (token) => sendOnce(token === "ENTER" ? "E" : /^[A-Z]$/.test(token) ? `L${token}` : token),
     close: async () => {
       if (!child) return;
       try { child.stdin.write("QUIT\n"); } catch { /* ignore */ }
