@@ -14,8 +14,15 @@ import { createCdpSubmitter, createImagePaster, createFileMentionPaster, createC
 import { submitAskByKeys } from "./commandAsk";
 import { submitFollowupByKeys } from "./commandFollowup";
 import { beginComposerCreateNew } from "./commandSubmit";
+import { createMacKeySender } from "./macComposerKeys";
 import { createOsClipboardWriter } from "./osClipboard";
 import { createWinKeySender } from "./winComposerKeys";
+
+function createDesktopKeySender() {
+  return process.platform === "win32" ? createWinKeySender() : createMacKeySender();
+}
+
+const desktopKeys = process.platform === "win32" || process.platform === "darwin";
 import { mergeHooks, hooksDriftHash, spoolScriptName, shouldInstallArmadaHooks, installBundledSpoolScript } from "./hooksInstall";
 import { collectTranscriptViews, collectTranscriptTails, matchTranscriptToPending, stopPayloadFromTranscriptLine, stopFromTranscriptFileContent, transcriptsDirForWorkspace, isWithinTranscriptBindWindow, bindScanMinMtime, FollowupStopGuard, listSubagentTranscripts, childCidFromSubagentPath, decideLateTranscriptAttach, transcriptJsonlPath } from "./transcriptBind";
 import { TranscriptDirWatcher, debounceLeading, watchTranscriptDir, watchFileSize, TRANSCRIPT_WATCHDOG_MS, TRANSCRIPT_WATCH_DEBOUNCE_MS } from "./transcriptWatch";
@@ -30,7 +37,7 @@ import { enrichPlanAsk, planDirsFor } from "./planFile";
 import { PENDING_RELOAD_ATTEMPT_NAME, PENDING_RELOAD_NAME, decideReloadFire, decideWindowReload, highestInstalledArmadaAgent, highestInstalledVsix, mergeReloadAttempt, noteReloadCommandSettled, parsePendingReload, parseReloadAttempt, reloadAttemptBlocksWindow, windowHasInFlightArmadaRun, windowHasOpenComposerTurn, windowHasRecentSettle, type ReloadFireState } from "../../desktop-core/src/cursorReload";
 import { readWorkspaceFile } from "./workspaceFileRead";
 
-const EXTENSION_VERSION = "0.4.72";
+const EXTENSION_VERSION = "0.4.73";
 
 let client: { dispose: () => void } | null = null;
 
@@ -366,9 +373,9 @@ export function activate(context: vscode.ExtensionContext): void {
         attachments,
       ));
     },
-    commandFollowup: process.platform === "win32"
+    commandFollowup: desktopKeys
       ? async (conversationId, prompt, opts) => {
-          const keys = createWinKeySender();
+          const keys = createDesktopKeySender();
           const writer = createOsClipboardWriter();
           try {
             return await submitFollowupByKeys({
@@ -398,9 +405,9 @@ export function activate(context: vscode.ExtensionContext): void {
           }
         }
       : undefined,
-    commandAnswerAsk: process.platform === "win32"
+    commandAnswerAsk: desktopKeys
       ? async (args) => {
-          const keys = createWinKeySender();
+          const keys = createDesktopKeySender();
           try {
             return await submitAskByKeys({
               executeCommand: (command, ...cmdArgs) => Promise.resolve(vscode.commands.executeCommand(command, ...cmdArgs)),
@@ -568,7 +575,7 @@ export function activate(context: vscode.ExtensionContext): void {
         openWorkspaces: workspaces(),
         activeRunIds: [...boundRuns.keys()],
         commandSubmit: true,
-        ...(process.platform === "win32" ? { commandFollowup: true } : {}),
+        ...(desktopKeys ? { commandFollowup: true } : {}),
         ...(probe ? cdpReadyReport(probe) : {}),
         ...(typeof queueMessageDefaultBehavior === "string" ? { queueMessageDefaultBehavior } : {}),
       });
@@ -843,7 +850,7 @@ export function activate(context: vscode.ExtensionContext): void {
           cursorVersion: vscode.version, extensionVersion: EXTENSION_VERSION,
           openWorkspaces: workspaces(),
           commandSubmit: true,
-        ...(process.platform === "win32" ? { commandFollowup: true } : {}),
+          ...(desktopKeys ? { commandFollowup: true } : {}),
           ...(probe ? cdpReadyReport(probe) : {}),
         });
       };

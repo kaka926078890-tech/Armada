@@ -34,7 +34,7 @@ export type WorkspaceSnap = {
   cdpReady?: boolean;
   /** 这个工作区可以不靠调试口派文字、文件和图片。 */
   commandSubmit?: boolean;
-  /** 这个工作区可以不靠调试口续聊。Mac 续聊仍要调试口，所以这列可以和 commandSubmit 分开。 */
+  /** 这个工作区可以不靠调试口续聊。Mac 和 Windows 都靠这一列，和 commandSubmit 分开。 */
   commandFollowup?: boolean;
 };
 
