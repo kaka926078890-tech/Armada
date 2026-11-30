@@ -12,7 +12,7 @@ const machine: Machine = {
 };
 
 describe("DispatchModal prompt", () => {
-  test("defaults to Shift+Enter send so a bare Enter stays a newline", () => {
+  test("Enter sends and Shift+Enter stays a newline", () => {
     const html = renderToStaticMarkup(
       <DispatchModal
         machines={[machine]}
@@ -22,8 +22,8 @@ describe("DispatchModal prompt", () => {
         onDone={() => {}}
       />,
     );
-    expect(html).toContain("写下要做的事。Shift+Enter 发送，Enter 换行");
-    expect(html).not.toContain("Enter 发送，Shift+Enter 换行");
+    expect(html).toContain("写下要做的事。Enter 发送，Shift+Enter 换行");
+    expect(html).not.toContain("Shift+Enter 发送，Enter 换行");
   });
 
   test("cdp_ready false lists workspace but blocks dispatch with zombie copy", () => {

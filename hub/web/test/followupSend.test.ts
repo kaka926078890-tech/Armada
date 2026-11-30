@@ -26,23 +26,23 @@ describe("isFollowupSendEnter", () => {
 });
 
 describe("isDispatchSendChord", () => {
-  test("Shift+Enter sends and bare Enter stays a newline", () => {
-    expect(isDispatchSendChord({ key: "Enter", shiftKey: true })).toBe(true);
-    expect(isDispatchSendChord({ key: "NumpadEnter", shiftKey: true })).toBe(true);
-    expect(isDispatchSendChord({ key: "Enter", shiftKey: false })).toBe(false);
-    expect(isDispatchSendChord({ key: "a", shiftKey: true })).toBe(false);
+  test("Enter sends and Shift+Enter stays a newline", () => {
+    expect(isDispatchSendChord({ key: "Enter", shiftKey: false })).toBe(true);
+    expect(isDispatchSendChord({ key: "NumpadEnter", shiftKey: false })).toBe(true);
+    expect(isDispatchSendChord({ key: "Enter", shiftKey: true })).toBe(false);
+    expect(isDispatchSendChord({ key: "a", shiftKey: false })).toBe(false);
   });
 
   test("IME composition does not send", () => {
-    expect(isDispatchSendChord({ key: "Enter", shiftKey: true, isComposing: true })).toBe(false);
+    expect(isDispatchSendChord({ key: "Enter", shiftKey: false, isComposing: true })).toBe(false);
     expect(isDispatchSendChord({
-      key: "Enter", shiftKey: true, nativeEvent: { isComposing: true },
+      key: "Enter", shiftKey: false, nativeEvent: { isComposing: true },
     })).toBe(false);
   });
 
-  test("placeholder documents Shift+Enter send", () => {
-    expect(DISPATCH_SEND_PLACEHOLDER).toContain("Shift+Enter 发送");
-    expect(DISPATCH_SEND_PLACEHOLDER).not.toContain("Enter 发送，Shift+Enter 换行");
+  test("placeholder documents Enter send", () => {
+    expect(DISPATCH_SEND_PLACEHOLDER).toContain("Enter 发送，Shift+Enter 换行");
+    expect(DISPATCH_SEND_PLACEHOLDER).not.toContain("Shift+Enter 发送，Enter 换行");
   });
 });
 
