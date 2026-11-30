@@ -158,6 +158,13 @@ export function planStop(controls: ChatgptControl[]): StopPlan {
   return { type: "pointer", ...center(stop) };
 }
 
+/** 附件要落在该项目 Codex 能读的目录里。普通区没有项目目录时用调用方给的临时目录。 */
+export function stageParentForProject(project: string | null, roots: { name: string; path: string }[], fallback: string): string {
+  if (!project) return fallback;
+  const hit = roots.find((item) => item.name === project && item.path);
+  return hit?.path || fallback;
+}
+
 export function planAttach(controls: ChatgptControl[], files: string[]): DropPlan {
   const box = visibleComposer(controls);
   return { type: "drop", ...center(box), files: [...files] };

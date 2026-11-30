@@ -1,12 +1,12 @@
-import type { Database } from "bun:sqlite";
+import { Database } from "bun:sqlite";
 import { hostname, homedir } from "os";
 import { join } from "path";
 import {
   attachChatgpt, CHATGPT_LOCAL_MACHINE, sameHost, type ChatgptMachineView,
 } from "./chatgptAttach";
-import { boardTargets, inNormalArea, openWorkspace, parseChatgptRoot, sidebarThreadId } from "./chatgptDesktop";
+import { boardTargets, inNormalArea, openWorkspace, parseChatgptRoot, planStop, sidebarThreadId, stageParentForProject } from "./chatgptDesktop";
 import { openCreateProject, prepareAndSend, prepareFollowup } from "./chatgptDrive";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "fs";
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
 import {
   chatgptAppRunning, chatgptPortUp, connectChatgptPage, readRolloutFile, recentRolloutFiles, relaunchChatgptWithPort,
@@ -16,8 +16,31 @@ import type { RunService } from "./runs";
 import type { SseHub } from "./sse";
 import type { BlobStore } from "./blobs";
 
-function stageAttachments(blobs: BlobStore, ids: string[]): { dir: string; files: string[] } {
-  const dir = mkdtempSync(join(tmpdir(), "armada-codex-"));
+function codexProjectRoots(): { name: string; path: string }[] {
+  let names: string[] = [];
+  try { names = readdirSync(join(homedir(), ".codex")); } catch { return []; }
+  const file = names.filter((name) => /^state_\d+\.sqlite$/.test(name)).sort().at(-1);
+  if (!file) return [];
+  let db: Database;
+  try { db = new Database(join(homedir(), ".codex", file), { readonly: true }); } catch { return []; }
+  try {
+    return db.query(
+      `SELECT p.name AS name, r.path AS path
+       FROM projects p JOIN project_roots r ON r.project_id = p.id
+       ORDER BY p.name, r.position`,
+    ).all() as { name: string; path: string }[];
+  } catch {
+    return [];
+  } finally {
+    db.close();
+  }
+}
+
+function stageAttachments(blobs: BlobStore, ids: string[], project: string | null): { dir: string; files: string[] } {
+  const parent = stageParentForProject(project, codexProjectRoots(), tmpdir());
+  let dir: string;
+  try { dir = mkdtempSync(join(parent, ".armada-codex-")); }
+  catch { dir = mkdtempSync(join(tmpdir(), "armada-codex-")); }
   const names = new Set<string>();
   try {
     const files = ids.map((id, index) => {
@@ -215,6 +238,24 @@ export class ChatgptBridge {
     }
   }
 
+  /** 生成过程中点可见的「停止」。按钮还没出现就返回，不把卡片改成失败。 */
+  async stopVisible(): Promise<{ ok: true } | { error: string }> {
+    if (this.viewState.port !== "ready") return { error: "CHATGPT_PORT_DOWN" };
+    let page;
+    try {
+      page = await connectChatgptPage();
+      const plan = planStop(await page.controls());
+      if ("error" in plan) return { error: "CHATGPT_STOP_MISSING" };
+      await page.pointer(plan.x, plan.y);
+      return { ok: true };
+    } catch (err) {
+      const code = err instanceof Error && err.message.startsWith("CHATGPT_") ? err.message : "CHATGPT_STOP_MISSING";
+      return { error: code };
+    } finally {
+      page?.close();
+    }
+  }
+
   private async drain(): Promise<void> {
     if (this.viewState.port !== "ready") return;
     const run = this.runs.claimChatgptSend();
@@ -223,7 +264,8 @@ export class ChatgptBridge {
     let stagedDir: string | null = null;
     try {
       page = await connectChatgptPage();
-      const staged = run.attachmentIds.length ? stageAttachments(this.blobs, run.attachmentIds) : { dir: "", files: [] };
+      const project = parseChatgptRoot(run.workspace_root)?.project ?? null;
+      const staged = run.attachmentIds.length ? stageAttachments(this.blobs, run.attachmentIds, project) : { dir: "", files: [] };
       stagedDir = staged.dir || null;
       if (run.chatgpt_thread_id) {
         await prepareFollowup(page, run.chatgpt_thread_id, sidebarThreadId(readThreadBindings(), run.chatgpt_thread_id), run.prompt, staged.files);

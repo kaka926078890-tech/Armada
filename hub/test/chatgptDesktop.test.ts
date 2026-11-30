@@ -10,6 +10,7 @@ import {
   sidebarThreadId,
   planSend,
   planStop,
+  stageParentForProject,
   readRollout,
   readTurn,
   rolloutCardText,
@@ -154,6 +155,19 @@ describe("planStop", () => {
       { name: "停止", kind: "button", x: 1102, y: 827, w: 28, h: 28, disabled: true },
     ];
     expect(planStop(controls)).toEqual({ error: "not-ready" });
+  });
+});
+
+describe("stageParentForProject", () => {
+  test("a named project uses its first recorded root", () => {
+    expect(stageParentForProject("FDE", [
+      { name: "FDE", path: "/Users/apple/Desktop/desk/finclaw" },
+      { name: "FDE", path: "/Users/apple/Desktop/desk/findesk" },
+    ], "/tmp")).toBe("/Users/apple/Desktop/desk/finclaw");
+  });
+
+  test("the normal area keeps the fallback directory", () => {
+    expect(stageParentForProject(null, [{ name: "FDE", path: "/ws" }], "/tmp")).toBe("/tmp");
   });
 });
 
