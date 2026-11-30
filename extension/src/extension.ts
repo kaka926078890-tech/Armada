@@ -11,7 +11,7 @@ import { matchHookToPending, claimConversation, eventBelongsToWindow, transcript
 import { TranscriptTailer } from "./transcript";
 import { Executor, CancelWatcher } from "./executor";
 import { createCdpSubmitter, createImagePaster, createFileMentionPaster, createComposerFinisher, createAskQuestionDriver, cdpReadyReport, probeCdpReadyForInject, type AskCdpInspect } from "./cdpInject";
-import { COMPOSER_CREATE_NEW, composerCreateNewArgs } from "./commandSubmit";
+import { beginComposerCreateNew } from "./commandSubmit";
 import { createOsClipboardWriter } from "./osClipboard";
 import { mergeHooks, hooksDriftHash, spoolScriptName, shouldInstallArmadaHooks, installBundledSpoolScript } from "./hooksInstall";
 import { collectTranscriptViews, collectTranscriptTails, matchTranscriptToPending, stopPayloadFromTranscriptLine, stopFromTranscriptFileContent, transcriptsDirForWorkspace, isWithinTranscriptBindWindow, bindScanMinMtime, FollowupStopGuard, listSubagentTranscripts, childCidFromSubagentPath, decideLateTranscriptAttach, transcriptJsonlPath } from "./transcriptBind";
@@ -27,7 +27,7 @@ import { enrichPlanAsk, planDirsFor } from "./planFile";
 import { PENDING_RELOAD_ATTEMPT_NAME, PENDING_RELOAD_NAME, decideReloadFire, decideWindowReload, highestInstalledArmadaAgent, highestInstalledVsix, mergeReloadAttempt, noteReloadCommandSettled, parsePendingReload, parseReloadAttempt, reloadAttemptBlocksWindow, windowHasInFlightArmadaRun, windowHasOpenComposerTurn, windowHasRecentSettle, type ReloadFireState } from "../../desktop-core/src/cursorReload";
 import { readWorkspaceFile } from "./workspaceFileRead";
 
-const EXTENSION_VERSION = "0.4.69";
+const EXTENSION_VERSION = "0.4.70";
 
 let client: { dispose: () => void } | null = null;
 
@@ -351,10 +351,13 @@ export function activate(context: vscode.ExtensionContext): void {
       if (probe === "down") return { ok: false, reason: "CDP_UNREACHABLE" };
       return { ok: true };
     },
-    commandSubmit: async (prompt, opts) => {
-      if (opts?.shouldAbort?.()) return { ok: false, reason: "CANCELLED" };
-      await vscode.commands.executeCommand(COMPOSER_CREATE_NEW, composerCreateNewArgs(prompt));
-      return { ok: true };
+    commandSubmit: (prompt, opts) => {
+      if (opts?.shouldAbort?.()) return Promise.resolve({ ok: false, reason: "CANCELLED" });
+      return Promise.resolve(beginComposerCreateNew(
+        (command, args) => vscode.commands.executeCommand(command, args),
+        prompt,
+        (err) => console.error("[armada] composer.createNew failed", err),
+      ));
     },
     bindKnown: ({ runId, conversationId, workspaceRoot }) => {
       const run = pendingRuns.find((r) => r.runId === runId);

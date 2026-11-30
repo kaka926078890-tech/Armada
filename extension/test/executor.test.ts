@@ -23,7 +23,7 @@ mock.module("vscode", () => ({
 
 import { createAskQuestionDriver, createImagePaster } from "../src/cdpInject";
 import { acquireCdpLock, CDP_LOCK_WAIT_MS } from "../src/cdpLock";
-import { composerCreateNewArgs } from "../src/commandSubmit";
+import { beginComposerCreateNew, composerCreateNewArgs } from "../src/commandSubmit";
 import { CancelWatcher, Executor } from "../src/executor";
 
 function makeExec(over: Partial<ConstructorParameters<typeof Executor>[0]> = {}) {
@@ -535,6 +535,35 @@ describe("Executor dirty composer", () => {
       partialState: { text: "hello" },
       autoSubmit: true,
     });
+  });
+
+  test("beginComposerCreateNew returns before the command settles", async () => {
+    let settled = false;
+    const hanging = new Promise<void>(() => {});
+    const calls: unknown[] = [];
+    const result = beginComposerCreateNew((command, args) => {
+      calls.push(command, args);
+      return hanging.then(() => {
+        settled = true;
+      });
+    }, "hello");
+    expect(result).toEqual({ ok: true });
+    expect(calls).toEqual(["composer.createNew", composerCreateNewArgs("hello")]);
+    await Promise.resolve();
+    expect(settled).toBe(false);
+  });
+
+  test("beginComposerCreateNew reports command rejection without throwing", async () => {
+    const errors: unknown[] = [];
+    const result = beginComposerCreateNew(
+      () => Promise.reject(new Error("no command")),
+      "hello",
+      (err) => errors.push(err),
+    );
+    expect(result).toEqual({ ok: true });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect((errors[0] as Error).message).toBe("no command");
   });
 
   test("CDP down text start uses commandSubmit and does not paste", async () => {

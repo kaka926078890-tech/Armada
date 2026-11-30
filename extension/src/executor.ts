@@ -93,6 +93,7 @@ export interface ExecutorDeps {
   probeCdp?: () => Promise<{ ok: boolean; reason?: string }>;
   /**
    * 调试口不通时的纯文字新派发。Cursor 3.32 生产包拒绝 --remote-debugging-port。
+   * 必须在命令发出后就返回。等到对话结束才回执，中台会在 30 秒标 DISPATCH_TIMEOUT。
    * 续聊和附件仍走 CDP。
    */
   commandSubmit?: (
