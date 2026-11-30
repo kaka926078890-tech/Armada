@@ -10,6 +10,10 @@ Armada 按 **面** 发版：扩展、桌面、iOS、Android 可以不同号。RE
 
 ## Unreleased
 
+### 修复
+
+- macOS 桌面壳把单独的 Shift 交给输入法。派发框和续聊框里可以按 Shift 切换中英文。Shift+Enter 发送、Enter 换行保持原样。重新打包桌面壳之后生效。
+
 ---
 
 ## 2026-11-30 — 扩展 0.4.73 · iOS TF 49 · Android 0.1.14 · 桌面 0.1.0

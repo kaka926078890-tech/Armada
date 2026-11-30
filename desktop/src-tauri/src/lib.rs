@@ -3,6 +3,7 @@ mod cursor;
 mod desktop_join;
 mod discovery;
 mod hub;
+mod ime_shift;
 mod run_alert;
 mod titlebar;
 
@@ -17,6 +18,7 @@ pub fn run() {
         .manage(HubState::default())
         .setup(|app| {
             run_alert::initialize(app.handle().clone());
+            ime_shift::install();
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
