@@ -16,6 +16,7 @@ async function startWithExt(opts: {
   os?: string;
   cdpReady?: boolean | "omit";
   commandSubmit?: boolean;
+  commandFollowup?: boolean;
 } = {}) {
   const home = mkdtempSync(join(tmpdir(), "armada-runs-"));
   hub = createServer({ port: 0, home, concurrency: opts.concurrency });
@@ -31,6 +32,7 @@ async function startWithExt(opts: {
     extensionVersion: opts.extensionVersion,
     ...(opts.cdpReady === "omit" ? {} : { cdpReady: opts.cdpReady ?? true }),
     ...(opts.commandSubmit ? { commandSubmit: true } : {}),
+    ...(opts.commandFollowup ? { commandFollowup: true } : {}),
   }));
   await new Promise((r) => setTimeout(r, 100));
   inbound.length = 0; // drop "registered"
@@ -144,14 +146,60 @@ describe("Run dispatch", () => {
     expect(inbound.some((m) => m.type === "run.start" && m.prompt === "hello")).toBe(true);
   });
 
-  test("image dispatch without cdp stays CDP_NOT_READY even with commandSubmit", async () => {
+  test("image dispatch without cdp is accepted when the extension can commandSubmit", async () => {
     const { inbound, api } = await startWithExt({ cdpReady: false, commandSubmit: true });
+    const png = Buffer.from(
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
+      "base64",
+    );
+    const fd = new FormData();
+    fd.append("file", new File([png], "a.png", { type: "image/png" }));
+    const up = await fetch(`http://127.0.0.1:${hub!.port}/api/blobs`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${hub!.token}` },
+      body: fd,
+    });
+    const { blob } = await up.json() as { blob: { id: string } };
     const r = await api("/api/runs", { method: "POST", body: JSON.stringify({
-      machineId: "m-1", workspaceRoot: "/ws/a", prompt: "see", attachmentIds: ["abc"],
+      machineId: "m-1", workspaceRoot: "/ws/a", prompt: "see", attachmentIds: [blob.id],
     }) });
-    expect(r.status).toBe(400);
-    expect(((await r.json()) as any).error).toBe("CDP_NOT_READY");
-    expect(inbound.some((m) => m.type === "run.start")).toBe(false);
+    expect(r.status).toBe(201);
+    expect(inbound.some((m) => m.type === "run.start" && m.prompt === "see")).toBe(true);
+  });
+
+  test("followup without cdp is accepted when the window can commandFollowup", async () => {
+    const { ws, inbound, api } = await startWithExt({
+      cdpReady: false, commandSubmit: true, commandFollowup: true,
+    });
+    const created = await api("/api/runs", { method: "POST", body: JSON.stringify({ machineId: "m-1", workspaceRoot: "/ws/a", prompt: "a" }) });
+    const { run } = await created.json() as { run: { id: string } };
+    ws.send(JSON.stringify({ type: "run.ack", runId: run.id, status: "accepted" }));
+    ws.send(JSON.stringify({ type: "run.bound", runId: run.id, conversationId: "cid-1", transcriptPath: null, promptMatch: true }));
+    ws.send(JSON.stringify({ type: "run.event", runId: run.id, source: "hook", hookEventName: "stop", payload: { status: "completed" }, ts: Date.now(), seq: 1 }));
+    await new Promise((x) => setTimeout(x, 80));
+    inbound.length = 0;
+    const f = await api(`/api/runs/${run.id}/followup`, { method: "POST", body: JSON.stringify({ prompt: "继续" }) });
+    expect(f.status).toBe(200);
+    await new Promise((x) => setTimeout(x, 40));
+    expect(inbound.find((m) => m.type === "run.followup")).toMatchObject({
+      conversationId: "cid-1", prompt: "继续",
+    });
+    ws.close();
+  });
+
+  test("followup without cdp stays CDP_NOT_READY when the window cannot commandFollowup", async () => {
+    const { ws, inbound, api } = await startWithExt({ cdpReady: false, commandSubmit: true });
+    const created = await api("/api/runs", { method: "POST", body: JSON.stringify({ machineId: "m-1", workspaceRoot: "/ws/a", prompt: "a" }) });
+    const { run } = await created.json() as { run: { id: string } };
+    ws.send(JSON.stringify({ type: "run.ack", runId: run.id, status: "accepted" }));
+    ws.send(JSON.stringify({ type: "run.bound", runId: run.id, conversationId: "cid-1", transcriptPath: null, promptMatch: true }));
+    ws.send(JSON.stringify({ type: "run.event", runId: run.id, source: "hook", hookEventName: "stop", payload: { status: "completed" }, ts: Date.now(), seq: 1 }));
+    await new Promise((x) => setTimeout(x, 80));
+    const f = await api(`/api/runs/${run.id}/followup`, { method: "POST", body: JSON.stringify({ prompt: "继续" }) });
+    expect(f.status).toBe(400);
+    expect(((await f.json()) as any).error).toBe("CDP_NOT_READY");
+    expect(inbound.some((m) => m.type === "run.followup")).toBe(false);
+    ws.close();
   });
 
   test("rejects missing cdpReady as CDP_NOT_READY", async () => {
@@ -478,6 +526,23 @@ describe("Run dispatch", () => {
     expect(after.status).toBe("error");
     expect(after.end_reason).toBe("NOT_AUTHORIZED");
     ws.close();
+  });
+
+  test("image attachment stays dispatched past 30s and times out after 120s of silence", async () => {
+    const { api } = await startWithExt();
+    const r = await api("/api/runs", { method: "POST", body: JSON.stringify({ machineId: "m-1", workspaceRoot: "/ws/a", prompt: "看图" }) });
+    const { run } = await r.json() as any;
+    hub!.db.query("UPDATE runs SET attachments=?1, created_at=?2, started_at=NULL WHERE id=?3")
+      .run(JSON.stringify(["sha-big"]), Date.now() - 35_000, run.id);
+    hub!.runs.sweepTimeouts();
+    const mid = (await (await api(`/api/runs/${run.id}`)).json()) as any;
+    expect(mid.status).toBe("dispatched");
+    expect(mid.end_reason).toBeNull();
+    hub!.db.query("UPDATE runs SET started_at=?1 WHERE id=?2").run(Date.now() - 125_000, run.id);
+    hub!.runs.sweepTimeouts();
+    const after = (await (await api(`/api/runs/${run.id}`)).json()) as any;
+    expect(after.status).toBe("error");
+    expect(after.end_reason).toBe("DISPATCH_TIMEOUT");
   });
 
   test("dispatch timeout → error/DISPATCH_TIMEOUT", async () => {
@@ -1766,6 +1831,34 @@ describe("running followup outbound", () => {
 });
 
 describe("run retry", () => {
+  test("image DISPATCH_TIMEOUT retry waits once and does not send another run.start", async () => {
+    const { inbound, api } = await startWithExt({ os: "win32-x64" });
+    const r = await api("/api/runs", { method: "POST", body: JSON.stringify({ machineId: "m-1", workspaceRoot: "/ws/a", prompt: "看大图" }) });
+    const { run } = await r.json() as any;
+    const live = run.live_generation_id as string;
+    expect(live).toBeTruthy();
+    inbound.length = 0;
+    hub!.db.query("UPDATE runs SET status='error', end_reason='DISPATCH_TIMEOUT', attachments=?1, conversation_id=NULL WHERE id=?2")
+      .run(JSON.stringify(["sha-big"]), run.id);
+    const retry = await api(`/api/runs/${run.id}/retry`, { method: "POST" });
+    expect(retry.status).toBe(200);
+    const body = await retry.json() as any;
+    expect(body.run.status).toBe("dispatched");
+    expect(body.run.end_reason).toBeNull();
+    expect(body.run.live_generation_id).toBe(live);
+    await new Promise((x) => setTimeout(x, 80));
+    expect(inbound.find((m) => m.type === "run.start")).toBeUndefined();
+    hub!.db.query("UPDATE runs SET status='error', end_reason='DISPATCH_TIMEOUT' WHERE id=?1").run(run.id);
+    inbound.length = 0;
+    const again = await api(`/api/runs/${run.id}/retry`, { method: "POST" });
+    expect(again.status).toBe(200);
+    const second = await again.json() as any;
+    expect(second.run.status).toBe("dispatched");
+    expect(second.run.live_generation_id).not.toBe(live);
+    await new Promise((x) => setTimeout(x, 80));
+    expect(inbound.find((m) => m.type === "run.start")).toMatchObject({ runId: run.id, prompt: "看大图" });
+  });
+
   test("rejected inject retries same card with run.start", async () => {
     const { inbound, api } = await startWithExt();
     const r = await api("/api/runs", { method: "POST", body: JSON.stringify({ machineId: "m-1", workspaceRoot: "/ws/a", prompt: "修好它" }) });

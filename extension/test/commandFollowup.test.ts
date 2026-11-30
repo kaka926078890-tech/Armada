@@ -1,0 +1,46 @@
+import { describe, expect, test } from "bun:test";
+import { COMPOSER_ADD_FILES, COMPOSER_FOCUS, COMPOSER_OPEN } from "../src/commandSubmit";
+import { submitFollowupByKeys } from "../src/commandFollowup";
+
+describe("submitFollowupByKeys", () => {
+  test("focuses the same conversation, pastes text, then presses enter", async () => {
+    const commands: string[] = [];
+    const keys: string[] = [];
+    const texts: string[] = [];
+    const result = await submitFollowupByKeys({
+      executeCommand: async (command) => { commands.push(command); },
+      writeText: async (text) => { texts.push(text); },
+      writeImage: async () => { throw new Error("no image"); },
+      readFile: () => Buffer.from(""),
+      paste: async () => { keys.push("V"); },
+      enter: async () => { keys.push("E"); },
+      sleep: async () => {},
+      uriFile: (path) => ({ fsPath: path }),
+    }, { conversationId: "cid-1", prompt: "继续" });
+    expect(result).toEqual({ ok: true });
+    expect(commands).toEqual([COMPOSER_OPEN, COMPOSER_FOCUS]);
+    expect(texts).toEqual(["继续"]);
+    expect(keys).toEqual(["V", "E"]);
+  });
+
+  test("adds a file on the same conversation and does not open a new chat", async () => {
+    const commands: string[] = [];
+    const result = await submitFollowupByKeys({
+      executeCommand: async (command) => { commands.push(command); },
+      writeText: async () => {},
+      writeImage: async () => {},
+      readFile: () => Buffer.from("x"),
+      paste: async () => {},
+      enter: async () => {},
+      sleep: async () => {},
+      uriFile: (path) => ({ fsPath: path }),
+    }, {
+      conversationId: "cid-9",
+      prompt: "看文件",
+      attachments: [{ kind: "file", absPath: "C:/ws/a.txt", relPath: ".armada/inbox/a.txt" }],
+    });
+    expect(result.ok).toBe(true);
+    expect(commands).toEqual([COMPOSER_OPEN, COMPOSER_FOCUS, COMPOSER_ADD_FILES, COMPOSER_FOCUS]);
+    expect(commands).not.toContain("composer.createNew");
+  });
+});

@@ -6,6 +6,7 @@ import type { PendingRun } from "./binding";
 import { acquireCdpLock, CDP_LOCK_WAIT_MS } from "./cdpLock";
 import { workspaceFolderName } from "./cdpPage";
 import { workspacePathIn } from "./workspacePath";
+import type { CommandAttachment } from "./commandSubmit";
 import { materializeInboxFile, uniqueInboxFilename } from "./workspaceInbox";
 
 const CANCEL_RECORD_WINDOW_MS = 20_000;
@@ -87,18 +88,26 @@ export interface ExecutorDeps {
   /** Our own submit landed. Next owner BSP (or this hub gen) is the injection identity. */
   onInjected?: (runId: string) => void;
   /**
-   * 注入前探 9222。不通则禁止 createNew / openComposer，也不能用剪贴板冒充已发送。
-   * 纯文字且带了 commandSubmit 时，口不通改走 composer.createNew，仍不走剪贴板。
+   * 注入前探 9222。口不通时，新派发走 commandSubmit，续聊走 commandFollowup。
+   * 这两条都不把剪贴板当成已经提交。
    */
   probeCdp?: () => Promise<{ ok: boolean; reason?: string }>;
   /**
-   * 调试口不通时的纯文字新派发。Cursor 3.32 生产包拒绝 --remote-debugging-port。
+   * 调试口不通时的新派发。composer.createNew 带上文字、文件和图片后 autoSubmit。
    * 必须在命令发出后就返回。等到对话结束才回执，中台会在 30 秒标 DISPATCH_TIMEOUT。
-   * 续聊和附件仍走 CDP。
+   * Cursor 3.32 生产包拒绝 --remote-debugging-port。续聊走 commandFollowup。
    */
   commandSubmit?: (
     prompt: string,
-    opts?: { shouldAbort?: () => boolean },
+    opts?: { shouldAbort?: () => boolean; attachments?: CommandAttachment[] },
+  ) => Promise<{ ok: boolean; reason?: string }>;
+  /**
+   * 调试口不通时的续聊。同一条 conversationId，不新开对话。
+   */
+  commandFollowup?: (
+    conversationId: string,
+    prompt: string,
+    opts?: { shouldAbort?: () => boolean; attachments?: CommandAttachment[] },
   ) => Promise<{ ok: boolean; reason?: string }>;
   /**
    * 全自动提交(CDP DOM 注入)。true / `{ ok:true }` 表示已写入并回车。
@@ -303,13 +312,14 @@ export class Executor {
     attachments?: { id?: string; sha256?: string; mime?: string; size?: number; name?: string }[];
   }): Promise<void> {
     const vscode = vs();
-    // 过期派发守卫:hub 侧 30s 无 ack 即 DISPATCH_TIMEOUT 进终态;
-    // 若 modal 被搁置超过该时长才点"允许",注入已无意义且会污染绑定(真机联调实测)。
-    if (typeof msg.dispatchedAt === "number" && Date.now() - msg.dispatchedAt > 30_000) {
+    const attachments = Array.isArray(msg.attachments) ? msg.attachments : [];
+    // 过期派发守卫:无图 30s、有图 120s，与 hub 的静默上限一致。
+    // 允许框搁过这个时长才点，注入会污染绑定。大图解码发生在通过这道检查之后，靠 run.progress 续命。
+    const staleMs = attachments.some(isImageAtt) ? 120_000 : 30_000;
+    if (typeof msg.dispatchedAt === "number" && Date.now() - msg.dispatchedAt > staleMs) {
       this.deps.send({ type: "run.ack", runId: msg.runId, status: "rejected", reason: "STALE_DISPATCH" });
       return;
     }
-    const attachments = Array.isArray(msg.attachments) ? msg.attachments : [];
     if (attachments.some(isImageAtt) && this.deps.imagePaste === false) {
       this.deps.send({ type: "run.ack", runId: msg.runId, status: "rejected", reason: "IMAGE_PASTE_DISABLED" });
       return;
@@ -343,13 +353,23 @@ export class Executor {
         return;
       }
       const down = await this.cdpDownReason();
-      if (down && attachments.length === 0 && this.deps.commandSubmit) {
+      if (down && this.deps.commandSubmit) {
         if (stop()) {
           this.rejectCancelled(msg.runId);
           return;
         }
+        const prepared = await this.prepareCommandAttachments(msg.runId, msg.workspaceRoot, attachments, stop);
+        if (!prepared.ok) {
+          this.deps.send({
+            type: "run.ack", runId: msg.runId, status: "rejected", reason: prepared.reason,
+          });
+          return;
+        }
         const anchorAt = Date.now();
-        const submitted = await this.deps.commandSubmit(msg.prompt, { shouldAbort: stop });
+        const submitted = await this.deps.commandSubmit(msg.prompt, {
+          shouldAbort: stop,
+          attachments: prepared.attachments,
+        });
         if (stop()) {
           this.rejectCancelled(msg.runId);
           return;
@@ -366,7 +386,7 @@ export class Executor {
           prompt: msg.prompt,
           dispatchedAt: Date.now(),
           anchorAt,
-          attachmentIds: [],
+          attachmentIds: attachments.map((a) => a.sha256 || a.id).filter((x): x is string => !!x),
         });
         pendingAdded = true;
         this.deps.onInjected?.(msg.runId);
@@ -428,6 +448,13 @@ export class Executor {
     this.deps.send({ type: "run.progress", runId, phase });
   }
 
+  /** 下载或贴图可能超过 30s。每 5 秒续一次，调用方必须在结束时停掉。 */
+  private pulse(runId: string, phase: string): () => void {
+    this.noteProgress(runId, phase);
+    const timer = setInterval(() => this.noteProgress(runId, phase), 5_000);
+    return () => clearInterval(timer);
+  }
+
   private injectCancelled(runId: string): boolean {
     return this.deps.isCancelled?.(runId) === true;
   }
@@ -447,6 +474,44 @@ export class Executor {
 
   private rejectCancelled(runId: string): void {
     this.deps.send({ type: "run.ack", runId, status: "rejected", reason: "CANCELLED" });
+  }
+
+  private async prepareCommandAttachments(
+    runId: string,
+    workspaceRoot: string,
+    attachments: { id?: string; sha256?: string; mime?: string; name?: string }[],
+    stop: () => boolean,
+  ): Promise<{ ok: true; attachments: CommandAttachment[] } | { ok: false; reason: string }> {
+    if (attachments.length === 0) return { ok: true, attachments: [] };
+    if (!this.deps.fetchBlob) {
+      return { ok: false, reason: attachments.some(isImageAtt) ? "IMAGE_PASTE_FAILED" : "FILE_MENTION_FAILED" };
+    }
+    const stopBlobs = this.pulse(runId, "blobs");
+    try {
+      const out: CommandAttachment[] = [];
+      for (const a of attachments) {
+        if (stop()) return { ok: false, reason: "CANCELLED" };
+        const id = a.sha256 || a.id;
+        if (!id) return { ok: false, reason: isImageAtt(a) ? "IMAGE_PASTE_FAILED" : "FILE_MENTION_FAILED" };
+        const blob = await this.deps.fetchBlob(id);
+        const image = isImageAtt(a) || isImageAtt(blob);
+        const fallback = image
+          ? (blob.mime === "image/jpeg" || a.mime === "image/jpeg" ? "image.jpg" : "image.png")
+          : "file";
+        const name = uniqueInboxFilename(id, runId, a.name || fallback);
+        const written = materializeInboxFile(workspaceRoot, runId, name, blob.bytes);
+        out.push({
+          kind: image ? "image" : "file",
+          absPath: written.absPath,
+          relPath: written.relPath,
+        });
+      }
+      return { ok: true, attachments: out };
+    } catch {
+      return { ok: false, reason: attachments.some(isImageAtt) ? "IMAGE_PASTE_FAILED" : "FILE_MENTION_FAILED" };
+    } finally {
+      stopBlobs();
+    }
   }
 
   private async cdpDownReason(): Promise<string | null> {
@@ -471,13 +536,18 @@ export class Executor {
         if (!this.deps.fetchBlob || !this.deps.autoSubmitImages) {
           return { ok: false, reason: "IMAGE_PASTE_FAILED" };
         }
-        this.noteProgress(runId, "blobs");
-        const steps = await Promise.all(images.map(async (a) => {
-          const id = a.sha256 || a.id;
-          if (!id) throw new Error("ATTACHMENT_ID");
-          const blob = await this.deps.fetchBlob!(id);
-          return { bytes: blob.bytes, mime: blob.mime || a.mime || "image/png" };
-        }));
+        const stopBlobs = this.pulse(runId, "blobs");
+        let steps: { bytes: Buffer; mime: string }[];
+        try {
+          steps = await Promise.all(images.map(async (a) => {
+            const id = a.sha256 || a.id;
+            if (!id) throw new Error("ATTACHMENT_ID");
+            const blob = await this.deps.fetchBlob!(id);
+            return { bytes: blob.bytes, mime: blob.mime || a.mime || "image/png" };
+          }));
+        } finally {
+          stopBlobs();
+        }
         if (stop()) return { ok: false, reason: "CANCELLED" };
         const skipFinish = files.length > 0;
         this.noteProgress(runId, "paste");
@@ -604,11 +674,52 @@ export class Executor {
     }
     try {
       const down = await this.cdpDownReason();
+      const stop = this.openAttempt(msg.runId, priorCancel);
+      if (down && this.deps.commandFollowup) {
+        if (stop()) {
+          this.rejectCancelled(msg.runId);
+          return;
+        }
+        const prepared = await this.prepareCommandAttachments(msg.runId, msg.workspaceRoot, attachments, stop);
+        if (!prepared.ok) {
+          this.deps.send({
+            type: "run.ack", runId: msg.runId, status: "rejected", reason: prepared.reason,
+          });
+          return;
+        }
+        const submitted = await this.deps.commandFollowup(msg.conversationId, msg.prompt, {
+          shouldAbort: stop,
+          attachments: prepared.attachments,
+        });
+        if (!submitted.ok) {
+          this.deps.send({
+            type: "run.ack", runId: msg.runId, status: "rejected", reason: submitted.reason ?? "FOLLOWUP_FAILED",
+          });
+          return;
+        }
+        this.deps.onInjected?.(msg.runId);
+        if (!msg.live) {
+          this.deps.addPending?.({
+            runId: msg.runId,
+            workspaceRoot: msg.workspaceRoot,
+            prompt: msg.prompt,
+            dispatchedAt: Date.now(),
+            attachmentIds: attachments.map((a) => a.sha256 || a.id).filter((x): x is string => !!x),
+          });
+          this.deps.bindKnown?.({
+            runId: msg.runId,
+            conversationId: msg.conversationId,
+            prompt: msg.prompt,
+            workspaceRoot: msg.workspaceRoot,
+          });
+        }
+        this.deps.send({ type: "run.ack", runId: msg.runId, status: "accepted" });
+        return;
+      }
       if (down) {
         this.deps.send({ type: "run.ack", runId: msg.runId, status: "rejected", reason: down });
         return;
       }
-      const stop = this.openAttempt(msg.runId, priorCancel);
       if (stop()) {
         this.rejectCancelled(msg.runId);
         return;

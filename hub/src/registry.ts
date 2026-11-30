@@ -17,15 +17,19 @@ export interface MachineRow {
   event_source?: string | null;
   queue_message_default_behavior?: string | null;
   cdp_ready?: boolean | null;
-  /** 这些工作区的窗口声明了 composer.createNew，纯文字派发不要求调试口。 */
+  /** 这些工作区的窗口声明了 composer.createNew，派发不要求调试口。 */
   command_submit_workspaces?: string[];
+  /** Windows 续聊走聚焦输入框和系统按键，不要求调试口。 */
+  command_followup_workspaces?: string[];
 }
 
 type Conn = {
   ws: ArmadaSocket; machineId: string; windowId: string; openWorkspaces: string[];
   extensionVersion: string | null; cdpReady: boolean | null;
-  /** 纯文字新派发可以走 composer.createNew，不要求 9222。 */
+  /** 新派发可以走 composer.createNew，文字、文件、图片都不要求 9222。 */
   commandSubmit: boolean;
+  /** 同一条对话的续聊可以不靠 9222 提交。 */
+  commandFollowup: boolean;
 };
 
 export function parseCdpReady(v: unknown): boolean | null {
@@ -112,6 +116,7 @@ export class Registry {
       ...r,
       cdp_ready: this.machineCdpReady(r.id),
       command_submit_workspaces: this.commandSubmitWorkspaces(r.id),
+      command_followup_workspaces: this.commandFollowupWorkspaces(r.id),
     }));
   }
 
@@ -165,6 +170,7 @@ export class Registry {
       extensionVersion: typeof msg.extensionVersion === "string" ? msg.extensionVersion : null,
       cdpReady: parseCdpReady(msg.cdpReady),
       commandSubmit: msg.commandSubmit === true,
+      commandFollowup: msg.commandFollowup === true,
     });
     this.upsertMachine({
       id: machineId, name: msg.name, os,
@@ -183,15 +189,18 @@ export class Registry {
     const conn = ws.data.connKey ? this.conns.get(ws.data.connKey) : undefined;
     const prevReady = id ? this.machineCdpReady(id) : null;
     const prevSubmit = conn ? this.commandSubmitWorkspaces(id) : [];
+    const prevFollow = conn ? this.commandFollowupWorkspaces(id) : [];
     if (conn && conn.ws === ws) {
       conn.openWorkspaces = msg.openWorkspaces ?? [];
       if (typeof msg.cdpReady === "boolean") conn.cdpReady = msg.cdpReady;
       if (typeof msg.commandSubmit === "boolean") conn.commandSubmit = msg.commandSubmit;
+      if (typeof msg.commandFollowup === "boolean") conn.commandFollowup = msg.commandFollowup;
     }
     const wsChanged = this.refreshMachineWorkspaces(id);
     const readyChanged = this.machineCdpReady(id) !== prevReady;
     const submitChanged = JSON.stringify(prevSubmit) !== JSON.stringify(this.commandSubmitWorkspaces(id));
-    if (wsChanged || readyChanged || submitChanged) this.onMachinesChanged();
+    const followChanged = JSON.stringify(prevFollow) !== JSON.stringify(this.commandFollowupWorkspaces(id));
+    if (wsChanged || readyChanged || submitChanged || followChanged) this.onMachinesChanged();
     this.db.query(
       "UPDATE machines SET last_seen_at=?1, status='online' WHERE id=?2"
     ).run(Date.now(), id);
@@ -372,10 +381,22 @@ export class Registry {
     return this.conns.get(`${machineId}:${windowId}`)?.commandSubmit === true;
   }
 
+  windowCommandFollowup(machineId: string, windowId: string): boolean {
+    return this.conns.get(`${machineId}:${windowId}`)?.commandFollowup === true;
+  }
+
   commandSubmitWorkspaces(machineId: string): string[] {
+    return this.commandWorkspaces(machineId, "commandSubmit");
+  }
+
+  commandFollowupWorkspaces(machineId: string): string[] {
+    return this.commandWorkspaces(machineId, "commandFollowup");
+  }
+
+  private commandWorkspaces(machineId: string, flag: "commandSubmit" | "commandFollowup"): string[] {
     const roots = new Set<string>();
     for (const c of this.conns.values()) {
-      if (c.machineId !== machineId || !c.commandSubmit) continue;
+      if (c.machineId !== machineId || !c[flag]) continue;
       for (const root of c.openWorkspaces) roots.add(root);
     }
     return [...roots];

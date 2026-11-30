@@ -54,6 +54,37 @@ function makeExec(over: Partial<ConstructorParameters<typeof Executor>[0]> = {})
 const pngAtt = [{ sha256: "abc", mime: "image/png", id: "abc" }];
 
 describe("Executor image path", () => {
+  test("a 45s-old image dispatch is still pasted; text and a 130s-old image are stale", async () => {
+    let pasted = 0;
+    const image = makeExec({
+      fetchBlob: async () => ({ bytes: Buffer.from("x"), mime: "image/png" }),
+      autoSubmitImages: async () => { pasted += 1; return true; },
+    });
+    await image.ex.startRun({
+      runId: "r-img", workspaceRoot: "/ws/a", prompt: "see", attachments: pngAtt,
+      dispatchedAt: Date.now() - 45_000,
+    });
+    expect(pasted).toBe(1);
+    expect(image.acks.at(-1)).toMatchObject({ status: "accepted" });
+
+    const text = makeExec({ autoSubmit: async () => true });
+    await text.ex.startRun({
+      runId: "r-text", workspaceRoot: "/ws/a", prompt: "see",
+      dispatchedAt: Date.now() - 45_000,
+    });
+    expect(text.acks.at(-1)).toEqual({ type: "run.ack", runId: "r-text", status: "rejected", reason: "STALE_DISPATCH" });
+
+    const old = makeExec({
+      fetchBlob: async () => ({ bytes: Buffer.from("x"), mime: "image/png" }),
+      autoSubmitImages: async () => true,
+    });
+    await old.ex.startRun({
+      runId: "r-old", workspaceRoot: "/ws/a", prompt: "see", attachments: pngAtt,
+      dispatchedAt: Date.now() - 130_000,
+    });
+    expect(old.acks.at(-1)).toEqual({ type: "run.ack", runId: "r-old", status: "rejected", reason: "STALE_DISPATCH" });
+  });
+
   test("cancelled before paste does not create a chat or submit images", async () => {
     let pasted = 0;
     const { ex, acks } = makeExec({
@@ -566,6 +597,17 @@ describe("Executor dirty composer", () => {
     expect((errors[0] as Error).message).toBe("no command");
   });
 
+  test("composer.createNew args carry file mentions and image paths", () => {
+    const args = composerCreateNewArgs("see", [
+      { kind: "file", absPath: "C:/ws/a.txt", relPath: ".armada/inbox/r/a.txt", uri: { scheme: "file", fsPath: "C:/ws/a.txt" } },
+      { kind: "image", absPath: "C:/ws/a.png", relPath: ".armada/inbox/r/a.png" },
+    ]);
+    expect(args.autoSubmit).toBe(true);
+    expect(args.partialState.text).toBe("see\n@.armada/inbox/r/a.txt");
+    expect(args.partialState.context?.fileSelections?.[0]?.uri).toEqual({ scheme: "file", fsPath: "C:/ws/a.txt" });
+    expect(args.partialState.context?.selectedImages?.[0]?.path).toBe("C:/ws/a.png");
+  });
+
   test("CDP down text start uses commandSubmit and does not paste", async () => {
     const seen: string[] = [];
     const { ex, acks } = makeExec({
@@ -585,23 +627,30 @@ describe("Executor dirty composer", () => {
     expect(acks[acks.length - 1]).toEqual({ type: "run.ack", runId: "r1", status: "accepted" });
   });
 
-  test("CDP down with attachments still rejects and does not commandSubmit", async () => {
-    let n = 0;
+  test("CDP down with an image uses commandSubmit and does not paste", async () => {
+    const root = mkdtempSync(join(tmpdir(), "armada-ws-"));
+    let seen: { prompt: string; path?: string } | undefined;
     const { ex, acks } = makeExec({
+      globalState: { get: () => [root] as never, update: async () => {} },
       probeCdp: async () => ({ ok: false, reason: "CDP_UNREACHABLE" }),
-      commandSubmit: async () => {
-        n += 1;
+      fetchBlob: async () => ({ bytes: Buffer.from("png"), mime: "image/png" }),
+      commandSubmit: async (prompt, opts) => {
+        seen = { prompt, path: opts?.attachments?.[0]?.absPath };
         return { ok: true };
       },
+      autoSubmitImages: async () => {
+        throw new Error("cdp should not run");
+      },
     });
+    workspaceFolderPaths = [root];
     await ex.startRun({
-      runId: "r1", workspaceRoot: "/ws/a", prompt: "see",
+      runId: "r1", workspaceRoot: root, prompt: "see",
       attachments: [{ sha256: "abc", mime: "image/png", id: "abc" }],
     });
-    expect(n).toBe(0);
-    expect(acks[acks.length - 1]).toEqual({
-      type: "run.ack", runId: "r1", status: "rejected", reason: "CDP_UNREACHABLE",
-    });
+    expect(seen?.prompt).toBe("see");
+    expect(seen?.path && existsSync(seen.path)).toBe(true);
+    expect(clipboardWrites).toEqual([]);
+    expect(acks[acks.length - 1]).toEqual({ type: "run.ack", runId: "r1", status: "accepted" });
   });
 
   test("CDP_UNREACHABLE rejects startRun without createNew or clipboard", async () => {
@@ -620,6 +669,26 @@ describe("Executor dirty composer", () => {
     expect(acks[acks.length - 1]).toEqual({
       type: "run.ack", runId: "r1", status: "rejected", reason: "CDP_UNREACHABLE",
     });
+  });
+
+  test("CDP down followup uses commandFollowup on the same conversation", async () => {
+    let seen: { id?: string; prompt?: string } = {};
+    const { ex, acks } = makeExec({
+      probeCdp: async () => ({ ok: false, reason: "CDP_UNREACHABLE" }),
+      commandFollowup: async (conversationId, prompt) => {
+        seen = { id: conversationId, prompt };
+        return { ok: true };
+      },
+      autoSubmit: async () => {
+        throw new Error("cdp should not run");
+      },
+    });
+    await ex.followup({
+      runId: "r1", conversationId: "c1", prompt: "继续", workspaceRoot: "/ws/a",
+    });
+    expect(seen).toEqual({ id: "c1", prompt: "继续" });
+    expect(commands).not.toContain("composer.openComposer");
+    expect(acks[acks.length - 1]).toEqual({ type: "run.ack", runId: "r1", status: "accepted" });
   });
 
   test("CDP_UNREACHABLE followup does not openComposer", async () => {

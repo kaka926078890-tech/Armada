@@ -152,7 +152,7 @@ export type WorkspaceSlot = {
   label?: string;
   online: boolean;
   cdpReady: boolean;
-  /** 这个工作区可以不靠调试口派纯文字。 */
+  /** 这个工作区可以不靠调试口派文字、文件和图片。 */
   commandSubmit?: boolean;
 };
 
@@ -184,7 +184,7 @@ export function machineLabel(m: { name: string; display_name?: string | null }):
 export const REQUIRED_EXTENSION_VERSION = "0.4.70";
 
 export const CDP_NOT_READY_COPY =
-  "Cursor 在线但无法注入。请确认已安装最新 Armada 扩展，并用 Armada 打开工作区。若窗口已开、调试口不通：请完全退出 Cursor（Mac Cmd+Q / Windows 托盘 Exit），不要点 Cursor 图标。";
+  "Cursor 在线但无法注入。请安装最新 Armada 扩展，并在窗口空闲后 Reload。Windows 的文字、文件、图片和续聊不需要调试口；问询回答以及 Mac 续聊仍需要。不要给 Cursor 加调试口参数。";
 
 /** Cursor jsonl `turn_ended.error` when its own resume retries made no progress. */
 export const RESUME_STALL_REASON =

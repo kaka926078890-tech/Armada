@@ -11,8 +11,10 @@ import { matchHookToPending, claimConversation, eventBelongsToWindow, transcript
 import { TranscriptTailer } from "./transcript";
 import { Executor, CancelWatcher } from "./executor";
 import { createCdpSubmitter, createImagePaster, createFileMentionPaster, createComposerFinisher, createAskQuestionDriver, cdpReadyReport, probeCdpReadyForInject, type AskCdpInspect } from "./cdpInject";
+import { submitFollowupByKeys } from "./commandFollowup";
 import { beginComposerCreateNew } from "./commandSubmit";
 import { createOsClipboardWriter } from "./osClipboard";
+import { createWinKeySender } from "./winComposerKeys";
 import { mergeHooks, hooksDriftHash, spoolScriptName, shouldInstallArmadaHooks, installBundledSpoolScript } from "./hooksInstall";
 import { collectTranscriptViews, collectTranscriptTails, matchTranscriptToPending, stopPayloadFromTranscriptLine, stopFromTranscriptFileContent, transcriptsDirForWorkspace, isWithinTranscriptBindWindow, bindScanMinMtime, FollowupStopGuard, listSubagentTranscripts, childCidFromSubagentPath, decideLateTranscriptAttach, transcriptJsonlPath } from "./transcriptBind";
 import { TranscriptDirWatcher, debounceLeading, watchTranscriptDir, watchFileSize, TRANSCRIPT_WATCHDOG_MS, TRANSCRIPT_WATCH_DEBOUNCE_MS } from "./transcriptWatch";
@@ -353,12 +355,48 @@ export function activate(context: vscode.ExtensionContext): void {
     },
     commandSubmit: (prompt, opts) => {
       if (opts?.shouldAbort?.()) return Promise.resolve({ ok: false, reason: "CANCELLED" });
+      const attachments = (opts?.attachments ?? []).map((a) => (
+        a.kind === "file" ? { ...a, uri: vscode.Uri.file(a.absPath) } : a
+      ));
       return Promise.resolve(beginComposerCreateNew(
         (command, args) => vscode.commands.executeCommand(command, args),
         prompt,
         (err) => console.error("[armada] composer.createNew failed", err),
+        attachments,
       ));
     },
+    commandFollowup: process.platform === "win32"
+      ? async (conversationId, prompt, opts) => {
+          const keys = createWinKeySender();
+          const writer = createOsClipboardWriter();
+          try {
+            return await submitFollowupByKeys({
+              executeCommand: (command, ...args) => Promise.resolve(vscode.commands.executeCommand(command, ...args)),
+              writeText: (text) => vscode.env.clipboard.writeText(text),
+              writeImage: (bytes, mime) => writer.write(bytes, mime),
+              readFile: (path) => readFileSync(path),
+              paste: () => keys.paste(),
+              enter: () => keys.enter(),
+              sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
+              uriFile: (path) => vscode.Uri.file(path),
+            }, {
+              conversationId,
+              prompt,
+              attachments: opts?.attachments,
+              shouldAbort: opts?.shouldAbort,
+            });
+          } catch (e) {
+            const reason = e instanceof Error ? e.message : String(e);
+            if (reason === "FOCUS_LOST" || reason === "KEY_SEND_FAILED" || reason === "CANCELLED") {
+              return { ok: false, reason };
+            }
+            return { ok: false, reason: "FOLLOWUP_FAILED" };
+          } finally {
+            await writer.close();
+            await keys.close();
+          }
+        }
+      : undefined,
     bindKnown: ({ runId, conversationId, workspaceRoot }) => {
       const run = pendingRuns.find((r) => r.runId === runId);
       if (!run) return;
@@ -507,6 +545,7 @@ export function activate(context: vscode.ExtensionContext): void {
         openWorkspaces: workspaces(),
         activeRunIds: [...boundRuns.keys()],
         commandSubmit: true,
+        ...(process.platform === "win32" ? { commandFollowup: true } : {}),
         ...(probe ? cdpReadyReport(probe) : {}),
         ...(typeof queueMessageDefaultBehavior === "string" ? { queueMessageDefaultBehavior } : {}),
       });
@@ -781,6 +820,7 @@ export function activate(context: vscode.ExtensionContext): void {
           cursorVersion: vscode.version, extensionVersion: EXTENSION_VERSION,
           openWorkspaces: workspaces(),
           commandSubmit: true,
+        ...(process.platform === "win32" ? { commandFollowup: true } : {}),
           ...(probe ? cdpReadyReport(probe) : {}),
         });
       };

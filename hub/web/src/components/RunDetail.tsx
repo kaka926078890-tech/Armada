@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type FormEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 import { api, getToken } from "../api";
 import type { Machine, RunEvent } from "../types";
-import { workspaceFolderName, cardHeadline, runDisplayName, cardPromptLines, canRetryRun, CDP_NOT_READY_COPY, resumeStallCopy, type RunRow } from "../boardState";
+import { workspaceFolderName, cardHeadline, runDisplayName, cardPromptLines, canRetryRun, CDP_NOT_READY_COPY, resumeStallCopy, workspaceAllowsCommandSubmit, type RunRow } from "../boardState";
 import ChatThread from "./ChatThread";
 import FilePreview from "./FilePreview";
 import { eventsToChat, mergePendingAsk, mergeOutboundChat, outboundUserText, heldOutbound, queuedOutbound, stampOutboundImages, userMessageCaption, INITIAL_VISIBLE_TURNS, initialHiddenPrefixTurns, recentTurnsWindow, stampFallbackImageIds } from "../chatView";
@@ -342,14 +342,16 @@ export default function RunDetail({
   }, [run?.id, filePath, pinToEnd]);
 
   const chatgptFollow = !!run?.chatgpt_thread_id && !run.conversation_id;
-  const injectReady = run
-    ? (chatgptFollow || machines.find((m) => m.id === run.machine_id)?.cdp_ready === true)
-    : false;
+  const machine = run ? machines.find((m) => m.id === run.machine_id) : undefined;
+  const commandHere = !!run && workspaceAllowsCommandSubmit(machine?.command_submit_workspaces, run.workspace_root);
+  const followHere = !!run && workspaceAllowsCommandSubmit(machine?.command_followup_workspaces, run.workspace_root);
+  const retryReady = run ? (chatgptFollow || machine?.cdp_ready === true || commandHere) : false;
+  const followReady = run ? (chatgptFollow || machine?.cdp_ready === true || followHere) : false;
 
   const sendFollowup = useCallback((e?: FormEvent) => {
     e?.preventDefault();
     if (!run || (!followup.trim() && followupFiles.length === 0)) return;
-    if (!injectReady) {
+    if (!followReady) {
       setFollowupError(CDP_NOT_READY_COPY);
       return;
     }
@@ -425,7 +427,7 @@ export default function RunDetail({
         }
       }
     })();
-  }, [followup, followupFiles, injectReady, onChanged, run]);
+  }, [followup, followupFiles, followReady, onChanged, run]);
 
   useEffect(() => {
     if (events.some((ev) => ev.run_id !== runId)) return;
@@ -551,7 +553,7 @@ export default function RunDetail({
           <div className="mt-1 break-words line-clamp-2" title={promptLines.original}>最初 {promptLines.original}</div>
         ) : null}
         {titleError && <div className="mt-1 text-destructive">{titleError}</div>}
-        {!injectReady && <div className="mt-1 text-destructive">{CDP_NOT_READY_COPY}</div>}
+        {!followReady && <div className="mt-1 text-destructive">{CDP_NOT_READY_COPY}</div>}
         {resumeStallCopy(run.end_reason) && (
           <div className="mt-1 text-amber-600 dark:text-amber-400" role="status">{resumeStallCopy(run.end_reason)}</div>
         )}
@@ -564,7 +566,7 @@ export default function RunDetail({
             }).catch((err) => setCancelError(String(err)));
           }}>取消</Button>}
           {["error", "unknown"].includes(run.status) && <Button variant="outline" onClick={() => api.close(run.id).then(onChanged)}>人工关闭</Button>}
-          {canRetryRun(run) && <Button variant="secondary" disabled={!injectReady} onClick={() => {
+          {canRetryRun(run) && <Button variant="secondary" disabled={!retryReady} onClick={() => {
             setRetryError("");
             api.retry(run.id).then((r) => {
               if (r?.error) {
@@ -752,7 +754,7 @@ export default function RunDetail({
               placeholder={run.pending_ask ? (run.pending_ask.kind === "plan" ? "请先点上方 Build…" : "请先回答上方选择题…") : "接着说。Enter 发送，Shift+Enter 换行"}
               className="followup-input min-w-0 flex-1 min-h-[4.5rem] max-h-48 resize-y"
             />
-            <Button type="button" data-armada-send="" disabled={!injectReady || sending || awaitingInject || (!followup.trim() && followupFiles.length === 0)} className="shrink-0" onMouseDown={(e) => e.preventDefault()} onClick={() => sendFollowup()}>发送</Button>
+            <Button type="button" data-armada-send="" disabled={!followReady || sending || awaitingInject || (!followup.trim() && followupFiles.length === 0)} className="shrink-0" onMouseDown={(e) => e.preventDefault()} onClick={() => sendFollowup()}>发送</Button>
           </div>
           <ConsoleFilePicker
             files={followupFiles}

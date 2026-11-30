@@ -1,11 +1,62 @@
-/** Cursor 3.32 起生产包拒绝 --remote-debugging-port。这条命令不走调试口。 */
+/** Cursor 3.32 起生产包拒绝 --remote-debugging-port。这些命令不走调试口。 */
 export const COMPOSER_CREATE_NEW = "composer.createNew";
+export const COMPOSER_OPEN = "composer.openComposer";
+export const COMPOSER_FOCUS = "composer.focusComposer";
+export const COMPOSER_ADD_FILES = "composer.addfilestocomposer";
 
-export function composerCreateNewArgs(prompt: string): {
-  partialState: { text: string };
+export type CommandAttachment = {
+  kind: "image" | "file";
+  absPath: string;
+  relPath: string;
+  /** 文件提及要可 revive 的 URI。图片只靠 path。 */
+  uri?: object;
+};
+
+/**
+ * 新对话一次提交。partialState 进新建 composer，autoSubmit 会把
+ * context.selectedImages / fileSelections 抄进这条用户消息再提交。
+ */
+export function composerCreateNewArgs(
+  prompt: string,
+  attachments: CommandAttachment[] = [],
+): {
+  partialState: {
+    text: string;
+    context?: {
+      fileSelections?: { uri: object; uuid: string }[];
+      selectedImages?: { uuid: string; path: string; loadedAt: number }[];
+    };
+  };
   autoSubmit: true;
 } {
-  return { partialState: { text: prompt }, autoSubmit: true };
+  const files = attachments.filter((a) => a.kind === "file");
+  const images = attachments.filter((a) => a.kind === "image");
+  const mention = files.map((f) => `@${f.relPath.replace(/\\/g, "/")}`).join(" ");
+  const text = [prompt.trim(), mention].filter(Boolean).join("\n");
+  const context: {
+    fileSelections?: { uri: object; uuid: string }[];
+    selectedImages?: { uuid: string; path: string; loadedAt: number }[];
+  } = {};
+  if (files.length) {
+    context.fileSelections = files.map((f) => ({
+      uri: f.uri ?? { scheme: "file", path: f.absPath, fsPath: f.absPath },
+      uuid: crypto.randomUUID(),
+    }));
+  }
+  if (images.length) {
+    context.selectedImages = images.map((img) => ({
+      uuid: crypto.randomUUID(),
+      path: img.absPath,
+      loadedAt: Date.now(),
+    }));
+  }
+  return {
+    partialState: {
+      text,
+      ...(files.length || images.length ? { context } : {}),
+    },
+    autoSubmit: true,
+  };
 }
 
 /**
@@ -19,8 +70,9 @@ export function beginComposerCreateNew(
   ) => PromiseLike<unknown>,
   prompt: string,
   onError?: (err: unknown) => void,
+  attachments: CommandAttachment[] = [],
 ): { ok: true } {
-  const pending = execute(COMPOSER_CREATE_NEW, composerCreateNewArgs(prompt));
+  const pending = execute(COMPOSER_CREATE_NEW, composerCreateNewArgs(prompt, attachments));
   void Promise.resolve(pending).catch((err) => {
     onError?.(err);
   });

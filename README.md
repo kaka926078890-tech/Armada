@@ -4,7 +4,7 @@
 
 日常用法走 **桌面应用**（创建/加入舰队、代装扩展、CDP 打开工作区）。开发联调仍可用浏览器打开看板。不在局域网时，可自建 **中转**，用 iOS / Android App 遥控同一套中台（中台 `7380` 不暴露到公网）。
 
-发送默认 **CDP 全自动**。桌面「打开工作区」会用启动器带调试口拉起 Cursor；若窗口不是这样开的，派发会降级为剪贴板预填 + 本机回车。
+Windows 上新建任务（文字、文件、图片）和同一条对话续聊不依赖调试口。问询回答仍要调试口。Mac 续聊仍要调试口。桌面「打开工作区」不再给 Cursor 3.32 加调试口参数。
 
 ### 当前版本（2026-11-30）
 
@@ -72,7 +72,7 @@
 - 取消、隐藏/取消隐藏、异常卡「人工关闭」、导出审计
 - 标题可改；抽屉可拖宽度；往上滚可「加载更早对话」
 
-派发/续聊默认最多 **32** 个附件，中台「设置 → 并发上限 → 每次附件」可改成 1–256，保存后马上生效（PNG/JPEG 走图片芯片；pdf、txt、md、json、csv、zip 以及 doc/docx、xls/xlsx、ppt/pptx 等白名单文件落到工作区 `.armada/inbox/<runId>/` 再 `@` 引用。每件 ≤ 32 MiB，合计 ≤ 64 MiB）。手机 App 不能改这个数，但选图受它约束。图片失败**不会**改成 `@路径`。贴图必须走 CDP。可用 `armada.imagePaste`（默认 true）关掉**图片**路径；纯文件不受该开关影响。
+派发/续聊默认最多 **32** 个附件，中台「设置 → 并发上限 → 每次附件」可改成 1–256，保存后马上生效（PNG/JPEG 走图片芯片；pdf、txt、md、json、csv、zip 以及 doc/docx、xls/xlsx、ppt/pptx 等白名单文件落到工作区 `.armada/inbox/<runId>/` 再 `@` 引用。每件 ≤ 32 MiB，合计 ≤ 64 MiB）。手机 App 不能改这个数，但选图受它约束。图片失败**不会**改成 `@路径`。Windows 贴图不依赖调试口。Mac 贴图仍走调试口。可用 `armada.imagePaste`（默认 true）关掉**图片**路径；纯文件不受该开关影响。
 
 ### 真实 IDE 会话
 
@@ -275,7 +275,7 @@ RELAY_FCM_SERVICE_ACCOUNT_PATH=/Users/you/.armada-relay/fcm-sa.json
 | 入站端口 | 放行 **TCP 7380** | 不需要入站；只要能出站连中台 |
 | Cursor | 本机也受控才要 | **必须**已安装并登录（用这台机自己的账号） |
 | 扩展 + hooks | 本机当受控时由桌面代装 | **必须**（桌面加入时代装） |
-| 日常 | 看板里派发 / 取消 / 续聊 / 答选择题 | 保持目标工作区窗口开着；CDP 失败时回车 |
+| 日常 | 看板里派发 / 取消 / 续聊 / 答选择题 | 保持目标工作区窗口开着。Windows 文字、文件、图片和续聊不需要调试口。问询回答以及 Mac 续聊仍要调试口 |
 
 **中台端不要做：** 把 `hubUrl` 配成受控机 IP；在受控端另起 hub。  
 **受控端不要做：** `bun run hub/src/index.ts`；`hubUrl` 填 `127.0.0.1` 或加 `http://`；用图标点开 Cursor 还指望全自动提交。
@@ -475,7 +475,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\armada-cursor.ps1 C:
 | 本机对话已结束，看板仍「运行中」 | **受控**：须 ≥ 0.4.18。日志：`stop synthesized` / `adopt r-…`。Hub 须把 `status: success` 收成 completed |
 | 一直「待本机回车」且蓝字是「已预填,待本机回车」 | **受控**：Cursor 不是启动器/桌面打开的（Windows：托盘未退干净就又点了图标） |
 | 详情串了别的对话 | **受控**：扩展 ≥ 0.4.3，不要用旧 vsix |
-| 贴图后变异常 `IMAGE_PASTE_FAILED` / `CLIPBOARD_TIMEOUT` / `CHIP_COUNT:*` | **受控**：必须 CDP。Windows 剪贴板 15s 未 `OK` 是 `CLIPBOARD_TIMEOUT`（会重建 PowerShell）；芯片数不够是 `CHIP_COUNT`。查 `armada.imagePaste` |
+| 贴图后变异常 `IMAGE_PASTE_FAILED` / `CLIPBOARD_TIMEOUT` / `CHIP_COUNT:*` | **受控**：Mac 贴图仍要调试口。Windows 调试口不通时走命令提交；剪贴板 15s 未 `OK` 仍是 `CLIPBOARD_TIMEOUT`（会重建 PowerShell）；芯片数不够是 `CHIP_COUNT`。查 `armada.imagePaste` |
 | Windows 启动器报「正在运行」 | **受控**：托盘 `^` 里 Cursor 右键退出，不是只关窗口 |
 | App「中台离线或没有打开的仓」 | **中台**：是否写入 `~/.armada/relay.json` 且中转在线；包装版是否另跑了 `bun run dev:relay-attach` |
 | App 提示「这是中台链接」 | 贴的是 pair，应贴 `armada-relay://op` |
@@ -485,9 +485,9 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\armada-cursor.ps1 C:
 
 | 动作 | 中台端 | 受控端 |
 | --- | --- | --- |
-| 新任务 | `run.start` → 新对话 + CDP 注入并模拟 Enter | 桌面打开工作区，或 `armada-cursor.sh` / `.ps1`。CDP 失败则变剪贴板，需 **回车**（纯图任务失败则直接异常） |
+| 新任务 | `run.start` → 新对话。Windows 用 `composer.createNew` 提交文字、文件和图片。调试口通时仍走 CDP | 桌面打开工作区，或 `armada-cursor.sh` / `.ps1`。Mac 在调试口失败时变剪贴板，需 **回车** |
 | 取消 | `run.cancel`，看板立即进已取消；扩展尝试 `cancelChat` | Windows 停会话后常报 `User aborted`，中台仍记已取消。若 IDE 里还在跑，点一下停止 |
-| 续聊 | `POST /api/runs/:id/followup` 注入同一对话 | CDP 失败时文本同样要回车 |
+| 续聊 | `POST /api/runs/:id/followup` 注入同一对话 | Windows 调试口不通时聚焦该对话并回车。Mac 调试口失败时文本要回车 |
 | 答选择题 | `POST /api/runs/:id/answer-ask` | 也可在本机点 Continue / Skip |
 
 ## 配置项

@@ -75,7 +75,7 @@ export function DispatchModal({
   const gptReady = !!selectedMachine?.chatgpt_workspaces?.some((item) => item.root === workspace && item.ready);
   const cdpReady = selectedMachine?.cdp_ready === true;
   const textReady = chatgpt ? gptReady : cdpReady || workspaceAllowsCommandSubmit(selectedMachine?.command_submit_workspaces, workspace);
-  const injectReady = chatgpt ? gptReady : (files.length > 0 ? cdpReady : textReady);
+  const injectReady = chatgpt ? gptReady : textReady;
   const canDispatch = !!machineId && !!workspace && (!!prompt.trim() || files.length > 0) && !sending && injectReady;
 
   const submitDispatch = () => {
@@ -134,9 +134,6 @@ export function DispatchModal({
         )}
         {chatgpt && (
           <div className={`${UI_TYPE} text-muted-foreground`}>模式：Codex</div>
-        )}
-        {selectedMachine && !chatgpt && !cdpReady && files.length > 0 && textReady && (
-          <div className={`${UI_TYPE} text-destructive`}>带附件仍要调试口。纯文字可以直接派发。</div>
         )}
         {selectedMachine && !textReady && !chatgpt && (
           <div className={`${UI_TYPE} text-destructive`}>{CDP_NOT_READY_COPY}</div>

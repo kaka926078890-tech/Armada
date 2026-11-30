@@ -30,6 +30,11 @@ import {
 import { matchRolloutTurn, parseChatgptRoot, readRollout, rolloutCardText, type RolloutTurn } from "./chatgptDesktop";
 
 const DISPATCH_TIMEOUT_MS = 30_000;
+/**
+ * 带附件的派发静默上限。大图写剪贴板会堵住扩展宿主，这段时间发不出 run.progress。
+ * 芯片等待期间进度仍会把 started_at 续上，所以这不是贴图总时长。
+ */
+const IMAGE_DISPATCH_TIMEOUT_MS = 120_000;
 
 function publicRunError(reason: string): string {
   if (reason === "CDP_UNREACHABLE" || reason.startsWith("CDP_CONNECT_FAIL")) return "CDP_NOT_READY";
@@ -109,6 +114,8 @@ export class RunService {
   private pendingFollowupPrompt = new Map<string, { prompt: string; attachmentIds: string[] }>();
   private askInFlight = new Set<string>();
   private askTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  /** 大图 DISPATCH_TIMEOUT 的第一次重试只把卡收回派发中，不再发 run.start。 */
+  private imageDispatchWaits = new Set<string>();
 
   private terminal(status: string): boolean {
     return isStatus(status, ENDED_STATUSES);
@@ -389,16 +396,21 @@ export class RunService {
     return extensionSupportsMultiRunPerWindow(this.registry.windowExtensionVersion(machineId, windowId));
   }
 
-  /** 调试口通可以派任何任务。口不通时，只有声明了命令提交的窗口能派纯文字。 */
-  private windowReadyToStart(machineId: string, windowId: string, textOnly: boolean): boolean {
+  /** 调试口通可以派任何任务。口不通时，声明了命令提交的窗口可以派文字、文件和图片。 */
+  private windowReadyToStart(machineId: string, windowId: string): boolean {
     if (this.registry.windowCdpReady(machineId, windowId) === true) return true;
-    return textOnly && this.registry.windowCommandSubmit(machineId, windowId);
+    return this.registry.windowCommandSubmit(machineId, windowId);
   }
 
-  private findStartWindow(machineId: string, workspaceRoot: string, textOnly = false): string | null {
+  private windowReadyToFollowup(machineId: string, windowId: string): boolean {
+    if (this.registry.windowCdpReady(machineId, windowId) === true) return true;
+    return this.registry.windowCommandFollowup(machineId, windowId);
+  }
+
+  private findStartWindow(machineId: string, workspaceRoot: string): string | null {
     const ready: string[] = [];
     for (const windowId of this.registry.windowsForWorkspace(machineId, workspaceRoot)) {
-      if (!this.windowReadyToStart(machineId, windowId, textOnly)) continue;
+      if (!this.windowReadyToStart(machineId, windowId)) continue;
       if (!this.windowCanAcceptStart(machineId, windowId)) continue;
       ready.push(windowId);
     }
@@ -444,8 +456,7 @@ export class RunService {
           else if (gone === "open") this.requestOpenWindow(machineId, row.workspace_root);
           continue;
         }
-        const textOnly = parseAttachmentIds(row.attachments).length === 0;
-        const startWin = this.findStartWindow(machineId, row.workspace_root, textOnly);
+        const startWin = this.findStartWindow(machineId, row.workspace_root);
         if (!startWin) continue;
         const now = Date.now();
         this.db.query(`UPDATE runs SET status='dispatched', queued_at=NULL, started_at=?1, window_id=?2 WHERE id=?3`)
@@ -495,8 +506,9 @@ export class RunService {
       else if (gone === "open") this.requestOpenWindow(machineId, row.workspace_root);
       return false;
     }
-    const routed = this.resolveInjectWindow(row, { requireCdp: true });
+    const routed = this.resolveInjectWindow(row, { requireCdp: false });
     if (!routed.ok) return false;
+    if (!this.windowReadyToFollowup(row.machine_id, routed.windowId)) return false;
     const attachmentIds = parseAttachmentIds(row.attachments);
     if (row.status === "running") return this.sendLiveFollowup(row, routed.windowId, attachmentIds);
     if (!this.terminal(row.status) || !row.conversation_id) {
@@ -635,11 +647,10 @@ export class RunService {
     const windows = this.registry.windowsForWorkspace(machineId, workspaceRoot);
     if (windows.length === 0) return { error: "WORKSPACE_NOT_OPEN" };
     const attachmentIds = opts.attachmentIds ?? [];
-    const textOnly = attachmentIds.length === 0;
-    if (!windows.some((w) => this.windowReadyToStart(machineId, w, textOnly))) {
+    if (!windows.some((w) => this.windowReadyToStart(machineId, w))) {
       return { error: "CDP_NOT_READY" };
     }
-    const startWin = this.findStartWindow(machineId, workspaceRoot, textOnly);
+    const startWin = this.findStartWindow(machineId, workspaceRoot);
     const win = { windowId: startWin ?? windows[0]! };
 
     if (this.blobs && attachmentIds.length) {
@@ -792,6 +803,7 @@ export class RunService {
         this.recordFollowupPrompt(run, pending.prompt, pending.attachmentIds);
       }
       this.dropSending(run.id);
+      this.imageDispatchWaits.delete(run.id);
       this.setStatus(run.id, "binding", recoverable
         ? { ended_at: null, end_reason: null, started_at: Date.now() }
         : {}, "extension");
@@ -1149,8 +1161,8 @@ export class RunService {
     // 若用 created_at,老卡片 followup 后会立刻 BIND_TIMEOUT(真机:created 8:41,续聊 9:05,1s 后进未知)。
     const age = (r: { created_at: number; started_at: number | null }) => now - (r.started_at ?? r.created_at);
     const machines = new Set<string>();
-    const d = this.db.query("SELECT id, machine_id, created_at, started_at FROM runs WHERE status='dispatched'").all() as any[];
-    for (const r of d) if (age(r) > DISPATCH_TIMEOUT_MS) {
+    const d = this.db.query("SELECT id, machine_id, created_at, started_at, attachments FROM runs WHERE status='dispatched'").all() as any[];
+    for (const r of d) if (age(r) > this.dispatchSilenceMs(r.attachments)) {
       this.dropSending(r.id);
       this.setStatus(r.id, "error", { end_reason: "DISPATCH_TIMEOUT" });
       machines.add(r.machine_id);
@@ -1165,10 +1177,11 @@ export class RunService {
       }
     }
     const inj = this.db.query(
-      `SELECT o.id, r.machine_id FROM run_outbound o JOIN runs r ON r.id=o.run_id
-       WHERE o.state='injecting' AND o.created_at < ?1`,
-    ).all(now - DISPATCH_TIMEOUT_MS) as { id: string; machine_id: string }[];
+      `SELECT o.id, r.machine_id, o.attachments, o.created_at FROM run_outbound o JOIN runs r ON r.id=o.run_id
+       WHERE o.state='injecting'`,
+    ).all() as { id: string; machine_id: string; attachments: string | null; created_at: number }[];
     for (const r of inj) {
+      if (now - r.created_at <= this.dispatchSilenceMs(r.attachments)) continue;
       this.setOutboundState(r.id, "failed");
       machines.add(r.machine_id);
     }
@@ -1699,7 +1712,7 @@ export class RunService {
   }
 
   private readyFollowup(run: any, prompt: string, attachmentIds: string[]): { error?: string; windowId?: string; hold?: boolean } {
-    const routed = this.resolveInjectWindow(run, { requireCdp: true });
+    const routed = this.resolveInjectWindow(run, { requireCdp: false });
     if (!routed.ok) {
       // 窗口 Reload：套接字先断，新 session 几秒后才 register。先挂起，不要当成工作区已关。
       if (routed.error === "WORKSPACE_NOT_OPEN" && this.registry.reloadGap(run.machine_id, run.workspace_root) === "waiting") {
@@ -1708,6 +1721,9 @@ export class RunService {
         return { hold: true };
       }
       return { error: routed.error };
+    }
+    if (!this.windowReadyToFollowup(run.machine_id, routed.windowId!)) {
+      return { error: "CDP_NOT_READY" };
     }
     const payloadError = this.followupPayloadError(run, prompt, attachmentIds);
     if (payloadError) return { error: payloadError };
@@ -1846,17 +1862,42 @@ export class RunService {
     return this.redispatchFailed(run, ids);
   }
 
+  /** 无附件 30s。有附件 120s：大图写剪贴板期间扩展发不出进度。 */
+  private dispatchSilenceMs(attachments: unknown): number {
+    return parseAttachmentIds(attachments).length > 0 ? IMAGE_DISPATCH_TIMEOUT_MS : DISPATCH_TIMEOUT_MS;
+  }
+
+  /**
+   * 大图 DISPATCH_TIMEOUT 时 Composer 多半还在解码。第一次重试收回同一张卡、同一代，不发第二轮 run.start。
+   * 再超时后再点重试，才退役这一代并重新派发。
+   */
+  private waitOutImageDispatch(run: { id: string }): { run?: any } {
+    const now = Date.now();
+    this.imageDispatchWaits.add(run.id);
+    this.setStatus(run.id, "dispatched", { ended_at: null, end_reason: null, started_at: now }, "operator");
+    this.audit("operator", "run.retry.wait_image", run.id, {});
+    return { run: this.get(run.id) };
+  }
+
   private redispatchFailed(run: any, attachmentIds: string[]): { error?: string; run?: any } {
+    if (
+      run.end_reason === "DISPATCH_TIMEOUT"
+      && attachmentIds.length > 0
+      && !run.conversation_id
+      && !this.imageDispatchWaits.has(run.id)
+    ) {
+      return this.waitOutImageDispatch(run);
+    }
+    this.imageDispatchWaits.delete(run.id);
     const m = this.registry.getMachine(run.machine_id);
     if (!m || m.status !== "online") return { error: "MACHINE_OFFLINE" };
     if (!workspacePathIn(run.workspace_root, JSON.parse(m.open_workspaces) as string[])) return { error: "WORKSPACE_NOT_OPEN" };
     const windows = this.registry.windowsForWorkspace(run.machine_id, run.workspace_root);
     if (windows.length === 0) return { error: "WORKSPACE_NOT_OPEN" };
-    const textOnly = attachmentIds.length === 0;
-    if (!windows.some((w) => this.windowReadyToStart(run.machine_id, w, textOnly))) {
+    if (!windows.some((w) => this.windowReadyToStart(run.machine_id, w))) {
       return { error: "CDP_NOT_READY" };
     }
-    const startWin = this.findStartWindow(run.machine_id, run.workspace_root, textOnly);
+    const startWin = this.findStartWindow(run.machine_id, run.workspace_root);
     const win = { windowId: startWin ?? windows[0]! };
     if (!normalizePrompt(run.prompt ?? "") && attachmentIds.length === 0) return { error: "EMPTY_PROMPT" };
     if (this.countOccupying(run.machine_id) >= this.limits.maxPerMachine) return { error: "RUN_LIMIT" };
