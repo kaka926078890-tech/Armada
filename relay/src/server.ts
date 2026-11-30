@@ -32,6 +32,10 @@ export type WorkspaceSnap = {
   os?: string;
   online?: boolean;
   cdpReady?: boolean;
+  /** 这个工作区可以不靠调试口派文字、文件和图片。 */
+  commandSubmit?: boolean;
+  /** 这个工作区可以不靠调试口续聊。Mac 续聊仍要调试口，所以这列可以和 commandSubmit 分开。 */
+  commandFollowup?: boolean;
 };
 
 type CursorReloadSnap = {
@@ -137,6 +141,10 @@ function fleetId(): string {
 function labelOf(root: string): string {
   const parts = root.replace(/\/+$/, "").split(/[/\\]/);
   return parts[parts.length - 1] || root;
+}
+
+function stringList(raw: unknown): string[] {
+  return Array.isArray(raw) ? raw.filter((x): x is string => typeof x === "string") : [];
 }
 
 function bearer(c: { req: { header: (n: string) => string | undefined } }): string | null {
@@ -542,6 +550,8 @@ export function createRelayServer(opts: {
       os: string;
       online: boolean;
       cdpReady: boolean;
+      commandSubmit: boolean;
+      commandFollowup: boolean;
     }[];
     cursorReload?: CursorReloadSnap;
   } {
@@ -557,6 +567,8 @@ export function createRelayServer(opts: {
       os: w.os || "",
       online: w.online !== false,
       cdpReady: w.cdpReady === true,
+      commandSubmit: w.commandSubmit === true,
+      commandFollowup: w.commandFollowup === true,
     }));
     const maxAttachments = storedAttachmentCap(fleetId);
     const cap = maxAttachments ? { maxAttachments } : {};
@@ -1255,6 +1267,8 @@ export function createRelayServer(opts: {
           const slots: WorkspaceSnap[] = [];
           for (const m of machines) {
             const roots = typeof m.open_workspaces === "string" ? JSON.parse(m.open_workspaces) : (m.openWorkspaces ?? m.open_workspaces ?? []);
+            const submitRoots = stringList(m.command_submit_workspaces);
+            const followRoots = stringList(m.command_followup_workspaces);
           for (const root of roots) {
             if (typeof root === "string") {
               slots.push({
@@ -1265,6 +1279,8 @@ export function createRelayServer(opts: {
                 os: typeof m.os === "string" ? m.os : "",
                 online: m.status !== "offline",
                 cdpReady: m.cdp_ready === true,
+                commandSubmit: submitRoots.includes(root),
+                commandFollowup: followRoots.includes(root),
               });
             }
           }

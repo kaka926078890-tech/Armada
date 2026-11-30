@@ -858,7 +858,7 @@ struct WorkspaceHome: View {
         .toolbarBackground(hub.background, for: .navigationBar)
         .toolbarBackground(.visible, for: .navigationBar)
         .safeAreaInset(edge: .top) {
-            if !live.canInject {
+            if !live.canDispatch {
                 Text(RelayAPIError.operatorMessage("CDP_NOT_READY"))
                     .font(.caption)
                     .foregroundStyle(.red)
@@ -1114,14 +1114,18 @@ struct DispatchSheet: View {
     private var chatgptTextOnly: Bool { live.workspaceRoot.hasPrefix("chatgpt:") }
     private var photoEnabled: Bool { !chatgptTextOnly }
     private var attachmentLimit: Int { min(256, max(1, session.maxAttachments)) }
+    private var injectReady: Bool {
+        followupRunId == nil ? live.canDispatch : live.canFollowupInject
+    }
+
     private var canSend: Bool {
-        live.canInject && !sending && !speech.listening && (!trimmed.isEmpty || (photoEnabled && !drafts.isEmpty))
+        injectReady && !sending && !speech.listening && (!trimmed.isEmpty || (photoEnabled && !drafts.isEmpty))
     }
 
     var body: some View {
         NavigationStack {
             Form {
-                if !live.canInject {
+                if !injectReady {
                     Section {
                         Text(RelayAPIError.operatorMessage("CDP_NOT_READY")).foregroundStyle(.red)
                     }
@@ -1448,7 +1452,7 @@ struct RunDetailView: View {
                         )
                     }
                     if let e = run.displayError { Text(RelayAPIError.operatorMessage(e)).foregroundStyle(hub.destructive) }
-                    if slot?.canInject == false, run.displayError != "CDP_NOT_READY" {
+                    if slot?.canDispatch == false, run.displayError != "CDP_NOT_READY" {
                         Text(RelayAPIError.operatorMessage("CDP_NOT_READY")).foregroundStyle(hub.destructive)
                     }
                     DetailReplyBlock(text: run.finalText, isLive: run.isLive, height: $mdHeight, onWorkspaceFile: { filePath = $0 })
@@ -1509,7 +1513,7 @@ struct RunDetailView: View {
                                 }
                             }
                             if run.showsRetry {
-                                VolumeButton(title: "重试", compact: true, expand: false, enabled: slot?.canInject ?? false) {
+                                VolumeButton(title: "重试", compact: true, expand: false, enabled: slot?.canDispatch ?? false) {
                                     Task {
                                         do {
                                             _ = try await session.api().retry(runId: runId)
@@ -1553,7 +1557,7 @@ struct RunDetailView: View {
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
                 Button("续聊") { showDispatch = true }
-                    .disabled(!((slot?.canInject ?? false) && (run?.canFollowup ?? false)))
+                    .disabled(!((slot?.canFollowupInject ?? false) && (run?.canFollowup ?? false)))
                     .dynamicTypeSize(.xSmall ... .xxLarge)
             }
         }

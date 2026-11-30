@@ -9,10 +9,15 @@ struct WorkspaceDTO: Decodable, Identifiable, Hashable {
     var os: String
     var online: Bool
     var cdpReady: Bool
+    var commandSubmit: Bool
+    var commandFollowup: Bool
     var id: String { workspaceId }
-    var canInject: Bool { online && cdpReady }
+    /// 新派发、重试。调试口通，或者这个工作区声明了不靠调试口提交。
+    var canDispatch: Bool { online && (cdpReady || commandSubmit) }
+    /// 续聊。Mac 没有 commandFollowup，调试口不通时这里仍是 false。
+    var canFollowupInject: Bool { online && (cdpReady || commandFollowup) }
 
-    init(workspaceId: String, machineId: String, workspaceRoot: String, label: String, machineName: String = "", os: String = "", online: Bool = true, cdpReady: Bool = false) {
+    init(workspaceId: String, machineId: String, workspaceRoot: String, label: String, machineName: String = "", os: String = "", online: Bool = true, cdpReady: Bool = false, commandSubmit: Bool = false, commandFollowup: Bool = false) {
         self.workspaceId = workspaceId
         self.machineId = machineId
         self.workspaceRoot = workspaceRoot
@@ -21,6 +26,8 @@ struct WorkspaceDTO: Decodable, Identifiable, Hashable {
         self.os = os
         self.online = online
         self.cdpReady = cdpReady
+        self.commandSubmit = commandSubmit
+        self.commandFollowup = commandFollowup
     }
 
     init(from decoder: Decoder) throws {
@@ -33,10 +40,12 @@ struct WorkspaceDTO: Decodable, Identifiable, Hashable {
         os = try c.decodeIfPresent(String.self, forKey: .os) ?? ""
         online = try c.decodeIfPresent(Bool.self, forKey: .online) ?? true
         cdpReady = try c.decodeIfPresent(Bool.self, forKey: .cdpReady) ?? false
+        commandSubmit = try c.decodeIfPresent(Bool.self, forKey: .commandSubmit) ?? false
+        commandFollowup = try c.decodeIfPresent(Bool.self, forKey: .commandFollowup) ?? false
     }
 
     enum CodingKeys: String, CodingKey {
-        case workspaceId, machineId, workspaceRoot, label, machineName, os, online, cdpReady
+        case workspaceId, machineId, workspaceRoot, label, machineName, os, online, cdpReady, commandSubmit, commandFollowup
     }
 }
 

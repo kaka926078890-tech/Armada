@@ -329,6 +329,8 @@ fun parseWorkspace(o: JSONObject) = WorkspaceDto(
     os = o.optString("os"),
     online = if (o.has("online")) o.optBoolean("online") else true,
     cdpReady = o.optBoolean("cdpReady"),
+    commandSubmit = o.optBoolean("commandSubmit"),
+    commandFollowup = o.optBoolean("commandFollowup"),
 )
 
 fun parseCursorReload(o: JSONObject): CursorReloadDto {

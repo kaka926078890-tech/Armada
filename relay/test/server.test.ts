@@ -567,6 +567,33 @@ describe("relay serve", () => {
       headers: { authorization: `Bearer ${fleet.operatorToken}` },
     })).json() as any;
     expect(list.workspaces[0].cdpReady).toBe(true);
+    expect(list.workspaces[0].commandSubmit).toBe(false);
+    expect(list.workspaces[0].commandFollowup).toBe(false);
+    ws.close();
+  });
+
+  test("snap.workspaces marks command submit when the debug port is down", async () => {
+    const s = start();
+    const fleet = s.createFleet();
+    const ws = await connectHub(s, fleet.fleet, fleet.hubSecret);
+    ws.send(JSON.stringify({
+      type: "snap.workspaces",
+      machines: [{
+        id: "m-win", name: "Win", os: "win32", status: "online",
+        open_workspaces: JSON.stringify(["C:\\work\\desk", "C:\\other"]),
+        cdp_ready: false,
+        command_submit_workspaces: ["C:\\work\\desk"],
+        command_followup_workspaces: ["C:\\work\\desk"],
+      }],
+    }));
+    await Bun.sleep(50);
+    const list = await (await fetch(url(s, "/mobile/workspaces"), {
+      headers: { authorization: `Bearer ${fleet.operatorToken}` },
+    })).json() as { workspaces: Array<{ workspaceRoot: string; cdpReady: boolean; commandSubmit: boolean; commandFollowup: boolean }> };
+    expect(list.workspaces.map((item) => [item.workspaceRoot, item.cdpReady, item.commandSubmit, item.commandFollowup])).toEqual([
+      ["C:\\work\\desk", false, true, true],
+      ["C:\\other", false, false, false],
+    ]);
     ws.close();
   });
 

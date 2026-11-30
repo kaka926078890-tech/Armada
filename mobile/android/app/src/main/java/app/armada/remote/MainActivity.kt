@@ -577,7 +577,7 @@ fun WorkspaceScreen(vm: SessionVm, state: UiState, workspace: WorkspaceDto, onBa
         },
     ) { pad ->
         Column(Modifier.padding(pad).fillMaxSize()) {
-            if (!workspace.canInject) {
+            if (!workspace.canDispatch) {
                 Text(
                     operatorMessage("CDP_NOT_READY"),
                     color = StatusRed,
@@ -860,7 +860,8 @@ fun DispatchSheet(vm: SessionVm, workspace: WorkspaceDto, followupRunId: String?
     val trimmed = prompt.trim()
     val chatgptTextOnly = workspace.workspaceRoot.startsWith("chatgpt:")
     val photoEnabled = !chatgptTextOnly
-    val canSend = workspace.canInject && !sending && !listening && (trimmed.isNotEmpty() || (photoEnabled && drafts.isNotEmpty()))
+    val injectReady = if (followupRunId == null) workspace.canDispatch else workspace.canFollowupInject
+    val canSend = injectReady && !sending && !listening && (trimmed.isNotEmpty() || (photoEnabled && drafts.isNotEmpty()))
     fun send() {
         if (listening) {
             speech.stop()
@@ -906,7 +907,7 @@ fun DispatchSheet(vm: SessionVm, workspace: WorkspaceDto, followupRunId: String?
         )
         HorizontalDivider(color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f))
         Column(Modifier.verticalScroll(rememberScrollState())) {
-            if (!workspace.canInject) {
+            if (!injectReady) {
                 GroupedSection { Text(operatorMessage("CDP_NOT_READY"), color = StatusRed, modifier = Modifier.padding(16.dp)) }
             }
             err?.let { GroupedSection { Text(it, color = StatusRed, modifier = Modifier.padding(16.dp)) } }
@@ -1070,7 +1071,7 @@ fun RunDetailScreen(vm: SessionVm, state: UiState, runId: String, onBack: () -> 
                     title = "详情",
                     leading = NavAction("‹ ${slot?.label ?: "舰队"}", onClick = onBack),
                     trailing = listOf(
-                        NavAction("续聊", enabled = slot?.canInject == true && run?.canFollowup == true) { showFollow = true },
+                        NavAction("续聊", enabled = slot?.canFollowupInject == true && run?.canFollowup == true) { showFollow = true },
                     ),
                 )
                 HorizontalDivider(color = MaterialTheme.colorScheme.outline)
@@ -1162,7 +1163,7 @@ fun RunDetailScreen(vm: SessionVm, state: UiState, runId: String, onBack: () -> 
                 )
                 if (r.latestPromptBody.isNotBlank()) DetailPromptCard("最近", r.latestPromptBody)
                 r.displayError?.let { Text(operatorMessage(it), color = StatusRed) }
-                if (slot?.canInject == false && r.displayError != "CDP_NOT_READY") Text(operatorMessage("CDP_NOT_READY"), color = StatusRed)
+                if (slot?.canDispatch == false && r.displayError != "CDP_NOT_READY") Text(operatorMessage("CDP_NOT_READY"), color = StatusRed)
                 DetailReplyBlock(r.finalText, r.isLive, onOpenFile)
                 Text(
                     "查看对话记录",
@@ -1192,7 +1193,7 @@ fun RunDetailScreen(vm: SessionVm, state: UiState, runId: String, onBack: () -> 
                 if (r.isLive || r.showsRetry) {
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         if (r.isLive) BarButton("取消任务", danger = true, compact = true, onClick = { scope.launch { runCatching { vm.api().cancel(runId) }; runCatching { adopt(vm.api().run(runId)) } } })
-                        if (r.showsRetry) BarButton("重试", filled = true, compact = true, enabled = slot?.canInject == true, onClick = { scope.launch { runCatching { vm.api().retry(runId) }; vm.refresh(); runCatching { adopt(vm.api().run(runId)) } } })
+                        if (r.showsRetry) BarButton("重试", filled = true, compact = true, enabled = slot?.canDispatch == true, onClick = { scope.launch { runCatching { vm.api().retry(runId) }; vm.refresh(); runCatching { adopt(vm.api().run(runId)) } } })
                     }
                 }
             }

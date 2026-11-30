@@ -9,8 +9,13 @@ data class WorkspaceDto(
     val os: String = "",
     val online: Boolean = true,
     val cdpReady: Boolean = false,
+    val commandSubmit: Boolean = false,
+    val commandFollowup: Boolean = false,
 ) {
-    val canInject: Boolean get() = online && cdpReady
+    /** 新派发、重试。调试口通，或者这个工作区声明了不靠调试口提交。 */
+    val canDispatch: Boolean get() = online && (cdpReady || commandSubmit)
+    /** 续聊。Mac 没有 commandFollowup，调试口不通时这里仍是 false。 */
+    val canFollowupInject: Boolean get() = online && (cdpReady || commandFollowup)
 }
 
 data class CursorReloadDto(

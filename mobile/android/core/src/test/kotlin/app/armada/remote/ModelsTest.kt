@@ -307,10 +307,18 @@ class ModelsTest {
     fun missingCdpReadyIsNotInjectable() {
         val omitted = WorkspaceDto("w", "m", "/p", "p")
         assertFalse(omitted.cdpReady)
-        assertFalse(omitted.canInject)
+        assertFalse(omitted.canDispatch)
+        assertFalse(omitted.canFollowupInject)
         val ready = omitted.copy(cdpReady = true)
-        assertTrue(ready.canInject)
-        assertFalse(ready.copy(online = false).canInject)
+        assertTrue(ready.canDispatch)
+        assertTrue(ready.canFollowupInject)
+        assertFalse(ready.copy(online = false).canDispatch)
+        val command = omitted.copy(commandSubmit = true, commandFollowup = true)
+        assertTrue(command.canDispatch)
+        assertTrue(command.canFollowupInject)
+        val macWithoutPort = omitted.copy(commandSubmit = true)
+        assertTrue(macWithoutPort.canDispatch)
+        assertFalse(macWithoutPort.canFollowupInject)
     }
 
     @Test
@@ -416,8 +424,8 @@ class ModelsTest {
     fun liveWorkspacePrefersSessionSlotOverStaleSnapshot() {
         val stale = WorkspaceDto("w", "m", "/p", "p", online = true, cdpReady = false)
         val live = stale.copy(cdpReady = true)
-        assertTrue(liveWorkspace("w", listOf(live), stale)!!.canInject)
-        assertFalse(liveWorkspace("w", emptyList(), stale)!!.canInject)
+        assertTrue(liveWorkspace("w", listOf(live), stale)!!.canDispatch)
+        assertFalse(liveWorkspace("w", emptyList(), stale)!!.canDispatch)
         assertEquals(null, liveWorkspace("missing", listOf(live)))
     }
 
