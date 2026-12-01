@@ -9,6 +9,15 @@ const machine: Machine = {
   id: "m-1", name: "Win-A", os: "win32", cursor_version: null, extension_version: null,
   open_workspaces: JSON.stringify(["C:/ws"]), status: "online", last_seen_at: 1,
   cdp_ready: true,
+  models: [{
+    id: "grok-4.7",
+    label: "Grok 4.7",
+    params: [
+      { id: "fast", label: "Fast", kind: "toggle", options: [{ value: "false", label: "关" }, { value: "true", label: "Fast" }], defaultValue: "false" },
+      { id: "context", label: "Context", kind: "choice", options: [{ value: "256k", label: "256K" }], defaultValue: "256k" },
+      { id: "reasoning_effort", label: "Effort", kind: "choice", options: [{ value: "high", label: "High" }], defaultValue: "high" },
+    ],
+  }],
 };
 
 describe("DispatchModal prompt", () => {
@@ -69,7 +78,9 @@ describe("DispatchModal prompt", () => {
         onDone={() => {}}
       />,
     );
-    expect(html).toContain("选择文件");
+    expect(html).toContain('aria-label="添加文件"');
+    expect(html).toContain('aria-label="模型"');
+    expect(html).toContain("当前模型");
     expect(html).toContain("sr-only");
     expect(html).not.toContain("Choose Files");
     expect(html).toContain("min-w-0");

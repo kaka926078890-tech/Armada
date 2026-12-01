@@ -7,7 +7,7 @@ import FilePreview from "./FilePreview";
 import { eventsToChat, mergePendingAsk, mergeOutboundChat, outboundUserText, heldOutbound, queuedOutbound, stampOutboundImages, userMessageCaption, INITIAL_VISIBLE_TURNS, initialHiddenPrefixTurns, recentTurnsWindow, stampFallbackImageIds } from "../chatView";
 import { collectEventPages, mergeEvents, createForwardGate, EVENT_PAGE_SIZE, hasOlderEvents, olderEventsQuery, shouldLoadOlder, prependPreserveScroll, stickAfterContentResize } from "../loadEvents";
 import { attachmentPickMessage, mergeAttachmentFiles, parseRunAttachmentIds, uploadErrorMessage, MAX_CONSOLE_ATTACHMENTS } from "../attachments";
-import { ConsoleFilePicker } from "./ConsoleFilePicker";
+import { AttachFilesButton, AttachmentList } from "./ConsoleFilePicker";
 import { HubImageRow } from "./ImageThumb";
 import { endFollowupSend, isFollowupSendEnter, tryBeginFollowupSend } from "../followupSend";
 import { rejectedFollowupDraft, settleFollowupComposer } from "../followupDraft";
@@ -722,18 +722,16 @@ export default function RunDetail({
               await saveSnippets([...snippets, { id: crypto.randomUUID(), title, body }]);
             }}
           />
-          <ModelChoice
-            models={models}
-            modelId={pickedModel}
-            values={paramValues}
-            onModel={(id) => { setModelId(id); setParamValues({}); }}
-            onValue={(id, value) => setParamValues((cur) => ({ ...cur, [id]: value }))}
-          />
           <form className="flex flex-col gap-2" onSubmit={sendFollowup}>
           {followupError ? (
             <div className={`${UI_TYPE} text-destructive`} role="alert">{followupError}</div>
           ) : null}
-          <div className="flex gap-2 items-end">
+          <div className="rounded-xl border border-input bg-background focus-within:border-ring">
+            {followupFiles.length > 0 && (
+              <div className="px-2 pt-2">
+                <AttachmentList files={followupFiles} onFiles={setFollowupFiles} />
+              </div>
+            )}
             <Textarea
               ref={followupRef}
               value={followup}
@@ -765,16 +763,22 @@ export default function RunDetail({
               }}
               rows={3}
               placeholder={run.pending_ask ? (run.pending_ask.kind === "plan" ? "请先点上方 Build…" : "请先回答上方选择题…") : "接着说。Enter 发送，Shift+Enter 换行"}
-              className="followup-input min-w-0 flex-1 min-h-[4.5rem] max-h-48 resize-y"
+              className="followup-input min-w-0 w-full min-h-[4.5rem] max-h-48 resize-y border-0 bg-transparent shadow-none focus-visible:border-transparent focus-visible:ring-0"
             />
-            <Button type="button" data-armada-send="" disabled={!followReady || sending || awaitingInject || (!followup.trim() && followupFiles.length === 0)} className="shrink-0" onMouseDown={(e) => e.preventDefault()} onClick={() => sendFollowup()}>发送</Button>
+            <div className="flex items-center justify-between gap-2 px-2 pb-2">
+              <ModelChoice
+                models={models}
+                modelId={pickedModel}
+                values={paramValues}
+                onModel={(id) => { setModelId(id); setParamValues({}); }}
+                onValue={(id, value) => setParamValues((cur) => ({ ...cur, [id]: value }))}
+              />
+              <div className="flex items-center gap-1">
+                <AttachFilesButton files={followupFiles} onFiles={setFollowupFiles} maxAttachments={maxAttachments} onRejected={setFollowupError} />
+                <Button type="button" data-armada-send="" disabled={!followReady || sending || awaitingInject || (!followup.trim() && followupFiles.length === 0)} className="shrink-0" onMouseDown={(e) => e.preventDefault()} onClick={() => sendFollowup()}>发送</Button>
+              </div>
+            </div>
           </div>
-          <ConsoleFilePicker
-            files={followupFiles}
-            onFiles={setFollowupFiles}
-            maxAttachments={maxAttachments}
-            onRejected={setFollowupError}
-          />
         </form>
         </div>
       ) : null}
