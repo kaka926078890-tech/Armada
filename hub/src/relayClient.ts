@@ -174,6 +174,25 @@ export function liveIdsForRelayReconcile(rows: { id: string; status?: string }[]
   return ids;
 }
 
+/** A dropped terminal frame is not in the live set. Resend ones that ended inside this window. */
+export const RELAY_RECENT_TERMINAL_MS = 60_000;
+
+export function recentTerminalIdsForRelayReconcile(
+  rows: { id: string; status?: string; ended_at?: number | null }[],
+  now: number,
+  windowMs = RELAY_RECENT_TERMINAL_MS,
+): string[] {
+  const terminal = new Set<string>(TERMINAL_STATUSES as readonly string[]);
+  const ids: string[] = [];
+  for (const row of rows) {
+    const id = String(row.id ?? "");
+    const ended = Number(row.ended_at ?? 0);
+    if (!id || !terminal.has(String(row.status ?? "")) || !(ended > 0) || now - ended > windowMs) continue;
+    ids.push(id);
+  }
+  return ids;
+}
+
 /**
  * Runs that must reconverge on hub↔relay open: every live/unknown card, plus the
  * same 50+50 window the phone lists. Stale `running` on relay after MACHINE_OFFLINE
@@ -296,9 +315,32 @@ export function startRelayClient(opts: {
     });
   };
 
-  const pushRun = (runId: string) => {
-    const run = snapOf(runId);
-    if (run) send({ type: "snap.run", run });
+  const pushSoon = new Map<string, ReturnType<typeof setTimeout>>();
+  const schedulePush = (runId: string) => {
+    const prev = pushSoon.get(runId);
+    if (prev) clearTimeout(prev);
+    pushSoon.set(runId, setTimeout(() => {
+      pushSoon.delete(runId);
+      pushRun(runId);
+    }, 150));
+  };
+
+  /**
+   * `status` sends the column immediately and leaves finalText off the snap.
+   * Terminal cards then schedule a full snap; that scan must not sit in front of the phone.
+   */
+  const pushRun = (runId: string, mode: "full" | "status" = "full") => {
+    const row = opts.runs.get(runId);
+    if (!row) return;
+    const status = String(row.status ?? "");
+    const needsBody = loadEventsForSnap(status);
+    if (mode === "status" && needsBody) {
+      const { finalText: _body, ...statusSnap } = runToSnap(row, []);
+      send({ type: "snap.run", run: statusSnap });
+      schedulePush(runId);
+      return;
+    }
+    send({ type: "snap.run", run: runToSnap(row, needsBody ? eventsFor(runId) : []) });
   };
 
   const dumpRuns = () => {
@@ -319,20 +361,12 @@ export function startRelayClient(opts: {
   const reconcileLive = () => {
     if (stopped || !ws || ws.readyState !== WebSocket.OPEN) return;
     try { pushWorkspaces(); } catch { /* one bad workspace snap must not skip live cards */ }
-    const rows = opts.db.query("SELECT id, status FROM runs").all() as { id: string; status: string }[];
-    for (const id of liveIdsForRelayReconcile(rows)) {
+    const rows = opts.db.query("SELECT id, status, ended_at FROM runs").all() as { id: string; status: string; ended_at?: number | null }[];
+    const now = Date.now();
+    const ids = [...liveIdsForRelayReconcile(rows), ...recentTerminalIdsForRelayReconcile(rows, now)];
+    for (const id of ids) {
       try { pushRun(id); } catch { /* one bad snap must not skip the rest */ }
     }
-  };
-
-  const pushSoon = new Map<string, ReturnType<typeof setTimeout>>();
-  const schedulePush = (runId: string) => {
-    const prev = pushSoon.get(runId);
-    if (prev) clearTimeout(prev);
-    pushSoon.set(runId, setTimeout(() => {
-      pushSoon.delete(runId);
-      pushRun(runId);
-    }, 150));
   };
 
   const prevMachines = opts.registry.onMachinesChanged;
@@ -350,7 +384,7 @@ export function startRelayClient(opts: {
       const seq = (event as { seq?: unknown }).seq;
       if (typeof seq === "number") send({ type: "read.updated", seq });
     }
-    if (t === "run.status" || t === "run.ask" || t === "run.outbound" || t === "run.archived") pushRun(runId);
+    if (t === "run.status" || t === "run.ask" || t === "run.outbound" || t === "run.archived") pushRun(runId, "status");
     if (t === "run.event") {
       const run = opts.runs.get(runId);
       if (run && (TERMINAL_STATUSES as readonly string[]).includes(String(run.status ?? ""))) {

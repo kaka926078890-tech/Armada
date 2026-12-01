@@ -4,7 +4,7 @@ import { tmpdir } from "os";
 import { join } from "path";
 import { createServer, type HubServer } from "../src/index";
 import { Database } from "bun:sqlite";
-import { liveIdsForRelayReconcile, loadEventsForSnap, loadRelayConfig, RELAY_DUMP_LIMIT, runIdsForRelayDump, runToSnap } from "../src/relayClient";
+import { liveIdsForRelayReconcile, loadEventsForSnap, loadRelayConfig, RELAY_DUMP_LIMIT, RELAY_RECENT_TERMINAL_MS, recentTerminalIdsForRelayReconcile, runIdsForRelayDump, runToSnap } from "../src/relayClient";
 import { createRelayServer, type RelayServer } from "../../relay/src/server";
 import { encodeWorkspaceId } from "../../relay/src/uri";
 import type { RunEvent } from "../web/src/types";
@@ -240,6 +240,16 @@ describe("runToSnap", () => {
       { id: "", status: "running" },
       { id: "q", status: "queued" },
     ])).toEqual(["r-old", "u", "q"]);
+  });
+
+  test("recentTerminalIdsForRelayReconcile resends a completion inside one extra heartbeat", () => {
+    const now = 1_000_000;
+    expect(recentTerminalIdsForRelayReconcile([
+      { id: "done", status: "completed", ended_at: now - 1_000 },
+      { id: "old", status: "completed", ended_at: now - RELAY_RECENT_TERMINAL_MS - 1 },
+      { id: "live", status: "running", ended_at: now },
+      { id: "cancel", status: "cancelled", ended_at: now - 30_000 },
+    ], now)).toEqual(["done", "cancel"]);
   });
 
   test("runIdsForRelayDump always includes live and unknown even past the list window", () => {
