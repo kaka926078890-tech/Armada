@@ -38,7 +38,7 @@ import { enrichPlanAsk, planDirsFor } from "./planFile";
 import { PENDING_RELOAD_ATTEMPT_NAME, PENDING_RELOAD_NAME, decideReloadFire, decideWindowReload, highestInstalledArmadaAgent, highestInstalledVsix, mergeReloadAttempt, noteReloadCommandSettled, parsePendingReload, parseReloadAttempt, reloadAttemptBlocksWindow, windowHasInFlightArmadaRun, windowHasOpenComposerTurn, windowHasRecentSettle, type ReloadFireState } from "../../desktop-core/src/cursorReload";
 import { readWorkspaceFile } from "./workspaceFileRead";
 
-const EXTENSION_VERSION = "0.4.75";
+const EXTENSION_VERSION = "0.4.76";
 
 let client: { dispose: () => void } | null = null;
 
@@ -373,6 +373,7 @@ export function activate(context: vscode.ExtensionContext): void {
         (err) => console.error("[armada] composer.createNew failed", err),
         attachments,
         opts?.model,
+        opts?.modelParams,
       ));
     },
     commandFollowup: desktopKeys
@@ -394,7 +395,7 @@ export function activate(context: vscode.ExtensionContext): void {
               prompt,
               attachments: opts?.attachments,
               shouldAbort: opts?.shouldAbort,
-              ...(opts?.model ? { model: opts.model, previousModel: readCursorModelCatalog().current } : {}),
+              ...(opts?.model ? { model: opts.model, modelParams: opts.modelParams, previousModel: readCursorModelCatalog().current } : {}),
             });
           } catch (e) {
             const reason = e instanceof Error ? e.message : String(e);

@@ -15,6 +15,7 @@ import { FOLLOWUP_TRANSPORT_MISS, followupLandedAfterTransportError, isFollowupT
 import { queueComposerCaretRestore, releaseFieldForTextSelection, shouldRefocusComposerAfterSend, shouldRestoreComposerFocus, takeSelectablePointerBlur } from "../composerFocus";
 import { WIDTH_KEY, type PromptSnippet } from "../uiPrefs";
 import { appendSnippetBody } from "../promptSnippets";
+import { ModelChoice, selectedModelParams } from "./ModelChoice";
 import { PromptSnippetBar } from "./PromptSnippetBar";
 import { Button } from "./ui/button";
 import { Input } from "./ui/input";
@@ -119,6 +120,7 @@ export default function RunDetail({
   const [followupFiles, setFollowupFiles] = useState<File[]>([]);
   const [followupError, setFollowupError] = useState("");
   const [modelId, setModelId] = useState("");
+  const [paramValues, setParamValues] = useState<Record<string, string>>({});
   const [cancelError, setCancelError] = useState("");
   const [retryError, setRetryError] = useState("");
   const [loadError, setLoadError] = useState("");
@@ -385,7 +387,7 @@ export default function RunDetail({
           if (r.error || !r.blob) { setFollowupError(uploadErrorMessage(r.error) ?? r.error ?? "上传失败"); return; }
           ids.push(r.blob.id);
         }
-        const r = await api.followup(run.id, followup.trim(), ids, pickedModel || undefined);
+        const r = await api.followup(run.id, followup.trim(), ids, pickedModel || undefined, selectedModelParams(models, pickedModel, paramValues));
         if (r?.error) {
           setFollowupError(r.error === "INJECT_SLOT_BUSY"
             ? "正在把另一条任务打进 Composer，几秒后再发即可；对方跑着不影响续聊。"
@@ -431,7 +433,7 @@ export default function RunDetail({
         }
       }
     })();
-  }, [followup, followupFiles, followReady, onChanged, pickedModel, run]);
+  }, [followup, followupFiles, followReady, models, onChanged, paramValues, pickedModel, run]);
 
   useEffect(() => {
     if (events.some((ev) => ev.run_id !== runId)) return;
@@ -720,14 +722,13 @@ export default function RunDetail({
               await saveSnippets([...snippets, { id: crypto.randomUUID(), title, body }]);
             }}
           />
-          {models.length > 0 && (
-            <select value={pickedModel} onChange={(e) => setModelId(e.target.value)}
-              className="h-8 w-full rounded-lg border border-input bg-background px-2.5 text-[13px] outline-none focus-visible:border-ring"
-              aria-label="模型">
-              <option value="">当前模型</option>
-              {models.map((item) => <option key={item.id} value={item.id}>{item.label}</option>)}
-            </select>
-          )}
+          <ModelChoice
+            models={models}
+            modelId={pickedModel}
+            values={paramValues}
+            onModel={(id) => { setModelId(id); setParamValues({}); }}
+            onValue={(id, value) => setParamValues((cur) => ({ ...cur, [id]: value }))}
+          />
           <form className="flex flex-col gap-2" onSubmit={sendFollowup}>
           {followupError ? (
             <div className={`${UI_TYPE} text-destructive`} role="alert">{followupError}</div>

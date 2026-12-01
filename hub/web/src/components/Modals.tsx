@@ -8,6 +8,7 @@ import { CDP_NOT_READY_COPY, workspaceAllowsCommandSubmit } from "../boardState"
 import { appendSnippetBody } from "../promptSnippets";
 import type { PromptSnippet } from "../uiPrefs";
 import type { Machine } from "../types";
+import { ModelChoice, selectedModelParams } from "./ModelChoice";
 import { PromptSnippetBar } from "./PromptSnippetBar";
 import { Button } from "./ui/button";
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "./ui/dialog";
@@ -64,6 +65,7 @@ export function DispatchModal({
   const [error, setError] = useState("");
   const [sending, setSending] = useState(false);
   const [modelId, setModelId] = useState("");
+  const [paramValues, setParamValues] = useState<Record<string, string>>({});
   const sendingLock = useRef(false);
   useEffect(() => { reloadSnippets?.(); }, [reloadSnippets]);
   const raw = machineId ? online.find((m) => m.id === machineId)?.open_workspaces : undefined;
@@ -94,7 +96,7 @@ export function DispatchModal({
           if (r.error || !r.blob) { setError(uploadErrorMessage(r.error) ?? r.error ?? "上传失败"); return; }
           ids.push(r.blob.id);
         }
-        const r = await api.dispatch(machineId, workspace, text.trim(), ids, pickedModel || undefined);
+        const r = await api.dispatch(machineId, workspace, text.trim(), ids, pickedModel || undefined, selectedModelParams(models, pickedModel, paramValues));
         if (r.error) setError(ERR[r.error] ?? r.error); else onDone();
       } catch (err) { setError(String(err)); }
       finally {
@@ -142,14 +144,13 @@ export function DispatchModal({
         {chatgpt && !injectReady && (
           <div className={`${UI_TYPE} text-destructive`}>ChatGPT 调试口没开，不能派发。</div>
         )}
-        {models.length > 0 && (
-          <select value={pickedModel} onChange={(e) => setModelId(e.target.value)}
-            className="h-8 w-full rounded-lg border border-input bg-background px-2.5 text-[13px] outline-none focus-visible:border-ring"
-            aria-label="模型">
-            <option value="">当前模型</option>
-            {models.map((item) => <option key={item.id} value={item.id}>{item.label}</option>)}
-          </select>
-        )}
+        <ModelChoice
+          models={models}
+          modelId={pickedModel}
+          values={paramValues}
+          onModel={(id) => { setModelId(id); setParamValues({}); }}
+          onValue={(id, value) => setParamValues((cur) => ({ ...cur, [id]: value }))}
+        />
         <PromptSnippetBar
           snippets={snippets}
           onAppend={(body) => {

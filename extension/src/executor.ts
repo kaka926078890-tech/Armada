@@ -8,7 +8,7 @@ import { workspaceFolderName } from "./cdpPage";
 import { workspacePathIn } from "./workspacePath";
 import { pinComposerModel } from "./commandFollowup";
 import { composerModelConfig, type CommandAttachment } from "./commandSubmit";
-import { readCursorModelCatalog } from "./cursorModels";
+import { modelParamsForSend, readCursorModelCatalog } from "./cursorModels";
 import { materializeInboxFile, uniqueInboxFilename } from "./workspaceInbox";
 
 const CANCEL_RECORD_WINDOW_MS = 20_000;
@@ -101,7 +101,7 @@ export interface ExecutorDeps {
    */
   commandSubmit?: (
     prompt: string,
-    opts?: { shouldAbort?: () => boolean; attachments?: CommandAttachment[]; model?: string },
+    opts?: { shouldAbort?: () => boolean; attachments?: CommandAttachment[]; model?: string; modelParams?: { id: string; value: string }[] },
   ) => Promise<{ ok: boolean; reason?: string }>;
   /**
    * 调试口不通时的续聊。同一条 conversationId，不新开对话。
@@ -109,7 +109,7 @@ export interface ExecutorDeps {
   commandFollowup?: (
     conversationId: string,
     prompt: string,
-    opts?: { shouldAbort?: () => boolean; attachments?: CommandAttachment[]; model?: string },
+    opts?: { shouldAbort?: () => boolean; attachments?: CommandAttachment[]; model?: string; modelParams?: { id: string; value: string }[] },
   ) => Promise<{ ok: boolean; reason?: string }>;
   /**
    * 全自动提交(CDP DOM 注入)。true / `{ ok:true }` 表示已写入并回车。
@@ -323,6 +323,7 @@ export class Executor {
   async startRun(msg: {
     runId: string; workspaceRoot: string; prompt: string; dispatchedAt?: number;
     model?: string;
+    modelParams?: { id: string; value: string }[];
     attachments?: { id?: string; sha256?: string; mime?: string; size?: number; name?: string }[];
   }): Promise<void> {
     const vscode = vs();
@@ -383,7 +384,7 @@ export class Executor {
         const submitted = await this.deps.commandSubmit(msg.prompt, {
           shouldAbort: stop,
           attachments: prepared.attachments,
-          ...(msg.model ? { model: msg.model } : {}),
+          ...(msg.model ? { model: msg.model, modelParams: modelParamsForSend(msg.model, msg.modelParams, readCursorModelCatalog().models) } : {}),
         });
         if (stop()) {
           this.rejectCancelled(msg.runId);
@@ -421,7 +422,9 @@ export class Executor {
       const anchorAt = Date.now();
       if (msg.model) {
         await vscode.commands.executeCommand("composer.createNew", {
-          partialState: { modelConfig: composerModelConfig(msg.model) },
+          partialState: {
+            modelConfig: composerModelConfig(msg.model, modelParamsForSend(msg.model, msg.modelParams, readCursorModelCatalog().models)),
+          },
         });
       } else {
         await vscode.commands.executeCommand("composer.createNew");
@@ -681,6 +684,7 @@ export class Executor {
     attachments?: { id?: string; sha256?: string; mime?: string }[];
     live?: boolean;
     model?: string;
+    modelParams?: { id: string; value: string }[];
   }): Promise<void> {
     const vscode = vs();
     const attachments = Array.isArray(msg.attachments) ? msg.attachments : [];
@@ -712,7 +716,7 @@ export class Executor {
         const submitted = await this.deps.commandFollowup(msg.conversationId, msg.prompt, {
           shouldAbort: stop,
           attachments: prepared.attachments,
-          ...(msg.model ? { model: msg.model } : {}),
+          ...(msg.model ? { model: msg.model, modelParams: modelParamsForSend(msg.model, msg.modelParams, readCursorModelCatalog().models) } : {}),
         });
         if (!submitted.ok) {
           this.deps.send({
@@ -751,10 +755,12 @@ export class Executor {
       await vscode.commands.executeCommand("composer.openComposer", msg.conversationId);
       if (msg.model) {
         try {
+          const catalog = readCursorModelCatalog();
           await pinComposerModel(
             (command, ...args) => Promise.resolve(vscode.commands.executeCommand(command, ...args)),
             msg.model,
-            readCursorModelCatalog().current,
+            catalog.current,
+            modelParamsForSend(msg.model, msg.modelParams, catalog.models),
           );
         } catch (err) {
           this.deps.send({ type: "run.ack", runId: msg.runId, status: "rejected", reason: `MODEL_SWITCH_FAILED:${String(err)}` });

@@ -27,7 +27,7 @@ import { pruneHubLogs } from "./pruneLogs";
 import { ChatgptBridge } from "./chatgptBridge";
 import { parseChatgptRoot } from "./chatgptDesktop";
 import { clientEventRows } from "./clientEvent";
-import { cursorModelId } from "../../extension/src/cursorModels";
+import { cursorModelId, parseModelParamValues } from "../../extension/src/cursorModels";
 
 export interface HubServer {
   server: ReturnType<typeof Bun.serve>;
@@ -227,9 +227,12 @@ export function createServer(opts: { port?: number; hostname?: string; home?: st
     const attachmentIds = Array.isArray(body.attachmentIds) ? body.attachmentIds.filter((x: unknown) => typeof x === "string") : [];
     const model = body.model == null || body.model === "" ? undefined : cursorModelId(body.model);
     if ((body.model != null && body.model !== "") && !model) return c.json({ error: "INVALID" }, 400);
+    const modelParams = body.modelParams == null ? undefined : parseModelParamValues(body.modelParams);
+    if (body.modelParams != null && !modelParams) return c.json({ error: "INVALID" }, 400);
     const { run, error, queuePosition } = runs.create(body.machineId, body.workspaceRoot, body.prompt ?? "", {
       attachmentIds,
       ...(model ? { model } : {}),
+      ...(modelParams ? { modelParams } : {}),
     });
     if (error) {
       runs.noteRejected("create", {
@@ -452,7 +455,10 @@ export function createServer(opts: { port?: number; hostname?: string; home?: st
     const attachmentIds = Array.isArray(rawIds) ? rawIds.filter((x: unknown) => typeof x === "string") : [];
     const model = rawModel == null || rawModel === "" ? null : cursorModelId(rawModel);
     if (rawModel != null && rawModel !== "" && !model) return c.json({ error: "INVALID" }, 400);
-    const { run, error } = runs.followup(parent.id, typeof prompt === "string" ? prompt : "", attachmentIds, model);
+    const rawParams = (body as { modelParams?: unknown }).modelParams;
+    const modelParams = rawParams == null ? undefined : parseModelParamValues(rawParams);
+    if (rawParams != null && !modelParams) return c.json({ error: "INVALID" }, 400);
+    const { run, error } = runs.followup(parent.id, typeof prompt === "string" ? prompt : "", attachmentIds, model, modelParams);
     if (error) {
       runs.noteRejected("followup", {
         error,

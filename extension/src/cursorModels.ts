@@ -6,12 +6,121 @@ export const MODEL_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 
 const STORAGE_KEY = "src.vs.platform.reactivestorage.browser.reactiveStorageServiceImpl.persistentStorage.applicationUser";
 
-export type CursorModelChoice = { id: string; label: string };
+export type CursorModelParamOption = { value: string; label: string };
+
+/** 和 Cursor 模型弹层同一层：Fast 是开关，Context / Effort 是选项。 */
+export type CursorModelParam = {
+  id: string;
+  label: string;
+  kind: "toggle" | "choice";
+  options: CursorModelParamOption[];
+  defaultValue: string;
+};
+
+export type CursorModelParamValue = { id: string; value: string };
+
+export type CursorModelChoice = { id: string; label: string; params: CursorModelParam[] };
+
+const PARAM_ORDER = ["fast", "context"];
 
 export function cursorModelId(raw: unknown): string | null {
   if (typeof raw !== "string") return null;
   const id = raw.trim();
   return MODEL_ID_RE.test(id) ? id : null;
+}
+
+function plainLabel(raw: unknown, fallback: string): string {
+  const text = typeof raw === "string" ? raw.replace(/<[^>]*>/g, " ").replace(/\s+/g, " ").trim() : "";
+  return (text || fallback).slice(0, 80);
+}
+
+function paramOptions(values: unknown, toggle: boolean): CursorModelParamOption[] {
+  if (!Array.isArray(values)) return [];
+  const out: CursorModelParamOption[] = [];
+  const seen = new Set<string>();
+  for (const item of values) {
+    if (!item || typeof item !== "object") continue;
+    const value = cursorModelId((item as { value?: unknown }).value);
+    if (!value || seen.has(value)) continue;
+    seen.add(value);
+    const named = plainLabel((item as { displayName?: unknown }).displayName, "");
+    const label = named || (toggle ? (value === "true" ? "开" : value === "false" ? "关" : value) : value);
+    out.push({ value, label });
+    if (out.length >= 20) break;
+  }
+  return out;
+}
+
+function paramFromDefinition(raw: unknown, variants: unknown): CursorModelParam | null {
+  if (!raw || typeof raw !== "object") return null;
+  const def = raw as { id?: unknown; name?: unknown; parameterType?: unknown };
+  const id = cursorModelId(def.id);
+  const type = def.parameterType;
+  if (!id || !type || typeof type !== "object") return null;
+  const typed = type as { booleanParameter?: { values?: unknown }; enumParameter?: { values?: unknown } };
+  const toggle = !!typed.booleanParameter;
+  const options = paramOptions(toggle ? typed.booleanParameter?.values : typed.enumParameter?.values, toggle);
+  if (!options.length || (!toggle && !typed.enumParameter)) return null;
+  const list = Array.isArray(variants) ? variants : [];
+  const preferred = list.find((item) => !!item && typeof item === "object" && (item as { isDefaultNonMaxConfig?: unknown }).isDefaultNonMaxConfig === true) ?? list[0];
+  const stored = preferred && typeof preferred === "object" ? (preferred as { parameters?: unknown }).parameters : undefined;
+  const hit = Array.isArray(stored)
+    ? stored.find((item) => !!item && typeof item === "object" && (item as { id?: unknown }).id === id)
+    : undefined;
+  const storedValue = hit && typeof hit === "object" ? cursorModelId((hit as { value?: unknown }).value) : null;
+  const defaultValue = storedValue && options.some((option) => option.value === storedValue)
+    ? storedValue
+    : options[0]!.value;
+  return { id, label: plainLabel(def.name, id), kind: toggle ? "toggle" : "choice", options, defaultValue };
+}
+
+function paramsFromCatalogItem(raw: unknown): CursorModelParam[] {
+  if (!raw || typeof raw !== "object") return [];
+  const item = raw as { parameterDefinitions?: unknown; variants?: unknown };
+  if (!Array.isArray(item.parameterDefinitions)) return [];
+  const out: CursorModelParam[] = [];
+  const seen = new Set<string>();
+  for (const def of item.parameterDefinitions) {
+    const param = paramFromDefinition(def, item.variants);
+    if (!param || seen.has(param.id)) continue;
+    seen.add(param.id);
+    out.push(param);
+    if (out.length >= 8) break;
+  }
+  return out.sort((a, b) => {
+    const ai = PARAM_ORDER.indexOf(a.id);
+    const bi = PARAM_ORDER.indexOf(b.id);
+    return (ai === -1 ? PARAM_ORDER.length : ai) - (bi === -1 ? PARAM_ORDER.length : bi);
+  });
+}
+
+function parseOneParam(raw: unknown): CursorModelParam | null {
+  if (!raw || typeof raw !== "object") return null;
+  const rec = raw as { id?: unknown; label?: unknown; kind?: unknown; options?: unknown; defaultValue?: unknown };
+  const id = cursorModelId(rec.id);
+  if (!id || (rec.kind !== "toggle" && rec.kind !== "choice")) return null;
+  if (!Array.isArray(rec.options)) return null;
+  const options: CursorModelParamOption[] = [];
+  const seen = new Set<string>();
+  for (const option of rec.options) {
+    if (!option || typeof option !== "object") continue;
+    const value = cursorModelId((option as { value?: unknown }).value);
+    if (!value || seen.has(value)) continue;
+    seen.add(value);
+    const label = plainLabel((option as { label?: unknown }).label, value);
+    options.push({ value, label });
+    if (options.length >= 20) break;
+  }
+  if (!options.length) return null;
+  const fallback = options[0]!.value;
+  const requested = cursorModelId(rec.defaultValue);
+  return {
+    id,
+    label: plainLabel(rec.label, id),
+    kind: rec.kind,
+    options,
+    defaultValue: requested && options.some((option) => option.value === requested) ? requested : fallback,
+  };
 }
 
 export function parseModelChoices(raw: unknown): CursorModelChoice[] {
@@ -20,15 +129,75 @@ export function parseModelChoices(raw: unknown): CursorModelChoice[] {
   const seen = new Set<string>();
   for (const item of raw) {
     if (!item || typeof item !== "object") continue;
-    const rec = item as { id?: unknown; label?: unknown };
+    const rec = item as { id?: unknown; label?: unknown; params?: unknown };
     const id = cursorModelId(rec.id);
     if (!id || seen.has(id)) continue;
     seen.add(id);
     const label = typeof rec.label === "string" && rec.label.trim() ? rec.label.trim().slice(0, 80) : id;
-    out.push({ id, label });
+    const params: CursorModelParam[] = [];
+    const paramIds = new Set<string>();
+    if (Array.isArray(rec.params)) {
+      for (const param of rec.params) {
+        const parsed = parseOneParam(param);
+        if (!parsed || paramIds.has(parsed.id)) continue;
+        paramIds.add(parsed.id);
+        params.push(parsed);
+        if (params.length >= 8) break;
+      }
+    }
+    out.push({ id, label, params });
     if (out.length >= 80) break;
   }
   return out;
+}
+
+/** 请求里的参数列表。缺字段由调用方决定；给出的数组不合法时返回 null。 */
+export function parseModelParamValues(raw: unknown): CursorModelParamValue[] | null {
+  if (!Array.isArray(raw)) return null;
+  const out: CursorModelParamValue[] = [];
+  const seen = new Set<string>();
+  for (const item of raw) {
+    if (!item || typeof item !== "object") return null;
+    const id = cursorModelId((item as { id?: unknown }).id);
+    const value = cursorModelId((item as { value?: unknown }).value);
+    if (!id || !value || seen.has(id)) return null;
+    seen.add(id);
+    out.push({ id, value });
+    if (out.length > 8) return null;
+  }
+  return out;
+}
+
+/**
+ * 用这台 Cursor 报上来的定义补齐没选的层。
+ * 未传参数时用该模型的默认档。多出来的层或非法值返回 null。
+ */
+export function resolveModelParams(
+  model: CursorModelChoice,
+  provided: CursorModelParamValue[] | undefined,
+): CursorModelParamValue[] | null {
+  const allowed = new Map(model.params.map((param) => [param.id, new Set(param.options.map((option) => option.value))]));
+  const chosen = new Map<string, string>();
+  for (const item of provided ?? []) {
+    const values = allowed.get(item.id);
+    if (!values || !values.has(item.value) || chosen.has(item.id)) return null;
+    chosen.set(item.id, item.value);
+  }
+  return model.params.map((param) => ({ id: param.id, value: chosen.get(param.id) ?? param.defaultValue }));
+}
+
+/** 消息里带了参数就用那一组；没带则用这台 Cursor 上该模型的默认档。 */
+export function modelParamsForSend(
+  modelId: string,
+  raw: unknown,
+  catalog: CursorModelChoice[],
+): CursorModelParamValue[] {
+  if (raw !== undefined) {
+    const parsed = parseModelParamValues(raw);
+    if (parsed) return parsed;
+  }
+  const model = catalog.find((item) => item.id === modelId);
+  return model ? model.params.map((param) => ({ id: param.id, value: param.defaultValue })) : [];
 }
 
 /** 和 Cursor 模型选择器同一条过滤：默认打开的，加上用户手动打开的，去掉关掉的和只给 Cmd+K 的。 */
@@ -67,7 +236,7 @@ export function selectableModels(storage: unknown): CursorModelChoice[] {
     const label = typeof m.clientDisplayName === "string" && m.clientDisplayName.trim()
       ? m.clientDisplayName.trim()
       : id;
-    out.push({ id, label });
+    out.push({ id, label, params: paramsFromCatalogItem(item) });
   }
   return out;
 }

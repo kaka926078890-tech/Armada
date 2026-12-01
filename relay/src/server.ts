@@ -14,7 +14,7 @@ import { resolveAdminToken } from "./adminToken";
 import { applyBlobChunk, type BlobUploadSession } from "./blobUpload";
 import { MAX_OPERATOR_BODY, WAF_JSON_BODY_MAX } from "./chunkUpload";
 import { applyPromptChunk, isPromptChunkBody, type PromptUploadSession } from "./promptUpload";
-import { cursorModelId, parseModelChoices } from "../../extension/src/cursorModels";
+import { cursorModelId, parseModelChoices, parseModelParamValues, type CursorModelChoice, type CursorModelParamValue } from "../../extension/src/cursorModels";
 
 export const PROTOCOL_VERSION = 1;
 const MAX_BODY = MAX_OPERATOR_BODY;
@@ -37,7 +37,7 @@ export type WorkspaceSnap = {
   commandSubmit?: boolean;
   /** 这个工作区可以不靠调试口续聊。Mac 和 Windows 都靠这一列，和 commandSubmit 分开。 */
   commandFollowup?: boolean;
-  models?: { id: string; label: string }[];
+  models?: CursorModelChoice[];
 };
 
 type CursorReloadSnap = {
@@ -554,7 +554,7 @@ export function createRelayServer(opts: {
       cdpReady: boolean;
       commandSubmit: boolean;
       commandFollowup: boolean;
-      models: { id: string; label: string }[];
+      models: CursorModelChoice[];
     }[];
     cursorReload?: CursorReloadSnap;
   } {
@@ -663,7 +663,7 @@ export function createRelayServer(opts: {
   type PromptBody =
     | { error: string; status: number }
     | { pending: true }
-    | { prompt: string; workspaceId?: string; attachmentIds?: unknown; model?: string };
+    | { prompt: string; workspaceId?: string; attachmentIds?: unknown; model?: string; modelParams?: CursorModelParamValue[] };
 
   function readPromptBody(tok: string, body: unknown, contentLength: number): PromptBody {
     if (isPromptChunkBody(body)) {
@@ -673,11 +673,14 @@ export function createRelayServer(opts: {
       if ("pending" in stepped) return { pending: true };
       const chunkModel = modelField(stepped.extra.model);
       if (chunkModel.error) return { error: chunkModel.error, status: 400 };
+      const chunkParams = modelParamsField(stepped.extra.modelParams);
+      if (chunkParams.error) return { error: chunkParams.error, status: 400 };
       return {
         prompt: stepped.complete,
         workspaceId: stepped.extra.workspaceId,
         attachmentIds: stepped.extra.attachmentIds,
         ...(chunkModel.model ? { model: chunkModel.model } : {}),
+        ...(chunkParams.modelParams ? { modelParams: chunkParams.modelParams } : {}),
       };
     }
     if (!body || typeof body !== "object" || Array.isArray(body)) return { error: "INVALID", status: 400 };
@@ -685,12 +688,21 @@ export function createRelayServer(opts: {
     if (typeof o.prompt !== "string") return { error: "INVALID", status: 400 };
     const picked = modelField(o.model);
     if (picked.error) return { error: picked.error, status: 400 };
+    const params = modelParamsField(o.modelParams);
+    if (params.error) return { error: params.error, status: 400 };
     return {
       prompt: o.prompt,
       workspaceId: typeof o.workspaceId === "string" ? o.workspaceId : undefined,
       attachmentIds: o.attachmentIds,
       ...(picked.model ? { model: picked.model } : {}),
+      ...(params.modelParams ? { modelParams: params.modelParams } : {}),
     };
+  }
+
+  function modelParamsField(raw: unknown): { modelParams?: CursorModelParamValue[]; error?: string } {
+    if (raw == null) return {};
+    const modelParams = parseModelParamValues(raw);
+    return modelParams ? { modelParams } : { error: "INVALID" };
   }
 
   function modelField(raw: unknown): { model?: string; error?: string } {
@@ -1020,6 +1032,7 @@ export function createRelayServer(opts: {
     };
     if (ids.ids && ids.ids.length) cmd.attachmentIds = ids.ids;
     if (read.model) cmd.model = read.model;
+    if (read.modelParams) cmd.modelParams = read.modelParams;
     const sent = sendHub(fleet.id, cmd);
     if (!sent) return c.json({ error: "HUB_OFFLINE" }, 503);
     const result = await waitHub(requestId);
@@ -1114,6 +1127,7 @@ export function createRelayServer(opts: {
     const cmd: Record<string, unknown> = { type: "cmd.followup", requestId, runId, prompt: read.prompt };
     if (ids.ids && ids.ids.length) cmd.attachmentIds = ids.ids;
     if (read.model) cmd.model = read.model;
+    if (read.modelParams) cmd.modelParams = read.modelParams;
     const sent = sendHub(fleet.id, cmd);
     if (!sent) return c.json({ error: "HUB_OFFLINE" }, 503);
     const result = await waitHub(requestId);

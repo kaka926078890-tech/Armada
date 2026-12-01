@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { composerSurfaceModel, cursorModelId, parseModelChoices, selectableModels } from "../src/cursorModels";
+import { composerSurfaceModel, cursorModelId, parseModelChoices, parseModelParamValues, resolveModelParams, selectableModels } from "../src/cursorModels";
 
 describe("selectableModels", () => {
   test("keeps default-on models and ones the user turned on", () => {
@@ -20,10 +20,66 @@ describe("selectableModels", () => {
       },
     });
     expect(models).toEqual([
-      { id: "default", label: "Auto" },
-      { id: "grok-4.7", label: "Grok 4.7" },
-      { id: "composer-2.5", label: "Composer 2.5" },
+      { id: "default", label: "Auto", params: [] },
+      { id: "grok-4.7", label: "Grok 4.7", params: [] },
+      { id: "composer-2.5", label: "Composer 2.5", params: [] },
     ]);
+  });
+
+  test("reads Fast, Context and Effort from the catalog default variant", () => {
+    const [grok] = selectableModels({
+      availableDefaultModels2: [{
+        name: "grok-4.7",
+        clientDisplayName: "Grok 4.7",
+        defaultOn: true,
+        parameterDefinitions: [
+          {
+            id: "context",
+            name: "Context",
+            parameterType: { enumParameter: { values: [
+              { value: "256k", displayName: "256K" },
+              { value: "500k", displayName: "500K" },
+            ] } },
+          },
+          {
+            id: "reasoning_effort",
+            name: "Effort",
+            parameterType: { enumParameter: { values: [
+              { value: "low", displayName: "Low" },
+              { value: "high", displayName: "High" },
+            ] } },
+          },
+          {
+            id: "fast",
+            name: "Fast",
+            parameterType: { booleanParameter: { values: [{ value: "false" }, { value: "true", displayName: "Fast" }] } },
+          },
+        ],
+        variants: [
+          { parameters: [
+            { id: "context", value: "256k" },
+            { id: "reasoning_effort", value: "high" },
+            { id: "fast", value: "true" },
+          ], isDefaultNonMaxConfig: true },
+        ],
+      }],
+    });
+    expect(grok?.params.map((param) => param.id)).toEqual(["fast", "context", "reasoning_effort"]);
+    expect(grok?.params.map((param) => param.defaultValue)).toEqual(["true", "256k", "high"]);
+    expect(grok?.params[0]).toMatchObject({ kind: "toggle", label: "Fast" });
+    expect(resolveModelParams(grok!, undefined)).toEqual([
+      { id: "fast", value: "true" },
+      { id: "context", value: "256k" },
+      { id: "reasoning_effort", value: "high" },
+    ]);
+    expect(resolveModelParams(grok!, [{ id: "fast", value: "false" }])).toEqual([
+      { id: "fast", value: "false" },
+      { id: "context", value: "256k" },
+      { id: "reasoning_effort", value: "high" },
+    ]);
+    expect(resolveModelParams(grok!, [{ id: "fast", value: "nope" }])).toBeNull();
+    expect(parseModelParamValues([{ id: "fast", value: "false" }])).toEqual([{ id: "fast", value: "false" }]);
+    expect(parseModelParamValues([{ id: "fast", value: "false" }, { id: "fast", value: "true" }])).toBeNull();
   });
 
   test("rejects a model id that is not a catalog slug", () => {
@@ -40,8 +96,8 @@ describe("selectableModels", () => {
       { id: "no spaces", label: "Bad" },
       { id: "default" },
     ])).toEqual([
-      { id: "grok-4.7", label: "Grok 4.7" },
-      { id: "default", label: "default" },
+      { id: "grok-4.7", label: "Grok 4.7", params: [] },
+      { id: "default", label: "default", params: [] },
     ]);
   });
 

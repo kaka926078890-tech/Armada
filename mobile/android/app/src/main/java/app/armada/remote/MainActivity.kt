@@ -58,6 +58,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.Switch
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
@@ -821,6 +822,8 @@ fun DispatchSheet(vm: SessionVm, workspace: WorkspaceDto, followupRunId: String?
     var drafts by remember { mutableStateOf(listOf<ImagePrepare.Ok>()) }
     var modelId by remember { mutableStateOf("") }
     var modelMenu by remember { mutableStateOf(false) }
+    var paramValues by remember { mutableStateOf(mapOf<String, String>()) }
+    var openParam by remember { mutableStateOf<String?>(null) }
     var blobsAvailable by remember { mutableStateOf(true) }
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
@@ -892,10 +895,12 @@ fun DispatchSheet(vm: SessionVm, workspace: WorkspaceDto, followupRunId: String?
                     }
                 }
                 val model = pickedModel.ifBlank { null }
+                val picked = models.firstOrNull { it.id == model }
+                val modelParams = picked?.params?.map { CursorModelParamValue(it.id, paramValues[it.id] ?: it.defaultValue) }
                 val run = if (followupRunId != null) {
-                    vm.api().followup(followupRunId, trimmed, ids, model)
+                    vm.api().followup(followupRunId, trimmed, ids, model, modelParams)
                 } else {
-                    vm.api().dispatch(workspace.workspaceId, trimmed, ids, model)
+                    vm.api().dispatch(workspace.workspaceId, trimmed, ids, model, modelParams)
                 }
                 vm.refresh()
                 onSent(run.column)
@@ -925,9 +930,40 @@ fun DispatchSheet(vm: SessionVm, workspace: WorkspaceDto, followupRunId: String?
                             Text(models.firstOrNull { it.id == pickedModel }?.label ?: "当前模型")
                         }
                         DropdownMenu(expanded = modelMenu, onDismissRequest = { modelMenu = false }) {
-                            DropdownMenuItem(text = { Text("当前模型") }, onClick = { modelId = ""; modelMenu = false })
+                            DropdownMenuItem(text = { Text("当前模型") }, onClick = { modelId = ""; paramValues = emptyMap(); modelMenu = false })
                             models.forEach { item ->
-                                DropdownMenuItem(text = { Text(item.label) }, onClick = { modelId = item.id; modelMenu = false })
+                                DropdownMenuItem(text = { Text(item.label) }, onClick = { modelId = item.id; paramValues = emptyMap(); modelMenu = false })
+                            }
+                        }
+                    }
+                    models.firstOrNull { it.id == pickedModel }?.params?.forEach { param ->
+                        GroupedDivider()
+                        val value = paramValues[param.id] ?: param.defaultValue
+                        if (param.kind == "toggle") {
+                            Row(
+                                Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
+                            ) {
+                                Text(param.label)
+                                Switch(
+                                    checked = value == "true",
+                                    onCheckedChange = { paramValues = paramValues + (param.id to if (it) "true" else "false") },
+                                )
+                            }
+                        } else {
+                            Box(Modifier.fillMaxWidth().padding(horizontal = 8.dp)) {
+                                TextButton(onClick = { openParam = param.id }) {
+                                    Text("${param.label}  ${param.options.firstOrNull { it.value == value }?.label ?: value}")
+                                }
+                                DropdownMenu(expanded = openParam == param.id, onDismissRequest = { openParam = null }) {
+                                    param.options.forEach { option ->
+                                        DropdownMenuItem(text = { Text(option.label) }, onClick = {
+                                            paramValues = paramValues + (param.id to option.value)
+                                            openParam = null
+                                        })
+                                    }
+                                }
                             }
                         }
                     }

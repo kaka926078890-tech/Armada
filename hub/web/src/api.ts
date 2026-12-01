@@ -39,10 +39,10 @@ export const api = {
     req("/api/chatgpt/open", { method: "POST", body: JSON.stringify({ root }) }).then((r) => r.json()),
   createChatgptProject: () =>
     req("/api/chatgpt/open", { method: "POST", body: JSON.stringify({ action: "create" }) }).then((r) => r.json()),
-  dispatch: (machineId: string, workspaceRoot: string, prompt: string, attachmentIds: string[] = [], model?: string) =>
-    req("/api/runs", { method: "POST", body: JSON.stringify({ machineId, workspaceRoot, prompt, attachmentIds, ...(model ? { model } : {}) }) }).then((r) => r.json()),
-  followup: (id: string, prompt: string, attachmentIds: string[] = [], model?: string) =>
-    req(`/api/runs/${id}/followup`, { method: "POST", body: JSON.stringify({ prompt, attachmentIds, ...(model ? { model } : {}) }) }).then((r) => r.json()),
+  dispatch: (machineId: string, workspaceRoot: string, prompt: string, attachmentIds: string[] = [], model?: string, modelParams?: { id: string; value: string }[]) =>
+    req("/api/runs", { method: "POST", body: JSON.stringify({ machineId, workspaceRoot, prompt, attachmentIds, ...(model ? { model, ...(modelParams?.length ? { modelParams } : {}) } : {}) }) }).then((r) => r.json()),
+  followup: (id: string, prompt: string, attachmentIds: string[] = [], model?: string, modelParams?: { id: string; value: string }[]) =>
+    req(`/api/runs/${id}/followup`, { method: "POST", body: JSON.stringify({ prompt, attachmentIds, ...(model ? { model, ...(modelParams?.length ? { modelParams } : {}) } : {}) }) }).then((r) => r.json()),
   retry: (id: string) =>
     req(`/api/runs/${id}/retry`, { method: "POST" }).then((r) => r.json()),
   answerAsk: (id: string, body: { request_id: string; action: "continue" | "skip" | "freeform"; answers?: { question_id: string; option_ids: string[]; text?: string }[]; text?: string }) =>

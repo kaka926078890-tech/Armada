@@ -16,14 +16,26 @@ export type CommandAttachment = {
  * 新对话一次提交。partialState 进新建 composer，autoSubmit 会把
  * context.selectedImages / fileSelections 抄进这条用户消息再提交。
  */
-export function composerModelConfig(modelName: string): { modelName: string; maxMode: false } {
-  return { modelName, maxMode: false };
+export function composerModelConfig(
+  modelName: string,
+  params: { id: string; value: string }[] = [],
+): {
+  modelName: string;
+  maxMode: false;
+  selectedModels: [{ modelId: string; parameters: { id: string; value: string }[] }];
+} {
+  return {
+    modelName,
+    maxMode: false,
+    selectedModels: [{ modelId: modelName, parameters: params }],
+  };
 }
 
 export function composerCreateNewArgs(
   prompt: string,
   attachments: CommandAttachment[] = [],
   model?: string,
+  modelParams: { id: string; value: string }[] = [],
 ): {
   partialState: {
     text: string;
@@ -59,7 +71,7 @@ export function composerCreateNewArgs(
     partialState: {
       text,
       ...(files.length || images.length ? { context } : {}),
-      ...(model ? { modelConfig: composerModelConfig(model) } : {}),
+      ...(model ? { modelConfig: composerModelConfig(model, modelParams) } : {}),
     },
     autoSubmit: true,
   };
@@ -78,8 +90,9 @@ export function beginComposerCreateNew(
   onError?: (err: unknown) => void,
   attachments: CommandAttachment[] = [],
   model?: string,
+  modelParams: { id: string; value: string }[] = [],
 ): { ok: true } {
-  const pending = execute(COMPOSER_CREATE_NEW, composerCreateNewArgs(prompt, attachments, model));
+  const pending = execute(COMPOSER_CREATE_NEW, composerCreateNewArgs(prompt, attachments, model, modelParams));
   void Promise.resolve(pending).catch((err) => {
     onError?.(err);
   });

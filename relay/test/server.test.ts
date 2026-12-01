@@ -1479,11 +1479,16 @@ describe("relay serve", () => {
     const followed = await fetch(url(s, `/mobile/runs/${runId}/followup`), {
       method: "POST",
       headers: { authorization: `Bearer ${fleet.operatorToken}`, "content-type": "application/json" },
-      body: JSON.stringify({ prompt: "换模型", model: "composer-2.5" }),
+      body: JSON.stringify({
+        prompt: "换模型",
+        model: "composer-2.5",
+        modelParams: [{ id: "fast", value: "false" }],
+      }),
     });
     expect(followed.status).toBe(200);
     const follow = seen.find((m) => m.type === "cmd.followup");
     expect(follow.model).toBe("composer-2.5");
+    expect(follow.modelParams).toEqual([{ id: "fast", value: "false" }]);
     ws.close();
   });
 

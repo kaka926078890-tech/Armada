@@ -1,8 +1,27 @@
 package app.armada.remote
 
+data class CursorModelParamOption(
+    val value: String,
+    val label: String,
+)
+
+data class CursorModelParam(
+    val id: String,
+    val label: String,
+    val kind: String,
+    val options: List<CursorModelParamOption>,
+    val defaultValue: String,
+)
+
+data class CursorModelParamValue(
+    val id: String,
+    val value: String,
+)
+
 data class CursorModelDto(
     val id: String,
     val label: String,
+    val params: List<CursorModelParam> = emptyList(),
 )
 
 data class WorkspaceDto(

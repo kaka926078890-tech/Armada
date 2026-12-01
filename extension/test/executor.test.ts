@@ -570,7 +570,14 @@ describe("Executor dirty composer", () => {
 
   test("composer.createNew carries the chosen model on that composer only", () => {
     expect(composerCreateNewArgs("hello", [], "grok-4.7")).toEqual({
-      partialState: { text: "hello", modelConfig: { modelName: "grok-4.7", maxMode: false } },
+      partialState: {
+        text: "hello",
+        modelConfig: {
+          modelName: "grok-4.7",
+          maxMode: false,
+          selectedModels: [{ modelId: "grok-4.7", parameters: [] }],
+        },
+      },
       autoSubmit: true,
     });
   });

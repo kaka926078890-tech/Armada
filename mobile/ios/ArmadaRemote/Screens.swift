@@ -1102,6 +1102,7 @@ struct DispatchSheet: View {
     @State private var blobsAvailable = true
     @State private var pickerItems: [PhotosPickerItem] = []
     @State private var modelId = ""
+    @State private var paramValues: [String: String] = [:]
     @Environment(\.dismiss) private var dismiss
 
     private var live: WorkspaceDTO {
@@ -1115,6 +1116,10 @@ struct DispatchSheet: View {
     private var chatgptTextOnly: Bool { live.workspaceRoot.hasPrefix("chatgpt:") }
     private var models: [CursorModelDTO] { chatgptTextOnly ? [] : live.models }
     private var pickedModel: String { models.contains { $0.id == modelId } ? modelId : "" }
+    private var pickedModelParams: [[String: String]]? {
+        guard let model = models.first(where: { $0.id == pickedModel }), !model.params.isEmpty else { return nil }
+        return model.params.map { ["id": $0.id, "value": paramValues[$0.id] ?? $0.defaultValue] }
+    }
     private var photoEnabled: Bool { !chatgptTextOnly }
     private var attachmentLimit: Int { min(256, max(1, session.maxAttachments)) }
     private var injectReady: Bool {
@@ -1149,6 +1154,26 @@ struct DispatchSheet: View {
                             Text("当前模型").tag("")
                             ForEach(models) { item in
                                 Text(item.label).tag(item.id)
+                            }
+                        }
+                        .onChange(of: modelId) { _, _ in paramValues = [:] }
+                        if let model = models.first(where: { $0.id == pickedModel }) {
+                            ForEach(model.params) { param in
+                                if param.kind == "toggle" {
+                                    Toggle(param.label, isOn: Binding(
+                                        get: { (paramValues[param.id] ?? param.defaultValue) == "true" },
+                                        set: { paramValues[param.id] = $0 ? "true" : "false" }
+                                    ))
+                                } else {
+                                    Picker(param.label, selection: Binding(
+                                        get: { paramValues[param.id] ?? param.defaultValue },
+                                        set: { paramValues[param.id] = $0 }
+                                    )) {
+                                        ForEach(param.options, id: \.value) { option in
+                                            Text(option.label).tag(option.value)
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
@@ -1318,9 +1343,9 @@ struct DispatchSheet: View {
             let run: RunDTO
             let model = pickedModel.isEmpty ? nil : pickedModel
             if let followupRunId {
-                run = try await session.api().followup(runId: followupRunId, prompt: text, attachmentIds: ids, model: model)
+                run = try await session.api().followup(runId: followupRunId, prompt: text, attachmentIds: ids, model: model, modelParams: pickedModelParams)
             } else {
-                run = try await session.api().dispatch(workspaceId: live.workspaceId, prompt: text, attachmentIds: ids, model: model)
+                run = try await session.api().dispatch(workspaceId: live.workspaceId, prompt: text, attachmentIds: ids, model: model, modelParams: pickedModelParams)
             }
             err = nil
             await session.refresh()

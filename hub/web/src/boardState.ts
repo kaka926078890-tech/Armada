@@ -181,7 +181,7 @@ export function machineLabel(m: { name: string; display_name?: string | null }):
 }
 
 /** 中台当前打包的 vsix。落后的被控机看不到 Ask 归属 / Created Plan。 */
-export const REQUIRED_EXTENSION_VERSION = "0.4.75";
+export const REQUIRED_EXTENSION_VERSION = "0.4.76";
 
 export const CDP_NOT_READY_COPY =
   "Cursor 在线但无法注入。请安装最新 Armada 扩展，并在窗口空闲后 Reload。Mac 和 Windows 的文字、文件、图片、续聊和问询卡片不需要调试口。Created Plan 的 Build 仍需要。不要给 Cursor 加调试口参数。";

@@ -8,8 +8,21 @@ let hub: HubServer | null = null;
 afterEach(() => { hub?.stop(); hub = null; });
 
 const models = [
-  { id: "default", label: "Auto" },
-  { id: "grok-4.7", label: "Grok 4.7" },
+  { id: "default", label: "Auto", params: [] },
+  {
+    id: "grok-4.7",
+    label: "Grok 4.7",
+    params: [
+      { id: "fast", label: "Fast", kind: "toggle", options: [{ value: "false", label: "关" }, { value: "true", label: "Fast" }], defaultValue: "true" },
+      { id: "context", label: "Context", kind: "choice", options: [{ value: "256k", label: "256K" }, { value: "500k", label: "500K" }], defaultValue: "256k" },
+      { id: "reasoning_effort", label: "Effort", kind: "choice", options: [{ value: "low", label: "Low" }, { value: "high", label: "High" }], defaultValue: "high" },
+    ],
+  },
+];
+const grokDefault = [
+  { id: "fast", value: "true" },
+  { id: "context", value: "256k" },
+  { id: "reasoning_effort", value: "high" },
 ];
 
 async function start() {
@@ -65,13 +78,46 @@ describe("model choice", () => {
     const started = inbound.find((m) => m.prompt === "换模型");
     expect(started.type).toBe("run.start");
     expect(started.model).toBe("grok-4.7");
-    const row = await (await api(`/api/runs/${(await picked.json()).run.id}`)).json() as { model: string };
+    expect(started.modelParams).toEqual(grokDefault);
+    const pickedRun = (await picked.json() as { run: { id: string } }).run;
+    const row = await (await api(`/api/runs/${pickedRun.id}`)).json() as { model: string; model_params: string };
     expect(row.model).toBe("grok-4.7");
+    expect(JSON.parse(row.model_params)).toEqual(grokDefault);
+    ws.send(JSON.stringify({ type: "run.ack", runId: pickedRun.id, status: "accepted" }));
+    ws.send(JSON.stringify({ type: "run.bound", runId: pickedRun.id, conversationId: "cid-picked", transcriptPath: null, promptMatch: true }));
+    ws.send(JSON.stringify({
+      type: "run.event", runId: pickedRun.id, source: "hook", hookEventName: "stop",
+      payload: { status: "completed" }, ts: Date.now(), seq: 1,
+    }));
+    await new Promise((r) => setTimeout(r, 120));
 
     const bad = await api("/api/runs", {
       method: "POST",
       body: JSON.stringify({ machineId: "m-1", workspaceRoot: "/ws/a", prompt: "不行", model: "not-a-model" }),
     });
+    const fastOff = await api("/api/runs", {
+      method: "POST",
+      body: JSON.stringify({
+        machineId: "m-1", workspaceRoot: "/ws/a", prompt: "关掉 Fast", model: "grok-4.7",
+        modelParams: [{ id: "fast", value: "false" }],
+      }),
+    });
+    expect(fastOff.status).toBe(201);
+    const fastRun = (await fastOff.json() as { run: { model_params: string } }).run;
+    expect(JSON.parse(fastRun.model_params)).toEqual([
+      { id: "fast", value: "false" },
+      { id: "context", value: "256k" },
+      { id: "reasoning_effort", value: "high" },
+    ]);
+    const badParam = await api("/api/runs", {
+      method: "POST",
+      body: JSON.stringify({
+        machineId: "m-1", workspaceRoot: "/ws/a", prompt: "坏参数", model: "grok-4.7",
+        modelParams: [{ id: "fast", value: "nope" }],
+      }),
+    });
+    expect(badParam.status).toBe(400);
+
     expect(bad.status).toBe(400);
     expect(((await bad.json()) as { error: string }).error).toBe("INVALID");
     ws.close();
@@ -103,7 +149,7 @@ describe("model choice", () => {
     });
     expect(followed.status).toBe(200);
     expect(inbound.find((m) => m.type === "run.followup")).toMatchObject({
-      conversationId: "cid-1", prompt: "接着用这个", model: "grok-4.7",
+      conversationId: "cid-1", prompt: "接着用这个", model: "grok-4.7", modelParams: grokDefault,
     });
     ws.close();
   });

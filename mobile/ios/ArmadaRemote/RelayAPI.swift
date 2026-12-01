@@ -1,8 +1,37 @@
 import Foundation
 
+struct CursorModelParamOption: Decodable, Hashable {
+    var value: String
+    var label: String
+}
+
+struct CursorModelParam: Decodable, Hashable, Identifiable {
+    var id: String
+    var label: String
+    var kind: String
+    var options: [CursorModelParamOption]
+    var defaultValue: String
+}
+
 struct CursorModelDTO: Decodable, Hashable, Identifiable {
     var id: String
     var label: String
+    var params: [CursorModelParam]
+
+    init(id: String, label: String, params: [CursorModelParam] = []) {
+        self.id = id
+        self.label = label
+        self.params = params
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        label = try c.decodeIfPresent(String.self, forKey: .label) ?? id
+        params = try c.decodeIfPresent([CursorModelParam].self, forKey: .params) ?? []
+    }
+
+    private enum CodingKeys: String, CodingKey { case id, label, params }
 }
 
 struct WorkspaceDTO: Decodable, Identifiable, Hashable {
@@ -671,18 +700,20 @@ actor RelayAPI {
         return w.turns.filter { ($0.role == "user" || $0.role == "assistant") && !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
     }
 
-    func dispatch(workspaceId: String, prompt: String, attachmentIds: [String] = [], model: String? = nil) async throws -> RunDTO {
+    func dispatch(workspaceId: String, prompt: String, attachmentIds: [String] = [], model: String? = nil, modelParams: [[String: String]]? = nil) async throws -> RunDTO {
         var extra: [String: Any] = ["workspaceId": workspaceId]
         if !attachmentIds.isEmpty { extra["attachmentIds"] = attachmentIds }
         if let model, !model.isEmpty { extra["model"] = model }
+        if let model, !model.isEmpty, let modelParams, !modelParams.isEmpty { extra["modelParams"] = modelParams }
         let wrap: DispatchResponse = try await postPrompt("/mobile/runs", prompt: prompt, extra: extra, ok: [201])
         return wrap.run
     }
 
-    func followup(runId: String, prompt: String, attachmentIds: [String] = [], model: String? = nil) async throws -> RunDTO {
+    func followup(runId: String, prompt: String, attachmentIds: [String] = [], model: String? = nil, modelParams: [[String: String]]? = nil) async throws -> RunDTO {
         var extra: [String: Any] = [:]
         if !attachmentIds.isEmpty { extra["attachmentIds"] = attachmentIds }
         if let model, !model.isEmpty { extra["model"] = model }
+        if let model, !model.isEmpty, let modelParams, !modelParams.isEmpty { extra["modelParams"] = modelParams }
         let wrap: FollowupResponse = try await postPrompt("/mobile/runs/\(runId)/followup", prompt: prompt, extra: extra, ok: [200, 201])
         return wrap.run
     }

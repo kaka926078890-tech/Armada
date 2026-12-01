@@ -105,17 +105,19 @@ class RelayClient(base: String, private val token: String) {
         }
     }
 
-    suspend fun dispatch(workspaceId: String, prompt: String, attachmentIds: List<String> = emptyList(), model: String? = null): RunDto {
+    suspend fun dispatch(workspaceId: String, prompt: String, attachmentIds: List<String> = emptyList(), model: String? = null, modelParams: List<CursorModelParamValue>? = null): RunDto {
         val body = JSONObject().put("workspaceId", workspaceId).put("prompt", prompt)
         if (attachmentIds.isNotEmpty()) body.put("attachmentIds", JSONArray(attachmentIds))
         if (!model.isNullOrBlank()) body.put("model", model)
+        if (!model.isNullOrBlank() && !modelParams.isNullOrEmpty()) body.put("modelParams", modelParamsJson(modelParams))
         return parseRun(JSONObject(postPrompt("/mobile/runs", body, listOf(201))).getJSONObject("run"))
     }
 
-    suspend fun followup(runId: String, prompt: String, attachmentIds: List<String> = emptyList(), model: String? = null): RunDto {
+    suspend fun followup(runId: String, prompt: String, attachmentIds: List<String> = emptyList(), model: String? = null, modelParams: List<CursorModelParamValue>? = null): RunDto {
         val body = JSONObject().put("prompt", prompt)
         if (attachmentIds.isNotEmpty()) body.put("attachmentIds", JSONArray(attachmentIds))
         if (!model.isNullOrBlank()) body.put("model", model)
+        if (!model.isNullOrBlank() && !modelParams.isNullOrEmpty()) body.put("modelParams", modelParamsJson(modelParams))
         val o = JSONObject(postPrompt("/mobile/runs/$runId/followup", body, listOf(200, 201)))
         return parseFollowupAck(parseRun(o.getJSONObject("run")), o.optNullableString("outcome")).run
     }
@@ -336,6 +338,12 @@ fun parseWorkspace(o: JSONObject) = WorkspaceDto(
     models = parseCursorModels(o.optJSONArray("models")),
 )
 
+private fun modelParamsJson(params: List<CursorModelParamValue>): JSONArray {
+    val arr = JSONArray()
+    for (param in params) arr.put(JSONObject().put("id", param.id).put("value", param.value))
+    return arr
+}
+
 private fun parseCursorModels(raw: JSONArray?): List<CursorModelDto> {
     if (raw == null) return emptyList()
     return buildList {
@@ -344,7 +352,38 @@ private fun parseCursorModels(raw: JSONArray?): List<CursorModelDto> {
             val id = item.optString("id")
             if (id.isBlank()) continue
             val label = item.optString("label").ifBlank { id }
-            add(CursorModelDto(id, label))
+            add(CursorModelDto(id, label, parseCursorModelParams(item.optJSONArray("params"))))
+        }
+    }
+}
+
+private fun parseCursorModelParams(raw: JSONArray?): List<CursorModelParam> {
+    if (raw == null) return emptyList()
+    return buildList {
+        for (i in 0 until raw.length()) {
+            val item = raw.optJSONObject(i) ?: continue
+            val id = item.optString("id")
+            val kind = item.optString("kind")
+            if (id.isBlank() || (kind != "toggle" && kind != "choice")) continue
+            val options = buildList {
+                val arr = item.optJSONArray("options") ?: JSONArray()
+                for (n in 0 until arr.length()) {
+                    val option = arr.optJSONObject(n) ?: continue
+                    val value = option.optString("value")
+                    if (value.isBlank()) continue
+                    add(CursorModelParamOption(value, option.optString("label").ifBlank { value }))
+                }
+            }
+            if (options.isEmpty()) continue
+            val fallback = options.first().value
+            val requested = item.optString("defaultValue")
+            add(CursorModelParam(
+                id = id,
+                label = item.optString("label").ifBlank { id },
+                kind = kind,
+                options = options,
+                defaultValue = if (options.any { it.value == requested }) requested else fallback,
+            ))
         }
     }
 }

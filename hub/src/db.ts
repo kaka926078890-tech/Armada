@@ -72,6 +72,7 @@ export function openDb(home: string): Database {
   ensureColumn(db, "runs", "chatgpt_thread_id", "chatgpt_thread_id TEXT");
   ensureColumn(db, "runs", "chatgpt_turn_id", "chatgpt_turn_id TEXT");
   ensureColumn(db, "runs", "model", "model TEXT");
+  ensureColumn(db, "runs", "model_params", "model_params TEXT");
   ensureColumn(db, "machines", "queue_message_default_behavior", "queue_message_default_behavior TEXT");
   // Retired switch. The hub host always reads the composer table. The column stays so old databases open.
   ensureColumn(db, "machines", "event_source", "event_source TEXT NOT NULL DEFAULT 'hooks'");
@@ -87,6 +88,7 @@ export function openDb(home: string): Database {
   db.exec(`CREATE INDEX IF NOT EXISTS idx_run_outbound_run_state ON run_outbound(run_id, state)`);
   ensureColumn(db, "run_outbound", "enqueue_seq", "enqueue_seq INTEGER");
   ensureColumn(db, "run_outbound", "model", "model TEXT");
+  ensureColumn(db, "run_outbound", "model_params", "model_params TEXT");
   db.exec(`CREATE TABLE IF NOT EXISTS blobs (
     sha256 TEXT PRIMARY KEY,
     mime TEXT NOT NULL,

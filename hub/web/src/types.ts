@@ -7,7 +7,17 @@ export interface Machine {
   cdp_ready?: boolean | null;
   command_submit_workspaces?: string[];
   command_followup_workspaces?: string[];
-  models?: { id: string; label: string }[];
+  models?: {
+    id: string;
+    label: string;
+    params?: {
+      id: string;
+      label: string;
+      kind: "toggle" | "choice";
+      options: { value: string; label: string }[];
+      defaultValue: string;
+    }[];
+  }[];
   chatgpt_workspaces?: { root: string; label: string; ready: boolean }[];
   chatgpt_port?: "absent" | "down" | "ready";
 }

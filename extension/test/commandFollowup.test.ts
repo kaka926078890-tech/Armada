@@ -55,12 +55,18 @@ describe("submitFollowupByKeys", () => {
       enter: async () => {},
       sleep: async () => {},
       uriFile: (path) => ({ fsPath: path }),
-    }, { conversationId: "cid-1", prompt: "换模型", model: "grok-4.6", previousModel: "grok-4.7" });
+    }, {
+      conversationId: "cid-1",
+      prompt: "换模型",
+      model: "grok-4.6",
+      modelParams: [{ id: "fast", value: "false" }],
+      previousModel: "grok-4.7",
+    });
     expect(result).toEqual({ ok: true });
     expect(commands.map((row) => row[0])).toEqual([
       COMPOSER_OPEN, COMPOSER_FOCUS, SWITCH_TO_MODEL_SLUG, SWITCH_TO_MODEL,
     ]);
-    expect(commands[2]?.[1]).toEqual(modelSlugArgs("grok-4.6"));
+    expect(commands[2]?.[1]).toEqual(modelSlugArgs("grok-4.6", [{ id: "fast", value: "false" }]));
     expect(commands[3]?.slice(1)).toEqual(["grok-4.7", "composer"]);
   });
 });

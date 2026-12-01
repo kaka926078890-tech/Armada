@@ -4,8 +4,11 @@ export const SWITCH_TO_MODEL_SLUG = "cursorai.action.switchToModelSlug";
 export const SWITCH_TO_MODEL = "cursorai.action.switchToModel";
 
 /** `switchToModelSlug` 只接受 `{ modelId, params }` 的 JSON 字符串。 */
-export function modelSlugArgs(modelId: string): { modelIdWithParams: string } {
-  return { modelIdWithParams: JSON.stringify({ modelId, params: [] }) };
+export function modelSlugArgs(
+  modelId: string,
+  params: { id: string; value: string }[] = [],
+): { modelIdWithParams: string } {
+  return { modelIdWithParams: JSON.stringify({ modelId, params }) };
 }
 
 /**
@@ -16,8 +19,9 @@ export async function pinComposerModel(
   executeCommand: (command: string, ...args: unknown[]) => Promise<unknown>,
   model: string,
   previous: string | null,
+  params: { id: string; value: string }[] = [],
 ): Promise<void> {
-  await executeCommand(SWITCH_TO_MODEL_SLUG, modelSlugArgs(model));
+  await executeCommand(SWITCH_TO_MODEL_SLUG, modelSlugArgs(model, params));
   if (previous && previous !== model) {
     await executeCommand(SWITCH_TO_MODEL, previous, "composer");
   }
@@ -57,6 +61,7 @@ export async function submitFollowupByKeys(
     attachments?: CommandAttachment[];
     shouldAbort?: () => boolean;
     model?: string;
+    modelParams?: { id: string; value: string }[];
     previousModel?: string | null;
   },
 ): Promise<{ ok: boolean; reason?: string }> {
@@ -73,7 +78,7 @@ export async function submitFollowupByKeys(
   await deps.executeCommand(COMPOSER_FOCUS, input.conversationId);
   if (input.model) {
     try {
-      await pinComposerModel(deps.executeCommand, input.model, input.previousModel ?? null);
+      await pinComposerModel(deps.executeCommand, input.model, input.previousModel ?? null, input.modelParams ?? []);
     } catch (err) {
       return { ok: false, reason: `MODEL_SWITCH_FAILED:${String(err)}` };
     }
