@@ -1879,6 +1879,39 @@ describe("run retry", () => {
     });
   });
 
+  test("retry after a rejected followup resends that sentence, not the previous prompt", async () => {
+    const { ws, inbound, api } = await startWithExt({ os: "win32-x64" });
+    const r = await api("/api/runs", { method: "POST", body: JSON.stringify({ machineId: "m-1", workspaceRoot: "/ws/a", prompt: "第一句" }) });
+    const { run } = await r.json() as any;
+    await new Promise((x) => setTimeout(x, 80));
+    const start = inbound.find((m) => m.type === "run.start");
+    ws.send(JSON.stringify({ type: "run.ack", runId: run.id, status: "accepted" }));
+    ws.send(JSON.stringify({ type: "run.bound", runId: run.id, conversationId: "cid-1", transcriptPath: "/tmp/t.jsonl", promptMatch: true }));
+    await new Promise((x) => setTimeout(x, 60));
+    ws.send(JSON.stringify({
+      type: "run.event", runId: run.id, source: "hook", hookEventName: "stop",
+      payload: { status: "completed", conversation_id: "cid-1", generation_id: start.generation_id },
+      ts: Date.now(), seq: 1,
+    }));
+    await new Promise((x) => setTimeout(x, 60));
+    const f = await api(`/api/runs/${run.id}/followup`, { method: "POST", body: JSON.stringify({ prompt: "刚被拒的这一句" }) });
+    expect(f.status).toBe(200);
+    ws.send(JSON.stringify({ type: "run.ack", runId: run.id, status: "rejected", reason: "NON_EMPTY_INPUT" }));
+    await new Promise((x) => setTimeout(x, 60));
+    const failed = (await (await api(`/api/runs/${run.id}`)).json()) as any;
+    expect(failed.status).toBe("error");
+    expect(failed.prompt).toBe("第一句");
+    inbound.length = 0;
+    const retry = await api(`/api/runs/${run.id}/retry`, { method: "POST" });
+    expect(retry.status).toBe(200);
+    await new Promise((x) => setTimeout(x, 80));
+    expect(inbound.find((m) => m.type === "run.followup")).toMatchObject({
+      runId: run.id, conversationId: "cid-1", prompt: "刚被拒的这一句",
+    });
+    expect(inbound.find((m) => m.type === "run.followup" && m.prompt === "第一句")).toBeUndefined();
+    ws.close();
+  });
+
   test("aborted with cid retries via run.followup", async () => {
     const { ws, inbound, api } = await startWithExt();
     const r = await api("/api/runs", { method: "POST", body: JSON.stringify({ machineId: "m-1", workspaceRoot: "/ws/a", prompt: "第一句" }) });

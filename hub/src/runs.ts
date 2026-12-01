@@ -839,7 +839,7 @@ export class RunService {
       this.followupRestore.delete(run.id);
       this.dropSending(run.id);
       if (prior && run.conversation_id && this.terminal(prior.status)) {
-        this.restoreFollowupAttempt(run.id, prior, msg.reason ?? "REJECTED", pending?.prompt);
+        this.restoreFollowupAttempt(run.id, prior, msg.reason ?? "REJECTED", pending?.prompt, pending?.attachmentIds);
         this.promoteNextQueued(machineId);
         return;
       }
@@ -1613,7 +1613,7 @@ export class RunService {
     started_at: number | null;
     live_generation_id: string | null;
     retired_generation_ids: string | null;
-  }, reason: string, attemptPrompt?: string): void {
+  }, reason: string, attemptPrompt?: string, attemptAttachmentIds?: string[]): void {
     const attemptGen = genOf(this.get(runId)?.live_generation_id);
     const retiredBase = parseRetiredIds(prior.retired_generation_ids).ids;
     const retired = attemptGen && attemptGen !== genOf(prior.live_generation_id)
@@ -1631,12 +1631,12 @@ export class RunService {
     this.blobs?.syncRefsFromRuns();
     this.audit("extension", "run.followup.reject", runId, { reason, restored: "error" });
     this.audit("extension", "run.error", runId, { end_reason: endReason });
-    this.recordFollowupRejection(runId, reason, attemptPrompt);
+    this.recordFollowupRejection(runId, reason, attemptPrompt, attemptAttachmentIds);
     this.sse.broadcast(runId, { type: "run.status", runId, status: "error" });
   }
 
   /** 详情要留下这一行，刷新之后仍然看得到。prompt 给输入框填回原文。 */
-  private recordFollowupRejection(runId: string, reason: string, attemptPrompt?: string): void {
+  private recordFollowupRejection(runId: string, reason: string, attemptPrompt?: string, attemptAttachmentIds?: string[]): void {
     const run = this.get(runId);
     if (!run) return;
     const maxSeq = (this.db.query("SELECT COALESCE(MAX(seq),0) AS m FROM run_events WHERE run_id=?1").get(runId) as { m: number }).m;
@@ -1644,10 +1644,12 @@ export class RunService {
     const extSeq = minExt == null || minExt >= 0 ? -1 : minExt - 1;
     const ts = Date.now();
     const prompt = typeof attemptPrompt === "string" ? attemptPrompt : "";
+    const attachmentIds = (attemptAttachmentIds ?? []).filter((id) => typeof id === "string" && id.trim());
     const body = {
       text: followupRejectText(reason),
       reason,
       ...(prompt.trim() ? { prompt } : {}),
+      ...(attachmentIds.length ? { attachmentIds } : {}),
     };
     this.db.query(
       `INSERT INTO run_events (run_id, seq, machine_id, ext_seq, source, hook_event_name, payload, ts, post_terminal)
@@ -1914,8 +1916,33 @@ export class RunService {
   }
 
   /**
+   * 最近一次没发出去的续聊。后面已经有用户句时不再用，避免重试盖掉已经提交的一轮。
+   * 卡片 prompt 在拒绝时会退回上一轮，重试必须发这一句，不能发退回去的旧文案。
+   */
+  private rejectedFollowupForRetry(runId: string): { prompt: string; attachmentIds: string[] } | null {
+    const rows = this.db.query(
+      `SELECT source, hook_event_name, payload FROM run_events WHERE run_id=?1 ORDER BY seq DESC LIMIT 40`,
+    ).all(runId) as { source: string; hook_event_name: string | null; payload: string }[];
+    for (const row of rows) {
+      let payload: any;
+      try { payload = JSON.parse(row.payload); } catch { continue; }
+      const prompt = typeof payload?.prompt === "string" ? payload.prompt : "";
+      if (row.hook_event_name === "beforeSubmitPrompt" && prompt.trim()) return null;
+      if (row.source === "transcript" && payload?.role === "user") return null;
+      if (row.hook_event_name !== "followupRejected") continue;
+      if (!prompt.trim()) return null;
+      const attachmentIds = Array.isArray(payload?.attachmentIds)
+        ? payload.attachmentIds.filter((id: unknown): id is string => typeof id === "string" && id.trim().length > 0)
+        : [];
+      return { prompt, attachmentIds };
+    }
+    return null;
+  }
+
+  /**
    * 失败 / 未知 / 中止：同一张卡再跑。
    * 已绑 cid → 当续聊（run.followup）；从未绑定 → 当新派发（run.start）。
+   * 刚被拒绝的续聊重发那一句。没有这句时才发卡片上的 prompt。
    */
   retry(runId: string): { error?: string; run?: any } {
     const run = this.get(runId);
@@ -1923,7 +1950,10 @@ export class RunService {
     if (!canRetryStatus(run.status)) return { error: "INVALID_STATE" };
     const ids = parseAttachmentIds(run.attachments);
     this.audit("operator", "run.retry", runId, { via: run.conversation_id ? "followup" : "start" });
-    if (run.conversation_id) return this.followup(runId, run.prompt ?? "", ids);
+    if (run.conversation_id) {
+      const rejected = this.rejectedFollowupForRetry(runId);
+      return this.followup(runId, rejected?.prompt ?? run.prompt ?? "", rejected ? rejected.attachmentIds : ids);
+    }
     return this.redispatchFailed(run, ids);
   }
 
