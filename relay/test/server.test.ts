@@ -2255,9 +2255,10 @@ describe("mobile stream", () => {
     const sse = openSse(res);
     await sse.waitUntil((ev) => ev.some((e) => (e as { run?: { runId?: string } }).run?.runId === "r-body"));
     const dumped = sse.events.find((e) => (e as { run?: { runId?: string } }).run?.runId === "r-body") as {
-      run: { finalText: string | null };
+      run: { finalText: string | null; hasFinalText: boolean };
     };
     expect(dumped.run.finalText).toBeNull();
+    expect(dumped.run.hasFinalText).toBe(true);
     const detail = await (await fetch(url(s, "/mobile/runs/r-body"), { headers })).json() as { finalText: string };
     expect(detail.finalText).toBe("SECRET_SSE_BODY");
     ws.send(JSON.stringify({
@@ -2280,6 +2281,97 @@ describe("mobile stream", () => {
     expect(broadcast.run.status).toBe("completed");
     const again = await (await fetch(url(s, "/mobile/runs/r-body"), { headers })).json() as { finalText: string };
     expect(again.finalText).toBe("SECRET_SSE_BODY_V2");
+    ac.abort();
+    await sse.cancel();
+    ws.close();
+  });
+
+  test("status snap without finalText keeps the stored body and still moves the column", async () => {
+    const s = start();
+    const fleet = s.createFleet();
+    const ws = await connectHub(s, fleet.fleet, fleet.hubSecret);
+    const headers = { authorization: `Bearer ${fleet.operatorToken}` };
+    ws.send(JSON.stringify({
+      type: "snap.run",
+      run: {
+        runId: "r-status-first",
+        machineId: "m-1",
+        workspaceRoot: "/Users/me/proj",
+        prompt: "hello",
+        status: "running",
+        finalText: "上一折",
+        updatedAt: Date.now(),
+      },
+    }));
+    await Bun.sleep(40);
+    const { finalText: _omit, ...statusOnly } = {
+      runId: "r-status-first",
+      machineId: "m-1",
+      workspaceRoot: "/Users/me/proj",
+      prompt: "hello",
+      status: "completed",
+      finalText: "上一折",
+      updatedAt: Date.now(),
+    };
+    ws.send(JSON.stringify({ type: "snap.run", run: statusOnly }));
+    await Bun.sleep(40);
+    const kept = await (await fetch(url(s, "/mobile/runs/r-status-first"), { headers })).json() as {
+      status: string;
+      finalText: string | null;
+    };
+    expect(kept.status).toBe("completed");
+    expect(kept.finalText).toBe("上一折");
+    const listed = await (await fetch(url(s, "/mobile/runs"), { headers })).json() as {
+      runs: { runId: string; status: string }[];
+    };
+    expect(listed.runs.find((r) => r.runId === "r-status-first")?.status).toBe("completed");
+    ws.send(JSON.stringify({
+      type: "snap.run",
+      run: { ...statusOnly, finalText: null, updatedAt: Date.now() },
+    }));
+    await Bun.sleep(40);
+    const cleared = await (await fetch(url(s, "/mobile/runs/r-status-first"), { headers })).json() as {
+      status: string;
+      finalText: string | null;
+    };
+    expect(cleared.status).toBe("completed");
+    expect(cleared.finalText == null || cleared.finalText === "").toBe(true);
+    ws.close();
+  });
+
+  test("phone workspace stream omits the model catalog that GET keeps", async () => {
+    const s = start();
+    const fleet = s.createFleet();
+    const ws = await connectHub(s, fleet.fleet, fleet.hubSecret);
+    ws.send(JSON.stringify({
+      type: "snap.workspaces",
+      machines: [{
+        id: "m-1",
+        name: "A",
+        os: "darwin",
+        status: "online",
+        open_workspaces: ["/ws/a"],
+        cdp_ready: true,
+        current_model: "grok-4.7",
+        models: [{ id: "grok-4.7", label: "Grok 4.7", params: [] }],
+      }],
+    }));
+    await Bun.sleep(40);
+    const headers = { authorization: `Bearer ${fleet.operatorToken}` };
+    const page = await (await fetch(url(s, "/mobile/workspaces"), { headers })).json() as {
+      workspaces: { models?: { id: string }[]; currentModel?: string }[];
+    };
+    expect(page.workspaces[0]?.models?.[0]?.id).toBe("grok-4.7");
+    expect(page.workspaces[0]?.currentModel).toBe("grok-4.7");
+    const ac = new AbortController();
+    const res = await fetch(url(s, "/mobile/stream"), { headers, signal: ac.signal });
+    const sse = openSse(res);
+    await sse.waitUntil((ev) => ev.some((e) => (e as { type?: string }).type === "workspaces"));
+    const frame = sse.events.find((e) => (e as { type?: string }).type === "workspaces") as {
+      workspaces: { models?: unknown; currentModel?: string }[];
+    };
+    expect(frame.workspaces[0]?.currentModel).toBe("grok-4.7");
+    expect(frame.workspaces[0]?.models).toBeUndefined();
     ac.abort();
     await sse.cancel();
     ws.close();

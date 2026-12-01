@@ -397,7 +397,6 @@ export function createRelayServer(opts: {
 
   function applyRunSnap(fleetId: string, snap: RunSnap) {
     const status = snap.status;
-    const finalText = snap.finalText ?? null;
     const error = snap.error ?? null;
     const now = Date.now();
     const pendingAsk = snap.pendingAsk == null ? null : JSON.stringify(snap.pendingAsk);
@@ -434,6 +433,11 @@ export function createRelayServer(opts: {
       const foreign = db.query("SELECT fleet_id FROM runs WHERE id=?1").get(snap.runId) as { fleet_id?: string } | undefined;
       if (foreign) return;
     }
+    // A status-first snap omits finalText so the column can move before the transcript scan.
+    // Explicit null still clears the stored body.
+    const finalText = Object.prototype.hasOwnProperty.call(snap, "finalText")
+      ? (snap.finalText ?? null)
+      : (existing?.final_text ?? null);
     const existingArchived = existing?.archived_at && Number(existing.archived_at) > 0 ? Number(existing.archived_at) : null;
     const archivedAt = snap.archived === true
       ? (existingArchived ?? Date.now())
@@ -522,6 +526,7 @@ export function createRelayServer(opts: {
       chatgptThreadId: row.chatgpt_thread_id ?? null,
       status: row.status,
       finalText: forList ? null : row.final_text,
+      hasFinalText: typeof row.final_text === "string" && row.final_text.trim().length > 0,
       error: row.error,
       pendingAsk: row.pending_ask ? JSON.parse(row.pending_ask) : null,
       outbound: row.outbound ? JSON.parse(row.outbound) : [],
@@ -590,8 +595,17 @@ export function createRelayServer(opts: {
       : { type: "workspaces", hubOffline, workspaces, ...cap };
   }
 
+  /** Phone SSE stays small. The catalog stays on GET /mobile/workspaces. */
+  function workspacesForPhone(fleetId: string) {
+    const full = workspacesPayload(fleetId);
+    return {
+      ...full,
+      workspaces: full.workspaces.map(({ models: _models, ...slot }) => slot),
+    };
+  }
+
   function emitWorkspaces(fleetId: string) {
-    sseBroadcast(fleetId, sseEvent(workspacesPayload(fleetId)));
+    sseBroadcast(fleetId, sseEvent(workspacesForPhone(fleetId)));
   }
 
   function listOperatorRuns(fleetId: string, hidden: boolean, limit: number): any[] {
@@ -937,7 +951,7 @@ export function createRelayServer(opts: {
         };
         client = { send, close };
         sseAdd(fleet.id, client);
-        send(sseEvent(workspacesPayload(fleet.id)));
+        send(sseEvent(workspacesForPhone(fleet.id)));
         for (const run of streamRuns(fleet.id)) send(sseEvent({ type: "run", run }));
         pingTimer = setInterval(() => send(": ping\n\n"), ssePingMs);
         const onAbort = () => close();
