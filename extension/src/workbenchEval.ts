@@ -60,3 +60,66 @@ export async function evaluateInWorkbench(source: string, windowId?: string): Pr
   const value = await page.executeJavaScript(source, true);
   return typeof value === "string" ? value : JSON.stringify(value ?? null);
 }
+
+export type FocusableWindow = {
+  show: () => void;
+  focus: () => void;
+  restore?: () => void;
+  isMinimized?: () => boolean;
+};
+
+export type WorkbenchPage = Page & {
+  focus?: () => void;
+};
+
+/**
+ * 把本窗口的工作台提到前台。多窗口时不能只 activate「Cursor」应用，否则 Cmd-V / 回车会打进另一扇窗。
+ */
+export async function raiseWorkbenchPage(
+  pages: WorkbenchPage[],
+  windowId: string | undefined,
+  fromWebContents?: (page: WorkbenchPage) => FocusableWindow | null | undefined,
+): Promise<boolean> {
+  const workbench = pages.filter((page) => {
+    try { return isWorkbenchUrl(page.getURL()); } catch { return false; }
+  });
+  const page = await pickPage(workbench, windowId);
+  if (!page) return false;
+  const win = fromWebContents?.(page);
+  if (win) {
+    try {
+      if (win.isMinimized?.()) win.restore?.();
+      win.show();
+      win.focus();
+      return true;
+    } catch {
+      return false;
+    }
+  }
+  if (typeof page.focus === "function") {
+    try {
+      page.focus();
+      return true;
+    } catch {
+      return false;
+    }
+  }
+  return false;
+}
+
+type ElectronFocus = ElectronLike & {
+  BrowserWindow?: { fromWebContents?: (page: Page) => FocusableWindow | null };
+};
+
+/** 聚焦本扩展所在的 Cursor 窗口。失败时返回 false，调用方再走后备路径。 */
+export async function focusWorkbenchWindow(windowId?: string): Promise<boolean> {
+  const electron = loadElectron() as ElectronFocus | null;
+  const pages = (electron?.webContents?.getAllWebContents?.() ?? []) as WorkbenchPage[];
+  return raiseWorkbenchPage(pages, windowId, (page) => {
+    try {
+      return electron?.BrowserWindow?.fromWebContents?.(page) ?? null;
+    } catch {
+      return null;
+    }
+  });
+}

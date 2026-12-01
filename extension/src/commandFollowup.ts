@@ -32,7 +32,7 @@ export type FollowupDeps = {
   writeText: (text: string) => Promise<void>;
   writeImage: (bytes: Buffer, mime: string) => Promise<void>;
   readFile: (path: string) => Buffer;
-  /** 先把 Cursor 拉到前台。后面的粘贴和回车不再抢焦点，避免打进编辑器。 */
+  /** 打开目标 composer 之后、粘贴和回车之前，把本窗口提到前台。 */
   focusWindow?: () => Promise<void>;
   paste: () => Promise<void>;
   enter: () => Promise<void>;
@@ -52,8 +52,8 @@ function imageWaitMs(byteLength: number): number {
 }
 
 /**
- * 同一条对话续聊。先聚焦这条 composer，图片用系统粘贴（会带上 paste），
- * 文件用 addfilestocomposer，最后回车提交。不打开 9222。
+ * 同一条对话续聊。先聚焦这条 composer，再把本窗口提到前台，然后粘贴并回车。
+ * 图片用系统粘贴，文件用 addfilestocomposer。不打开 9222，不新开对话。
  */
 export async function submitFollowupByKeys(
   deps: FollowupDeps,
@@ -76,7 +76,6 @@ export async function submitFollowupByKeys(
   }
   if (input.shouldAbort?.()) return { ok: false, reason: "CANCELLED" };
 
-  if (deps.focusWindow) await deps.focusWindow();
   await deps.executeCommand(COMPOSER_OPEN, input.conversationId);
   await deps.executeCommand(COMPOSER_FOCUS, input.conversationId);
   if (input.model) {
@@ -93,6 +92,7 @@ export async function submitFollowupByKeys(
     const bytes = deps.readFile(image.absPath);
     await deps.executeCommand(COMPOSER_FOCUS, input.conversationId);
     await deps.writeImage(bytes, imageMime(image.absPath));
+    if (deps.focusWindow) await deps.focusWindow();
     await deps.paste();
     await deps.sleep(imageWaitMs(bytes.length));
     if (input.shouldAbort?.()) return { ok: false, reason: "CANCELLED" };
@@ -101,6 +101,7 @@ export async function submitFollowupByKeys(
   if (prompt) {
     await deps.executeCommand(COMPOSER_FOCUS, input.conversationId);
     await deps.writeText(prompt);
+    if (deps.focusWindow) await deps.focusWindow();
     await deps.paste();
     await deps.sleep(150);
     if (input.shouldAbort?.()) return { ok: false, reason: "CANCELLED" };
@@ -114,6 +115,7 @@ export async function submitFollowupByKeys(
     await deps.sleep(150);
   }
   if (input.shouldAbort?.()) return { ok: false, reason: "CANCELLED" };
+  if (deps.focusWindow) await deps.focusWindow();
   await deps.enter();
   return { ok: true };
 }

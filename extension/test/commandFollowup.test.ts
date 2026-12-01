@@ -45,7 +45,7 @@ describe("submitFollowupByKeys", () => {
   });
 
 
-  test("focuses the window before opening the same conversation", async () => {
+  test("raises the window after focusing the composer and before paste and enter", async () => {
     const order: string[] = [];
     const result = await submitFollowupByKeys({
       focusWindow: async () => { order.push("focus"); },
@@ -59,7 +59,9 @@ describe("submitFollowupByKeys", () => {
       uriFile: (path) => ({ fsPath: path }),
     }, { conversationId: "cid-1", prompt: "继续" });
     expect(result).toEqual({ ok: true });
-    expect(order[0]).toBe("focus");
+    expect(order).toEqual([
+      COMPOSER_OPEN, COMPOSER_FOCUS, COMPOSER_FOCUS, "text", "focus", "paste", "focus", "enter",
+    ]);
     expect(order).not.toContain("composer.createNew");
   });
   test("pins the open composer to the requested model and restores the previous default", async () => {

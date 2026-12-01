@@ -16,17 +16,18 @@ import { submitFollowupByKeys } from "./commandFollowup";
 import { beginComposerCreateNew } from "./commandSubmit";
 import { readCursorModelCatalog } from "./cursorModels";
 import { createMacKeySender } from "./macComposerKeys";
+import { focusWorkbenchWindow } from "./workbenchEval";
 import { createOsClipboardWriter } from "./osClipboard";
 import { createWinKeySender, type WinKeySender } from "./winComposerKeys";
 
 let sharedWinKeys: WinKeySender | null = null;
 
-function createDesktopKeySender() {
+function createDesktopKeySender(over: { raise?: () => Promise<boolean>; windowTitle?: string } = {}) {
   if (process.platform === "win32") {
     if (!sharedWinKeys) sharedWinKeys = createWinKeySender();
     return sharedWinKeys;
   }
-  return createMacKeySender();
+  return createMacKeySender(over);
 }
 
 function retireWinKeys() {
@@ -38,7 +39,7 @@ function retireWinKeys() {
 const desktopKeys = process.platform === "win32" || process.platform === "darwin";
 import { mergeHooks, hooksDriftHash, spoolScriptName, shouldInstallArmadaHooks, installBundledSpoolScript } from "./hooksInstall";
 import { collectTranscriptViews, collectTranscriptTails, matchTranscriptToPending, stopPayloadFromTranscriptLine, stopFromTranscriptFileContent, transcriptsDirForWorkspace, transcriptsDirsForRoots, findTranscriptForConversation, extractUserTurns, isWithinTranscriptBindWindow, bindScanMinMtime, FollowupStopGuard, listSubagentTranscripts, childCidFromSubagentPath, decideLateTranscriptAttach, transcriptJsonlPath } from "./transcriptBind";
-import { waitForFollowupStart, FOLLOWUP_START_TIMEOUT_MS } from "./followupStart";
+import { waitForFollowupStart, FOLLOWUP_START_TIMEOUT_MS, followupTurnStarted } from "./followupStart";
 import { normalizePrompt } from "./promptNormalize";
 import { TranscriptDirWatcher, debounceLeading, watchTranscriptDir, watchFileSize, TRANSCRIPT_WATCHDOG_MS, TRANSCRIPT_WATCH_DEBOUNCE_MS } from "./transcriptWatch";
 import { createExtSeq } from "./extSeq";
@@ -402,7 +403,13 @@ export function activate(context: vscode.ExtensionContext): void {
     },
     commandFollowup: desktopKeys
       ? async (conversationId, prompt, opts) => {
-          const keys = createDesktopKeySender();
+          const windowTitle = opts?.workspaceRoot
+            ? opts.workspaceRoot.split(/[\\/]/).filter(Boolean).at(-1) ?? ""
+            : (vscode.workspace.name ?? "");
+          const keys = createDesktopKeySender({
+            raise: () => focusWorkbenchWindow(windowId),
+            windowTitle,
+          });
           const writer = createOsClipboardWriter();
           try {
             return await submitFollowupByKeys({
@@ -476,14 +483,15 @@ export function activate(context: vscode.ExtensionContext): void {
         promptMatch: true,
       }, "followup");
     },
+    resetFollowupStart: (runId) => { followupStarted.delete(runId); },
     waitForFollowupStart: async (runId, opts) => {
       const roots = [opts?.workspaceRoot, ...workspaces()].filter((x): x is string => !!x);
       const cid = opts?.conversationId;
       const want = opts?.prompt ? normalizePrompt(opts.prompt) : "";
-      let originSize = 0;
+      let originSize: number | null = null;
       const initialPath = cid ? findTranscriptForConversation(homedir(), roots, cid) : null;
       if (initialPath) {
-        try { originSize = statSync(initialPath).size; } catch { originSize = 0; }
+        try { originSize = statSync(initialPath).size; } catch { originSize = null; }
         if (opts?.workspaceRoot) watchWorkspaceTranscripts(opts.workspaceRoot);
         else if (roots[0]) watchWorkspaceTranscripts(roots[0]);
       }
@@ -492,20 +500,23 @@ export function activate(context: vscode.ExtensionContext): void {
         sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
         shouldAbort: opts?.shouldAbort,
         hasStarted: () => {
-          if (followupStarted.has(runId)) return true;
-          if (!cid) return false;
+          const hookStarted = followupStarted.has(runId);
+          if (!cid) return followupTurnStarted({ hookStarted, want });
           const path = findTranscriptForConversation(homedir(), roots, cid);
-          if (!path) return false;
+          if (!path) return followupTurnStarted({ hookStarted, want });
           try {
-            if (statSync(path).size <= originSize && !want) return false;
+            const size = statSync(path).size;
             const turns = extractUserTurns(readFileSync(path, "utf8"));
             const last = turns[turns.length - 1];
-            if (!last) return false;
-            if (want && normalizePrompt(last.prompt) === want) return true;
-            if (statSync(path).size > originSize && last.prompt) return true;
-            return false;
+            return followupTurnStarted({
+              hookStarted,
+              lastPrompt: last?.prompt,
+              size,
+              originSize,
+              want,
+            });
           } catch {
-            return false;
+            return followupTurnStarted({ hookStarted, want });
           }
         },
       });

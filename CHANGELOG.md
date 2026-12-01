@@ -1,3 +1,10 @@
+## 2026-12-02 — 扩展 0.4.82 · iOS TF 53 · Android 0.1.20 · 桌面 0.1.0
+
+- 续聊开始判定不再把上一轮 hook 或后来找到的旧 transcript 当成这一轮已发出。
+- Mac 多窗口续聊会先聚焦目标对话，再把本窗口提到前台，然后才粘贴回车；不会新开聊天，也不走调试口。
+
+装扩展 **0.4.82**。同号 0.4.81 不会覆盖。中台须 overlay 到含 `REQUIRED_EXTENSION_VERSION=0.4.82` 的包装 hub，覆盖安装后空闲 Reload。桌面仍是 **0.1.0**。iOS 仍是 TestFlight **53**。Android 仍是 **0.1.20**，这一轮不用升。中转这一轮不用升。
+
 ## 2026-12-02 — 扩展 0.4.81 · iOS TF 53 · Android 0.1.20 · 桌面 0.1.0
 
 - Mac 续聊在调试口不通时，先把 Cursor 拉到前台再按键提交。前台列表为空或 AppleScript -1719 时不再把原始 osascript 错误抛成 FOLLOWUP_FAILED；已绑定的对话仍然不会新开聊天。
@@ -25,6 +32,19 @@ Armada 按 **面** 发版：扩展、桌面、iOS、Android 可以不同号。RE
 ---
 
 ## Unreleased
+
+---
+
+## 2026-12-02 — 扩展 0.4.82 · iOS TF 53 · Android 0.1.20 · 桌面 0.1.0
+
+### 修复
+
+- 已绑定对话的续聊不再把上一轮的 `beforeSubmitPrompt` 当成这一轮已经发出。开始续聊前先清掉旧标记，只有本轮 hook，或 transcript 变大且最后一句就是这次要发的内容，才算开始。
+- Mac 多窗口时，续聊先打开并聚焦目标 composer，再把本扩展所在的那一扇 Cursor 窗提到前台（Electron 窗口或标题匹配），然后才粘贴和回车。不再只 activate「Cursor」应用，避免 Cmd-V / 回车打进另一扇窗。新派发仍走 `composer.createNew({ autoSubmit: true })`，不依赖调试口。
+
+### 操作员注意
+
+扩展装 **0.4.82**。同号 **0.4.81** 不会被覆盖。中台须是含 `REQUIRED_EXTENSION_VERSION=0.4.82` 的包装 hub，覆盖安装后空闲 Reload。桌面仍是 **0.1.0**。iOS 仍是 TestFlight **53**。Android 仍是 **0.1.20**，不用装新包。中转这一轮不用升。
 
 ---
 

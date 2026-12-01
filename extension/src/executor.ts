@@ -105,7 +105,7 @@ export interface ExecutorDeps {
   commandFollowup?: (
     conversationId: string,
     prompt: string,
-    opts?: { shouldAbort?: () => boolean; attachments?: CommandAttachment[]; model?: string; modelParams?: { id: string; value: string }[] },
+    opts?: { shouldAbort?: () => boolean; attachments?: CommandAttachment[]; model?: string; modelParams?: { id: string; value: string }[]; workspaceRoot?: string },
   ) => Promise<{ ok: boolean; reason?: string }>;
   /**
    * 全自动提交(CDP DOM 注入)。true / `{ ok:true }` 表示已写入并回车。
@@ -154,6 +154,8 @@ export interface ExecutorDeps {
     runId: string,
     opts?: { shouldAbort?: () => boolean; conversationId?: string; workspaceRoot?: string; prompt?: string },
   ) => Promise<{ ok: boolean; reason?: string }>;
+  /** 续聊开始前清掉上一轮的 started 标记，避免把旧 beforeSubmitPrompt 当成这一轮已发出。 */
+  resetFollowupStart?: (runId: string) => void;
   /** Override path of the machine-wide CDP inject lock (tests / non-default home). */
   cdpLockPath?: string;
   /** Override ~/.armada for the sidecar .code-workspace used to force a new OS window. */
@@ -747,6 +749,7 @@ export class Executor {
     try {
       const down = await this.cdpDownReason();
       const stop = this.openAttempt(msg.runId, priorCancel);
+      this.deps.resetFollowupStart?.(msg.runId);
       if (down && this.deps.commandFollowup) {
         if (stop()) {
           this.rejectCancelled(msg.runId);
@@ -762,6 +765,7 @@ export class Executor {
         const submitted = await this.deps.commandFollowup(msg.conversationId, msg.prompt, {
           shouldAbort: stop,
           attachments: prepared.attachments,
+          workspaceRoot: msg.workspaceRoot,
           ...(msg.model ? { model: msg.model, modelParams: modelParamsForSend(msg.model, msg.modelParams, readCursorModelCatalog().models) } : {}),
         });
         if (!submitted.ok) {

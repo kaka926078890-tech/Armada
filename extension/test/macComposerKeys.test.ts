@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { createMacKeySender, macKeyScript, readFrontmostName } from "../src/macComposerKeys";
+import { createMacKeySender, macKeyScript, macRaiseWindowScript, readFrontmostName, safeWindowTitle } from "../src/macComposerKeys";
 
 function harness(front: Array<string | Error>) {
   const calls: string[][] = [];
@@ -103,4 +103,47 @@ describe("mac composer keys", () => {
     });
     await expect(sender.focusWindow()).rejects.toThrow("FOCUS_LOST");
   });
+
+
+  test("raises a specific window even when another Cursor window is already frontmost", async () => {
+    const raised: string[] = [];
+    const calls: string[][] = [];
+    const sender = createMacKeySender({
+      sleep: async () => {},
+      windowTitle: "chatkit-middleware",
+      raise: async () => { raised.push("electron"); return true; },
+      exec: (args) => {
+        calls.push(args);
+        return "Cursor";
+      },
+    });
+    await sender.paste();
+    expect(raised).toEqual(["electron"]);
+    expect(calls.map((c) => c[1])).toEqual([macKeyScript("V")]);
+  });
+
+  test("falls back to a title match when electron raise fails", async () => {
+    const calls: string[][] = [];
+    const sender = createMacKeySender({
+      sleep: async () => {},
+      windowTitle: "chatkit-middleware",
+      raise: async () => false,
+      exec: (args) => {
+        calls.push(args);
+        return "Cursor";
+      },
+    });
+    await sender.focusWindow();
+    expect(calls).toHaveLength(1);
+    expect(calls[0]?.[1]).toBe(macRaiseWindowScript("chatkit-middleware"));
+    expect(calls[0]?.[1]).toContain("AXRaise");
+    expect(calls[0]?.[1]).not.toContain('tell application "Cursor" to activate');
+  });
+
+  test("safeWindowTitle drops characters that would break AppleScript", () => {
+    expect(safeWindowTitle('chatkit"middleware')).toBe("chatkitmiddleware");
+    expect(macRaiseWindowScript('foo"bar')).toContain("foobar");
+    expect(macRaiseWindowScript('foo"bar')).not.toContain('foo"bar');
+  });
+
 });

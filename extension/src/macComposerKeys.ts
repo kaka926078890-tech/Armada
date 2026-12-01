@@ -9,6 +9,10 @@ const FRONT_RETRY_MS = 50;
 export type MacKeyDeps = {
   exec: (args: string[]) => string;
   sleep?: (ms: number) => Promise<void>;
+  /** 把本窗口提到前台。成功则不要再 activate 整个 Cursor 应用。 */
+  raise?: () => Promise<boolean>;
+  /** 用窗口标题里的工作区名匹配那一扇 Cursor 窗。 */
+  windowTitle?: string;
 };
 
 export type MacKeySender = {
@@ -26,6 +30,31 @@ export function macKeyScript(token: AskKey | "V"): string {
   if (token === "TAB") return `tell application "System Events" to key code 48`;
   if (token === "STAB") return `tell application "System Events" to key code 48 using shift down`;
   return `tell application "System Events" to keystroke "${token.toLowerCase()}"`;
+}
+
+/** 只保留窗口标题匹配用的安全字符，避免注入 AppleScript。 */
+export function safeWindowTitle(raw: string): string {
+  return raw.replace(/[^a-zA-Z0-9 _./\\-\u4e00-\u9fff]/g, "").trim();
+}
+
+/** 按标题把某一扇 Cursor 窗口提到前台。不能只 activate 应用。 */
+export function macRaiseWindowScript(titleNeedle: string): string {
+  const safe = safeWindowTitle(titleNeedle);
+  if (!safe) return ACTIVATE;
+  return [
+    'tell application "System Events" to tell process "Cursor"',
+    "  set frontmost to true",
+    "  repeat with w in windows",
+    `    if name of w contains "${safe}" then`,
+    "      perform action \"AXRaise\" of w",
+    "      try",
+    "        set value of attribute \"AXMain\" of w to true",
+    "      end try",
+    "      exit repeat",
+    "    end if",
+    "  end repeat",
+    "end tell",
+  ].join("\n");
 }
 
 function defaultExec(args: string[]): string {
@@ -49,16 +78,35 @@ export function readFrontmostName(exec: (args: string[]) => string): string | nu
 }
 
 /**
- * Mac 上的系统按键。先把 Cursor 拉到前台，再发真实按键。
+ * Mac 上的系统按键。先把目标 Cursor 窗口拉到前台，再发真实按键。
  * 续聊是 Command-V 和回车。问询是字母、Tab、Esc、回车。不打开 9222。
- * 前台列表为空（AppleScript -1719）时，只要刚刚 activate 过就继续发键。
+ * 多窗口时不能只看前台进程是不是 Cursor，否则按键会打进另一扇窗。
+ * 前台列表为空（AppleScript -1719）时，只要刚刚 raise/activate 过就继续发键。
  */
 export function createMacKeySender(over: Partial<MacKeyDeps> = {}): MacKeySender {
   const exec = over.exec ?? defaultExec;
   const sleep = over.sleep ?? defaultSleep;
+  const raise = over.raise;
+  const windowTitle = over.windowTitle?.trim() || "";
 
-  async function ensure(): Promise<void> {
-    if (readFrontmostName(exec) === "Cursor") return;
+  async function raiseSpecific(): Promise<boolean> {
+    if (raise) {
+      try {
+        if (await raise()) return true;
+      } catch {
+        /* 再试标题 */
+      }
+    }
+    if (!windowTitle) return false;
+    try {
+      exec(["-e", macRaiseWindowScript(windowTitle)]);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  async function activateApp(): Promise<void> {
     try {
       exec(["-e", ACTIVATE]);
     } catch {
@@ -70,9 +118,17 @@ export function createMacKeySender(over: Partial<MacKeyDeps> = {}): MacKeySender
       last = readFrontmostName(exec);
       if (last === "Cursor") return;
     }
-    // activate 之后前台列表仍为空：Cursor 已被要求到前台，继续发键。
     if (last === null) return;
     throw new Error("FOCUS_LOST");
+  }
+
+  async function ensure(): Promise<void> {
+    if (raise || windowTitle) {
+      if (await raiseSpecific()) return;
+    } else if (readFrontmostName(exec) === "Cursor") {
+      return;
+    }
+    await activateApp();
   }
 
   async function send(script: string): Promise<void> {

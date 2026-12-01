@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { waitForFollowupStart } from "../src/followupStart";
+import { followupTurnStarted, waitForFollowupStart } from "../src/followupStart";
 
 describe("waitForFollowupStart", () => {
   test("resolves once hasStarted becomes true before timeout", async () => {
@@ -32,5 +32,85 @@ describe("waitForFollowupStart", () => {
       shouldAbort: () => true,
     });
     expect(result).toEqual({ ok: false, reason: "CANCELLED" });
+  });
+});
+
+describe("followupTurnStarted", () => {
+  test("does not treat a leftover hook as this followup", () => {
+    expect(followupTurnStarted({
+      hookStarted: false,
+      lastPrompt: "你好",
+      size: 406,
+      originSize: 406,
+      want: "天气？",
+    })).toBe(false);
+  });
+
+  test("does not treat the previous user turn as started when the old transcript is found later", () => {
+    expect(followupTurnStarted({
+      hookStarted: false,
+      lastPrompt: "你好",
+      size: 406,
+      originSize: null,
+      want: "天气？",
+    })).toBe(false);
+    expect(followupTurnStarted({
+      hookStarted: false,
+      lastPrompt: "你好",
+      size: 406,
+      originSize: 0,
+      want: "天气？",
+    })).toBe(false);
+  });
+
+  test("a matching new transcript turn counts only after the file grows", () => {
+    expect(followupTurnStarted({
+      hookStarted: false,
+      lastPrompt: "天气？",
+      size: 406,
+      originSize: 406,
+      want: "天气？",
+    })).toBe(false);
+    expect(followupTurnStarted({
+      hookStarted: false,
+      lastPrompt: "天气？",
+      size: 520,
+      originSize: 406,
+      want: "天气？",
+    })).toBe(true);
+  });
+
+  test("a hook recorded after reset counts even if the transcript has not flushed", () => {
+    expect(followupTurnStarted({
+      hookStarted: true,
+      lastPrompt: "你好",
+      size: 406,
+      originSize: 406,
+      want: "天气？",
+    })).toBe(true);
+  });
+
+  test("attachment-only followup needs the transcript to grow", () => {
+    expect(followupTurnStarted({
+      hookStarted: false,
+      lastPrompt: "你好",
+      size: 500,
+      originSize: 400,
+      want: "",
+    })).toBe(true);
+    expect(followupTurnStarted({
+      hookStarted: false,
+      lastPrompt: "你好",
+      size: 400,
+      originSize: 400,
+      want: "",
+    })).toBe(false);
+    expect(followupTurnStarted({
+      hookStarted: false,
+      lastPrompt: "你好",
+      size: 400,
+      originSize: null,
+      want: "",
+    })).toBe(false);
   });
 });

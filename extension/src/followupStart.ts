@@ -1,8 +1,41 @@
+import { normalizePrompt } from "./promptNormalize";
+
 /**
  * 注入成功不等于 Cursor 已经开轮。等 beforeSubmitPrompt 或 transcript 新用户句
  * 再上报 running；超时则让调用方拒绝，避免假 running 以及失败后粘滞重试。
  */
 export const FOLLOWUP_START_TIMEOUT_MS = 20_000;
+
+export type FollowupStartEvidence = {
+  /** 本轮续聊开始之后才记下的 hook（beforeSubmitPrompt 等）。上一轮遗留的不算。 */
+  hookStarted?: boolean;
+  /** 当前 transcript 最后一句用户提示词。 */
+  lastPrompt?: string | null;
+  /** 当前 transcript 字节数。找不到文件时不要当成 0 去和旧文件比大小。 */
+  size?: number | null;
+  /** 续聊开始时的 transcript 大小。文件当时不存在则为 null。 */
+  originSize?: number | null;
+  /** 这一轮要发出去的提示词。 */
+  want?: string | null;
+};
+
+/**
+ * 只有这一轮真的开始了才算 started。
+ * 不能把上一轮的 hook 标记、或后来找到的旧 transcript（例如「你好」）当成「天气？」已经发出去。
+ */
+export function followupTurnStarted(ev: FollowupStartEvidence): boolean {
+  const want = ev.want ? normalizePrompt(ev.want) : "";
+  const last = ev.lastPrompt ? normalizePrompt(ev.lastPrompt) : "";
+  const grew = ev.originSize != null && ev.size != null && ev.size > ev.originSize;
+  // 同文重试时，上一轮的最后一句也会和 want 相同，必须再看到文件变大。
+  if (want && last && last === want && grew) return true;
+  // hookStarted 必须是本轮 reset 之后才记下的 beforeSubmitPrompt。
+  if (ev.hookStarted) return true;
+  if (want) return false;
+  // 没有文字（只有附件）时，才用「文件变大且已有用户句」兜底。
+  return grew && !!last;
+}
+
 
 export async function waitForFollowupStart(input: {
   timeoutMs?: number;

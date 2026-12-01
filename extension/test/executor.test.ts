@@ -752,6 +752,33 @@ describe("Executor dirty composer", () => {
     expect(acks[acks.length - 1]).toEqual({ type: "run.ack", runId: "r1", status: "accepted" });
   });
 
+  test("followup clears leftover start marks and passes the workspace to commandFollowup", async () => {
+    const order: string[] = [];
+    let seenRoot: string | undefined;
+    const { ex, acks } = makeExec({
+      probeCdp: async () => ({ ok: false, reason: "CDP_UNREACHABLE" }),
+      resetFollowupStart: (runId) => { order.push(`reset:${runId}`); },
+      commandFollowup: async (_conversationId, _prompt, opts) => {
+        order.push("submit");
+        seenRoot = opts?.workspaceRoot;
+        return { ok: true };
+      },
+      waitForFollowupStart: async () => {
+        order.push("wait");
+        return { ok: true };
+      },
+      autoSubmit: async () => {
+        throw new Error("cdp should not run");
+      },
+    });
+    await ex.followup({
+      runId: "r1", conversationId: "c1", prompt: "天气？", workspaceRoot: "/ws/a",
+    });
+    expect(seenRoot).toBe("/ws/a");
+    expect(order).toEqual(["reset:r1", "submit", "wait"]);
+    expect(acks.at(-1)).toEqual({ type: "run.ack", runId: "r1", status: "accepted" });
+  });
+
   test("CDP_UNREACHABLE followup does not openComposer", async () => {
     const { ex, acks } = makeExec({
       probeCdp: async () => ({ ok: false, reason: "CDP_UNREACHABLE" }),
