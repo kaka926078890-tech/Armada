@@ -502,7 +502,7 @@ export function createRelayServer(opts: {
     }
     const decided = notifyEdges(prev, {
       prompt: snap.prompt,
-      alertPrompt: typeof snap.alertPrompt === "string" ? snap.alertPrompt : undefined,
+      alertPrompt: alertPrompt ?? undefined,
       status,
       pendingAsk: snap.pendingAsk,
       archived: archivedAt != null,

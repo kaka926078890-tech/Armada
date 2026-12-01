@@ -26,7 +26,7 @@ export type NotifyPrev = {
 export type NotifySnap = {
   runId?: string;
   prompt?: string;
-  /** 最近一条操作员提示词。派发 prompt 为空时，完成提醒才用这句。 */
+  /** 最近一条操作员提示词。完成提醒用这句，没有时才退回第一次派发。 */
   alertPrompt?: string;
   status: string;
   pendingAsk?: unknown;
@@ -55,12 +55,12 @@ export function askBody(snap: NotifySnap): string {
     const prompt = first && typeof first === "object" ? (first as { prompt?: unknown }).prompt : null;
     if (typeof prompt === "string" && prompt.trim()) return clip120(prompt);
   }
-  return clip120(snap.prompt || "") || clip120(snap.alertPrompt || "");
+  return clip120(snap.alertPrompt || "") || clip120(snap.prompt || "");
 }
 
-/** 锁屏正文是第一次派发的 prompt。空白派发才退回最近一句。 */
+/** 锁屏正文是最近一句。没有最近一句时才退回第一次派发。 */
 export function terminalBody(snap: NotifySnap): string {
-  return clip120(snap.prompt || "") || clip120(snap.alertPrompt || "");
+  return clip120(snap.alertPrompt || "") || clip120(snap.prompt || "");
 }
 
 export function notifyEdges(prev: NotifyPrev, snap: NotifySnap): {
