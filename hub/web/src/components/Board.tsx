@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { groupRuns, sortCompletedCards, cardView, cardPromptLines, COLUMN_LABELS, canArchiveRun, canRetryRun, runDisplayName, runMatchesPromptQuery, cardChromeClass, cardChromeOf, columnHasAlert, unreadAlertDotClass, resumeStallCopy, type ColumnKey, type RunRow } from "../boardState";
+import { groupRuns, sortCompletedCards, cardView, cardPromptLines, COLUMN_LABELS, canArchiveRun, canRetryRun, runDisplayName, runMatchesPromptQuery, cardChromeClass, cardChromeOf, columnHasAlert, unreadAlertDotClass, resumeStallCopy, terminalReasonCopy, type ColumnKey, type RunRow } from "../boardState";
 import type { Machine } from "../types";
 import { Button } from "./ui/button";
 import { Input } from "./ui/input";
@@ -102,7 +102,7 @@ export default function Board({ runs, selected, onSelect, showArchived, onHide, 
                     <button onClick={() => onSelect(r.id)} className="grid w-full min-w-0 grid-cols-[minmax(0,1fr)_auto] items-start gap-x-2 px-3 py-2.5 text-left">
                       <div className={`${UI_TYPE} min-w-0 font-medium leading-snug text-foreground break-words line-clamp-3`} title={v.title}>{v.title}</div>
                       <span className={`inline-flex items-center gap-1 pt-0.5 text-muted-foreground whitespace-nowrap ${UI_META}`}>
-                        {col === "running" ? <CardSpinner /> : null}
+                        {col === "running" && !v.quiet ? <CardSpinner /> : null}
                         {v.elapsed}
                       </span>
                       {lines.original ? (
@@ -112,6 +112,9 @@ export default function Board({ runs, selected, onSelect, showArchived, onHide, 
                       ) : null}
                       {resumeStallCopy(r.end_reason) && (
                         <div className={`${UI_META} col-span-2 text-amber-600 dark:text-amber-400 mt-1 line-clamp-3`}>{resumeStallCopy(r.end_reason)}</div>
+                      )}
+                      {terminalReasonCopy(r.end_reason) && (
+                        <div className={`${UI_META} col-span-2 text-muted-foreground mt-1 line-clamp-3`}>{terminalReasonCopy(r.end_reason)}</div>
                       )}
                       {r.status === "binding" && (
                         <div className={`${UI_META} col-span-2 text-muted-foreground mt-1`}>正在接上这次对话</div>

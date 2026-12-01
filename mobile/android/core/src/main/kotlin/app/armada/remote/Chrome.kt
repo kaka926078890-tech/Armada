@@ -35,6 +35,9 @@ fun archiveChipSelected(showingArchived: Boolean, columnSelected: Boolean): Bool
     return showingArchived.not() && columnSelected
 }
 
+/** 运行中超过这一段没有新事件，卡片改写「已无活动」，不再像还在生成。 */
+const val CARD_IDLE_AFTER_MS = 60_000L
+
 /** Compact activity age for kanban cards. Null if the snap has no clock. */
 fun boardCardElapsed(updatedAt: Long?, nowMs: Long): String? {
     if (updatedAt == null || updatedAt <= 0L) return null
@@ -45,6 +48,25 @@ fun boardCardElapsed(updatedAt: Long?, nowMs: Long): String? {
         secs < 86400L -> "${secs / 3600L}h"
         else -> "${secs / 86400L}d"
     }
+}
+
+/**
+ * 还在跑、又一段时间没有新事件：写「已无活动」。
+ * 问询待处理仍用原来的计时。没有 activityAt 时退回 updatedAt。
+ */
+fun boardCardClock(
+    updatedAt: Long?,
+    activityAt: Long?,
+    status: String,
+    pendingAsk: Boolean,
+    nowMs: Long,
+): String? {
+    val elapsed = boardCardElapsed(updatedAt, nowMs) ?: return null
+    if (status != "running" || pendingAsk) return elapsed
+    val activity = activityAt ?: updatedAt ?: return elapsed
+    if (activity <= 0L || nowMs - activity < CARD_IDLE_AFTER_MS) return elapsed
+    val idle = boardCardElapsed(activity, nowMs) ?: return elapsed
+    return "已无活动 $idle"
 }
 
 enum class FleetTone { Cursor, ChatGpt }

@@ -7,7 +7,7 @@
     },
     "extension": {
       "name": "armada-agent",
-      "version": "0.4.47",
+      "version": "0.4.79",
       "dependencies": {
         "ws": "^8.18.0",
       },

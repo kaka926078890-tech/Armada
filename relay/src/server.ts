@@ -108,6 +108,7 @@ export type RunSnap = {
   chatgptThreadId?: string | null;
   updatedAt?: number;
   readBasis?: number;
+  activityAt?: number;
 };
 
 type PromptSnippet = { id: string; title: string; body: string };
@@ -376,6 +377,7 @@ export function createRelayServer(opts: {
     attachments: unknown;
     readBasis: number | null;
     alertPrompt: string;
+    activityAt: number | null;
   }): string {
     return JSON.stringify({
       status: input.status,
@@ -392,6 +394,7 @@ export function createRelayServer(opts: {
       attachments: input.attachments ?? [],
       readBasis: input.readBasis,
       alertPrompt: input.alertPrompt,
+      activityAt: input.activityAt,
     });
   }
 
@@ -452,6 +455,10 @@ export function createRelayServer(opts: {
     const readBasis = typeof snap.readBasis === "number" && Number.isFinite(snap.readBasis) ? snap.readBasis : null;
     const incomingAlert = typeof snap.alertPrompt === "string" ? snap.alertPrompt.trim() : "";
     const alertPrompt = incomingAlert || (typeof existing?.alert_prompt === "string" ? existing.alert_prompt : "") || null;
+    const incomingActivity = typeof snap.activityAt === "number" && Number.isFinite(snap.activityAt) && snap.activityAt > 0
+      ? snap.activityAt : null;
+    const storedActivity = (existing as { activity_at?: number | null } | undefined)?.activity_at;
+    const activityAt = incomingActivity ?? (typeof storedActivity === "number" && storedActivity > 0 ? storedActivity : null);
     const nextFp = runContentFp({
       status,
       prompt: snap.prompt,
@@ -467,6 +474,7 @@ export function createRelayServer(opts: {
       attachments: attachmentsFp,
       readBasis,
       alertPrompt: alertPrompt ?? "",
+      activityAt,
     });
     if (existing) {
       const prevFp = runContentFp({
@@ -484,6 +492,9 @@ export function createRelayServer(opts: {
         attachments: existing.attachments ? JSON.parse(existing.attachments) : [],
         readBasis: (existing as { read_basis?: number | null }).read_basis ?? null,
         alertPrompt: existing.alert_prompt ?? "",
+        activityAt: typeof (existing as { activity_at?: number | null }).activity_at === "number"
+          ? (existing as { activity_at?: number | null }).activity_at!
+          : null,
       });
       if (prevFp === nextFp) return existing;
     }
@@ -493,12 +504,12 @@ export function createRelayServer(opts: {
     };
     if (existing) {
       db.query(`UPDATE runs SET machine_id=?3, workspace_root=?4, prompt=?5, status=?6,
-        final_text=?7, error=?8, pending_ask=?9, outbound=?11, queue_message_default_behavior=?12, archived_at=?13, updated_at=?10, title=?14, conversation_id=?15, chatgpt_thread_id=?16, attachments=?17, read_basis=?18, alert_prompt=?19 WHERE id=?1 AND fleet_id=?2`)
-        .run(snap.runId, fleetId, snap.machineId, snap.workspaceRoot, snap.prompt, status, finalText, error, pendingAsk, now, outbound, queueMode, archivedAt, title, conversationId, chatgptThreadId, attachmentsJson, readBasis, alertPrompt);
+        final_text=?7, error=?8, pending_ask=?9, outbound=?11, queue_message_default_behavior=?12, archived_at=?13, updated_at=?10, title=?14, conversation_id=?15, chatgpt_thread_id=?16, attachments=?17, read_basis=?18, alert_prompt=?19, activity_at=?20 WHERE id=?1 AND fleet_id=?2`)
+        .run(snap.runId, fleetId, snap.machineId, snap.workspaceRoot, snap.prompt, status, finalText, error, pendingAsk, now, outbound, queueMode, archivedAt, title, conversationId, chatgptThreadId, attachmentsJson, readBasis, alertPrompt, activityAt);
     } else {
-      db.query(`INSERT INTO runs (id, fleet_id, machine_id, workspace_root, prompt, status, final_text, error, pending_ask, outbound, queue_message_default_behavior, archived_at, updated_at, created_at, title, conversation_id, chatgpt_thread_id, attachments, read_basis, alert_prompt)
-        VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?11,?12,?13,?10,?10,?14,?15,?16,?17,?18,?19)`)
-        .run(snap.runId, fleetId, snap.machineId, snap.workspaceRoot, snap.prompt, status, finalText, error, pendingAsk, now, outbound, queueMode, archivedAt, title, conversationId, chatgptThreadId, attachmentsJson, readBasis, alertPrompt);
+      db.query(`INSERT INTO runs (id, fleet_id, machine_id, workspace_root, prompt, status, final_text, error, pending_ask, outbound, queue_message_default_behavior, archived_at, updated_at, created_at, title, conversation_id, chatgpt_thread_id, attachments, read_basis, alert_prompt, activity_at)
+        VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?11,?12,?13,?10,?10,?14,?15,?16,?17,?18,?19,?20)`)
+        .run(snap.runId, fleetId, snap.machineId, snap.workspaceRoot, snap.prompt, status, finalText, error, pendingAsk, now, outbound, queueMode, archivedAt, title, conversationId, chatgptThreadId, attachmentsJson, readBasis, alertPrompt, activityAt);
     }
     const decided = notifyEdges(prev, {
       prompt: snap.prompt,
@@ -535,6 +546,7 @@ export function createRelayServer(opts: {
       archived: Number(row.archived_at) > 0,
       attachments: row.attachments ? JSON.parse(row.attachments) : [],
       updatedAt: row.updated_at,
+      ...(typeof row.activity_at === "number" && row.activity_at > 0 ? { activityAt: row.activity_at } : {}),
       ...(typeof row.read_basis === "number" ? { readBasis: row.read_basis } : {}),
       ...(typeof row.alert_prompt === "string" && row.alert_prompt.trim() ? { alertPrompt: row.alert_prompt.trim() } : {}),
     };

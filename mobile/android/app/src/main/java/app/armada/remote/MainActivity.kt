@@ -768,7 +768,7 @@ fun RunRow(run: RunDto, unread: Boolean) {
         RowChrome.Red -> StatusRed
         RowChrome.None -> Color.Transparent
     }
-    val elapsed = boardCardElapsed(run.updatedAt, System.currentTimeMillis())
+    val elapsed = boardCardClock(run.updatedAt, run.activityAt, run.status, run.pendingAsk != null, System.currentTimeMillis())
     Row(Modifier.height(IntrinsicSize.Min), verticalAlignment = Alignment.Top) {
         Box(Modifier.width(3.dp).fillMaxHeight().background(chrome))
         Column(Modifier.weight(1f).padding(start = 12.dp)) {
@@ -1290,7 +1290,7 @@ fun RunDetailScreen(vm: SessionVm, state: UiState, runId: String, onBack: () -> 
                         },
                         modifier = Modifier.weight(1f),
                     )
-                    boardCardElapsed(r.updatedAt, System.currentTimeMillis())?.let { elapsed ->
+                    boardCardClock(r.updatedAt, r.activityAt, r.status, r.pendingAsk != null, System.currentTimeMillis())?.let { elapsed ->
                         Text(elapsed, fontSize = 12.sp, fontWeight = FontWeight.Medium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }

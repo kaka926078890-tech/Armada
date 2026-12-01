@@ -327,6 +327,8 @@ data class RunDto(
     val canRetry: Boolean? = null,
     val archived: Boolean? = null,
     val updatedAt: Long? = null,
+    /** 最近一条事件的时间。运行中长时间不更新时，卡片写「已无活动」。 */
+    val activityAt: Long? = null,
     val readBasis: Long? = null,
     val title: String? = null,
     val conversationId: String? = null,

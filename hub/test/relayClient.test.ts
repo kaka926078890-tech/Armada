@@ -173,6 +173,13 @@ describe("runToSnap", () => {
     expect(runToSnap(base, []).archived).toBe(false);
   });
 
+  test("activityAt follows the last event, then the start", () => {
+    const base = { id: "r-1", machine_id: "m-1", workspace_root: "/ws/a", prompt: "hi", status: "running", created_at: 10, started_at: 20 };
+    expect(runToSnap({ ...base, last_event_at: 50 }, []).activityAt).toBe(50);
+    expect(runToSnap(base, []).activityAt).toBe(20);
+    expect(runToSnap(base, []).updatedAt).toBe(20);
+  });
+
   test("cmd.result snaps skip run_events unless the card is terminal", () => {
     expect(loadEventsForSnap("dispatched")).toBe(false);
     expect(loadEventsForSnap("binding")).toBe(false);

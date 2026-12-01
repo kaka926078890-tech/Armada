@@ -103,7 +103,7 @@ describe("App UI density is one scale", () => {
     expect(androidRow).toContain("run.cardHeadline");
     expect(androidRow).toContain("最初 ");
     expect(androidRow).toContain("taskStatusLine");
-    expect(androidRow).toContain("boardCardElapsed");
+    expect(androidRow).toContain("boardCardClock");
     expect(androidRow).not.toContain("RoundedCornerShape(50)");
   });
 

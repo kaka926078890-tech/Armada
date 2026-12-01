@@ -71,6 +71,12 @@ export function openDb(home: string): Database {
   ensureColumn(db, "runs", "deferred_stop", "deferred_stop TEXT");
   ensureColumn(db, "runs", "chatgpt_thread_id", "chatgpt_thread_id TEXT");
   ensureColumn(db, "runs", "chatgpt_turn_id", "chatgpt_turn_id TEXT");
+  ensureColumn(db, "runs", "last_event_at", "last_event_at INTEGER");
+  db.exec(`UPDATE runs SET last_event_at = (
+    SELECT MAX(ts) FROM run_events WHERE run_events.run_id = runs.id
+  ) WHERE last_event_at IS NULL AND EXISTS (
+    SELECT 1 FROM run_events WHERE run_events.run_id = runs.id
+  )`);
   ensureColumn(db, "runs", "model", "model TEXT");
   ensureColumn(db, "runs", "model_params", "model_params TEXT");
   ensureColumn(db, "machines", "queue_message_default_behavior", "queue_message_default_behavior TEXT");

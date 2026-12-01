@@ -7,7 +7,7 @@ import {
   workspaceHasUnread, workspaceUnreadCount, formatUnreadCount, canArchiveRun, canRetryRun, isHubArchived, applyHideTickets,
   workspaceFolderName, workspaceHasLiveRun, resolveSelectedWorkspace, isUnreadNeedInput, cardChromeClass, cardChromeOf, columnHasAlert,
   applyMarkAllRead, isBoardUnread, shouldStampSelectedRun, unreadAlertDotClass, unreadBadgeClass,
-  extensionLagNotice, REQUIRED_EXTENSION_VERSION, reloadPendingForMachine, resumeStallCopy, RESUME_STALL_REASON, type RunRow,
+  extensionLagNotice, REQUIRED_EXTENSION_VERSION, reloadPendingForMachine, resumeStallCopy, terminalReasonCopy, RESUME_STALL_REASON, type RunRow,
   BOARD_SSE_DEBOUNCE_MS, boardSseShouldRefresh,
 } from "../src/boardState";
 
@@ -49,8 +49,20 @@ describe("cardView", () => {
     expect(clipCardTitle("a\n\nb   c")).toBe("a b c");
   });
   test("elapsed from started_at for running", () => {
-    const v = cardView(base, 62_000);
+    const v = cardView({ ...base, last_event_at: 62_000 }, 62_000);
     expect(v.elapsed).toBe("60s");
+    expect(v.quiet).toBe(false);
+  });
+  test("a running card with no recent event says 已无活动", () => {
+    const v = cardView({ ...base, last_event_at: 2_000 }, 122_000);
+    expect(v.elapsed).toBe("已无活动 2m");
+    expect(v.quiet).toBe(true);
+    expect(cardView({ ...base, last_event_at: 2_000, pending_ask: {
+      request_id: "ask", questions: [],
+    } }, 122_000).quiet).toBe(false);
+    expect(cardView({ ...base, status: "completed", ended_at: 10_000, last_event_at: 2_000 }, 122_000).elapsed).toBe("8s");
+    expect(terminalReasonCopy("NO_ACTIVITY")).toContain("没有新的思考");
+    expect(terminalReasonCopy("COMPOSER_ERROR")).toContain("提交时中断");
   });
   test("waiting badge text", () => {
     const v = cardView({ ...base, status: "dispatched" }, 5000);

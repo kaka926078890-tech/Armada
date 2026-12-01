@@ -166,6 +166,10 @@ export function ingestEvent(db: Database, runs: RunService, sse: SseHub, machine
             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9)`)
     .run(runId, maxSeq + 1, machineId, extSeq, source, msg.hookEventName ?? null,
          JSON.stringify(msg.payload ?? {}), msg.ts ?? Date.now(), terminal ? 1 : 0);
+  const eventTs = typeof msg.ts === "number" && msg.ts > 0 ? msg.ts : Date.now();
+  db.query(
+    "UPDATE runs SET last_event_at=?1 WHERE id=?2 AND (last_event_at IS NULL OR last_event_at < ?1)",
+  ).run(eventTs, runId);
 
   // sessionStart 在 newAgentChat 瞬间触发,不得据此进入 running
   if (cid && submitHook) {

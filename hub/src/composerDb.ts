@@ -32,12 +32,19 @@ export type ComposerBubble = {
   startedAtMs?: number;
   /** Set on the step row that closes the turn. Absent while the reply is still being written. */
   turnDurationMs?: number;
+  /** Cursor `errorDetails` on this bubble. Empty when the bubble has no error. */
+  errorText?: string;
 };
 
 export type ComposerView = {
   cid: string;
   status: string;
+  /** In-flight `chatGenerationUUID`. Empty once Cursor has cleared it. */
   generationId: string | null;
+  /** `latestChatGenerationUUID` after the live uuid is gone. Not a busy signal. */
+  lastGenerationId?: string | null;
+  /** Composer-level `errorDetails`. A bubble may carry its own `errorText`. */
+  errorText?: string;
   subagentIds: string[];
   bubbles: ComposerBubble[];
 };
@@ -180,6 +187,24 @@ function toolInput(raw: unknown): Record<string, unknown> | undefined {
   return o ?? undefined;
 }
 
+/** Cursor stores this as a string or `{ message | error | title }`. */
+export function composerErrorText(raw: unknown): string {
+  if (typeof raw === "string") return raw.trim();
+  const o = asRecord(raw);
+  if (!o) return "";
+  if (typeof o.message === "string" && o.message.trim()) return o.message.trim();
+  if (typeof o.error === "string" && o.error.trim()) return o.error.trim();
+  const nested = asRecord(o.error);
+  if (typeof nested?.message === "string" && nested.message.trim()) return nested.message.trim();
+  if (typeof o.title === "string" && o.title.trim()) return o.title.trim();
+  return "";
+}
+
+function generationField(o: Record<string, unknown>, key: string): string | null {
+  const v = o[key];
+  return typeof v === "string" && v.trim() ? v.trim() : null;
+}
+
 export function workspacePathFromHeader(value: unknown): string {
   const o = asRecord(value);
   const ident = asRecord(o?.workspaceIdentifier);
@@ -203,6 +228,7 @@ function parseBubble(id: string, raw: unknown): ComposerBubble {
     requestId: typeof o.requestId === "string" ? o.requestId.trim() : "",
     startedAtMs: typeof o.startedAtMs === "number" && o.startedAtMs > 0 ? o.startedAtMs : undefined,
     turnDurationMs: typeof o.turnDurationMs === "number" && o.turnDurationMs > 0 ? o.turnDurationMs : undefined,
+    errorText: composerErrorText(o.errorDetails),
   };
 }
 
@@ -222,11 +248,13 @@ export function parseComposer(cid: string, raw: unknown, bubbles: ComposerBubble
   const ids = Array.isArray(o.subagentComposerIds)
     ? o.subagentComposerIds.filter((x): x is string => typeof x === "string" && !!x)
     : [];
-  const gen = typeof o.chatGenerationUUID === "string" && o.chatGenerationUUID.trim() ? o.chatGenerationUUID.trim() : null;
+  const gen = generationField(o, "chatGenerationUUID");
   return {
     cid,
     status: typeof o.status === "string" ? o.status : "",
     generationId: gen,
+    lastGenerationId: generationField(o, "latestChatGenerationUUID"),
+    errorText: composerErrorText(o.errorDetails),
     subagentIds: ids,
     bubbles,
   };
@@ -540,6 +568,19 @@ function settledOpenTurn(snap: ComposerView, gen: string | null): { ok: boolean;
     return !parent || parent === userId;
   });
   return { ok: settles, owner: owned.owner, slice: owned.slice };
+}
+
+/** Error on the open turn. A composer-level error does not belong to a later user. */
+function openTurnError(snap: ComposerView, gen: string | null): string {
+  const owned = turnSlice(snap.bubbles, gen);
+  for (const b of owned.slice) {
+    const text = (b.errorText ?? "").trim();
+    if (text) return text;
+  }
+  const root = (snap.errorText ?? "").trim();
+  if (!root || (snap.status !== "aborted" && snap.status !== "error")) return "";
+  const earlierUser = owned.owner > 0 && snap.bubbles.slice(0, owned.owner).some((b) => b.type === 1 && !!b.text.trim());
+  return earlierUser ? "" : root;
 }
 
 /** This user's own `/s:n` has finished. A parentless duration can belong to the previous turn. */
@@ -947,6 +988,8 @@ export function planComposerTick(
     const owning = generationOwning(snap.bubbles, i, snap.generationId);
     emit(bsp(snap, b, owning));
     next.users.push(b.id);
+    // 提交已经落库。生成号此刻可能已经空了，收口仍要认这一轮开始过。
+    next.sawGeneration = true;
     // 用户 requestId 才是中台 live。chatGenerationUUID 写进 armedGen 后，
     // stop 对不上，decideStop 记 STOP_GEN_MISMATCH，卡片一直转圈（r-17a94c8c）。
     if (i === openAt && owning) next.armedGen = owning;
@@ -1035,8 +1078,19 @@ export function planComposerTick(
     flushText(b, generationOwning(snap.bubbles, i, snap.generationId));
   }
 
+  const turnError = openTurnError(snap, next.generationId || openReq || null);
+  // 第一次读到时 uuid 已经空了。不把「这一轮开始过」记上，uuidCleared 永远为假，空错误气泡就收不了口。
+  if (
+    !next.sawGeneration && !snap.generationId
+    && (snap.status === "aborted" || snap.status === "error" || !!turnError)
+  ) {
+    next.sawGeneration = true;
+    if (!next.armedGen) next.armedGen = openReq || snap.lastGenerationId || null;
+  }
   const uuidCleared = !snap.generationId && (next.sawGeneration || doneStatus(snap.status));
-  const abortHold = uuidCleared && snap.status === "aborted" && !next.abortSeen;
+  // 普通 aborted 仍等一个采样，避免把「马上变成 completed」收成取消。
+  // 已经带 errorDetails 的空回合是死的，不再空等。
+  const abortHold = uuidCleared && snap.status === "aborted" && !next.abortSeen && !turnError;
   if (abortHold) next.abortSeen = true;
   if (snap.generationId) next.abortSeen = false;
   if (uuidCleared && !abortHold && !next.stopped && !childBusy && !heldForContinuation) {
@@ -1055,9 +1109,11 @@ export function planComposerTick(
     // A reply of this generation is completion. Aborted with no reply stays aborted.
     const hadText = owned.slice.some((b) => b.type === 2 && !!b.text.trim() && !b.toolName && next.assistants.includes(b.id));
     const stopStatus = hadText || doneStatus(snap.status) ? "completed"
-      : snap.status === "error" ? "error"
+      : turnError || snap.status === "error" ? "error"
       : snap.status === "aborted" ? "aborted"
       : "completed";
+    if (!next.armedGen) next.armedGen = openReq || snap.lastGenerationId || null;
+    const closeGen = next.armedGen || next.generationId;
     next.stopped = true;
     emit({
       source: "db",
@@ -1068,7 +1124,8 @@ export function planComposerTick(
         conversation_id: snap.cid,
         // r-ac71f2e4: a later thought can carry an older turn's requestId.
         // The armed submit is the generation decideStop compares to live.
-        ...((next.armedGen || next.generationId) ? { generation_id: next.armedGen || next.generationId } : {}),
+        ...(closeGen ? { generation_id: closeGen } : {}),
+        ...(stopStatus === "error" ? { error: "COMPOSER_ERROR" } : {}),
       },
     });
   }
@@ -1128,8 +1185,12 @@ export function seedCursor(snap: ComposerView, children: ComposerView[], priorEv
   if (snap.generationId) {
     c.generationId = snap.generationId;
     c.sawGeneration = true;
-  } else if (doneStatus(snap.status)) {
+  } else if (doneStatus(snap.status) || snap.status === "aborted" || snap.status === "error" || (snap.errorText ?? "").trim()) {
+    // 钩子已经写过提交，表里的生成号却先被清掉。不置这一位，空错误气泡永远等不到收口。
     c.sawGeneration = true;
+    const openAt = lastUserIndex(snap.bubbles);
+    const openReq = openAt >= 0 ? (snap.bubbles[openAt]?.requestId.trim() || "") : "";
+    c.armedGen = openReq || snap.lastGenerationId || null;
   }
   for (const child of children) {
     c.children[child.cid] = {
@@ -1157,6 +1218,8 @@ export function cursorFromEmitted(events: Emitted[]): ComposerCursor {
       c.sawGeneration = true;
     }
     if (ev.hook === "beforeSubmitPrompt") {
+      // 有提交就说明这一轮开始过，哪怕 payload 里还没有 generation_id。
+      c.sawGeneration = true;
       if (bubble && !c.users.includes(bubble)) c.users.push(bubble);
       if (gen) c.armedGen = gen;
       // A later submit is a new turn. The previous stop must not stay latched

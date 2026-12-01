@@ -60,6 +60,8 @@ export type RunSnap = {
   /** Codex 桌面线程。有值时手机可以续聊；不写入 conversationId。 */
   chatgptThreadId?: string | null;
   updatedAt: number;
+  /** 最近一条 run_events 的时间。运行中长时间不更新时，看板写「已无活动」。 */
+  activityAt?: number;
   /** Hub activity time both clients compare against the read watermark. */
   readBasis?: number;
 };
@@ -245,6 +247,7 @@ export function runToSnap(run: any, events: RunEvent[]): RunSnap {
     ? run.chatgpt_thread_id.trim()
     : null;
   const attachments = snapAttachmentsOf(run);
+  const activityAt = Number(run.last_event_at ?? run.started_at ?? run.created_at ?? 0);
   return {
     runId: run.id,
     machineId: run.machine_id,
@@ -267,6 +270,7 @@ export function runToSnap(run: any, events: RunEvent[]): RunSnap {
     ...(chatgptThreadId ? { chatgptThreadId } : {}),
     updatedAt: Number(run.ended_at ?? run.started_at ?? run.created_at ?? Date.now()),
     readBasis: snapReadBasis(run),
+    ...(activityAt > 0 ? { activityAt } : {}),
   };
 }
 

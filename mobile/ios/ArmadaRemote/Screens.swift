@@ -221,6 +221,20 @@ func boardCardElapsed(updatedAt: Int?, now: Date = Date()) -> String? {
     return "\(secs / 86_400)d"
 }
 
+/// 运行中超过一分钟没有新事件，就不要再显示成还在生成。问询待处理仍用原来的计时。
+let cardIdleAfterMs = 60_000
+
+func boardCardClock(updatedAt: Int?, activityAt: Int?, status: String, pendingAsk: Bool, now: Date = Date()) -> String? {
+    let elapsed = boardCardElapsed(updatedAt: updatedAt, now: now)
+    guard status == "running", !pendingAsk else { return elapsed }
+    let activity = activityAt ?? updatedAt
+    guard let activity, activity > 0 else { return elapsed }
+    let idleMs = Int(now.timeIntervalSince1970 * 1000) - activity
+    guard idleMs >= cardIdleAfterMs else { return elapsed }
+    guard let idle = boardCardElapsed(updatedAt: activity, now: now) else { return elapsed }
+    return "已无活动 \(idle)"
+}
+
 let detailPromptMaxHeight: CGFloat = 180
 
 func detailPromptShownHeight(_ contentHeight: CGFloat, cap: CGFloat = detailPromptMaxHeight) -> CGFloat {
@@ -352,7 +366,7 @@ struct RunRow: View {
                     .lineSpacing(2)
                     .multilineTextAlignment(.leading)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                if let elapsed = boardCardElapsed(updatedAt: run.updatedAt, now: now) {
+                if let elapsed = boardCardClock(updatedAt: run.updatedAt, activityAt: run.activityAt, status: run.status, pendingAsk: run.pendingAsk != nil, now: now) {
                     Text(elapsed)
                         .font(.system(size: 12, weight: .medium))
                         .foregroundStyle(hub.mutedForeground)
@@ -1651,7 +1665,7 @@ struct RunDetailView: View {
                             .font(.system(size: 12, weight: .medium))
                             .foregroundStyle(run.pendingAsk != nil ? hub.destructive : (run.isLive ? Hub.live : hub.mutedForeground))
                         Spacer(minLength: 8)
-                        if let elapsed = boardCardElapsed(updatedAt: run.updatedAt) {
+                        if let elapsed = boardCardClock(updatedAt: run.updatedAt, activityAt: run.activityAt, status: run.status, pendingAsk: run.pendingAsk != nil) {
                             Text(elapsed)
                                 .font(.system(size: 12, weight: .medium))
                                 .foregroundStyle(hub.mutedForeground)

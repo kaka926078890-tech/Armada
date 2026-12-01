@@ -5,6 +5,7 @@ import { join } from "path";
 import type { ConcurrencyLimits } from "../src/concurrency";
 import { createServer, type HubServer } from "../src/index";
 import { RELOAD_GRACE_MS } from "../src/registry";
+import { SILENT_RUNNING_MS } from "../src/runs";
 
 let hub: HubServer | null = null;
 afterEach(() => { hub?.stop(); hub = null; });
@@ -2501,6 +2502,80 @@ describe("replayCursorSessionEndStops", () => {
     hub!.runs.sweepTimeouts();
     const after = (await (await api(`/api/runs/${run.id}`)).json()) as any;
     expect(after.status).toBe("completed");
+    ws.close();
+  });
+});
+
+describe("silent running sweep", () => {
+  test("a started run with only beforeSubmitPrompt becomes unknown after several quiet minutes", async () => {
+    const { ws, api } = await startWithExt();
+    const r = await api("/api/runs", { method: "POST", body: JSON.stringify({ machineId: "m-1", workspaceRoot: "/ws/a", prompt: "看图" }) });
+    const { run } = await r.json() as any;
+    const t0 = Date.now();
+    ws.send(JSON.stringify({ type: "run.ack", runId: run.id, status: "accepted" }));
+    ws.send(JSON.stringify({ type: "run.bound", runId: run.id, conversationId: "cid-1", promptMatch: true }));
+    ws.send(JSON.stringify({
+      type: "run.event", runId: run.id, source: "hook", hookEventName: "beforeSubmitPrompt",
+      payload: { prompt: "看图", conversation_id: "cid-1", generation_id: "gen-live" },
+      ts: t0, seq: 1,
+    }));
+    await new Promise((r2) => setTimeout(r2, 120));
+    hub!.runs.sweepTimeouts(t0 + SILENT_RUNNING_MS - 1_000);
+    const still = (await (await api(`/api/runs/${run.id}`)).json()) as any;
+    expect(still.status).toBe("running");
+    expect(still.live_generation_id).toBeTruthy();
+    hub!.runs.sweepTimeouts(t0 + SILENT_RUNNING_MS + 1_000);
+    const after = (await (await api(`/api/runs/${run.id}`)).json()) as any;
+    expect(after.status).toBe("unknown");
+    expect(after.end_reason).toBe("NO_ACTIVITY");
+    expect(after.live_generation_id).toBeFalsy();
+    expect(after.ended_at).toBeTruthy();
+    ws.close();
+  });
+
+  test("a thought inside the quiet window keeps the card running", async () => {
+    const { ws, api } = await startWithExt();
+    const r = await api("/api/runs", { method: "POST", body: JSON.stringify({ machineId: "m-1", workspaceRoot: "/ws/a", prompt: "想" }) });
+    const { run } = await r.json() as any;
+    const t0 = Date.now();
+    ws.send(JSON.stringify({ type: "run.ack", runId: run.id, status: "accepted" }));
+    ws.send(JSON.stringify({ type: "run.bound", runId: run.id, conversationId: "cid-1", promptMatch: true }));
+    ws.send(JSON.stringify({
+      type: "run.event", runId: run.id, source: "hook", hookEventName: "beforeSubmitPrompt",
+      payload: { prompt: "想", conversation_id: "cid-1", generation_id: "gen-live" },
+      ts: t0, seq: 1,
+    }));
+    ws.send(JSON.stringify({
+      type: "run.event", runId: run.id, source: "hook", hookEventName: "afterAgentThought",
+      payload: { text: "还在看", conversation_id: "cid-1", generation_id: "gen-live" },
+      ts: t0 + SILENT_RUNNING_MS - 30_000, seq: 2,
+    }));
+    await new Promise((r2) => setTimeout(r2, 120));
+    hub!.runs.sweepTimeouts(t0 + SILENT_RUNNING_MS + 1_000);
+    const after = (await (await api(`/api/runs/${run.id}`)).json()) as any;
+    expect(after.status).toBe("running");
+    ws.close();
+  });
+
+  test("a pending ask is not reclaimed as silence", async () => {
+    const { ws, api } = await startWithExt();
+    const r = await api("/api/runs", { method: "POST", body: JSON.stringify({ machineId: "m-1", workspaceRoot: "/ws/a", prompt: "问" }) });
+    const { run } = await r.json() as any;
+    const t0 = Date.now();
+    ws.send(JSON.stringify({ type: "run.ack", runId: run.id, status: "accepted" }));
+    ws.send(JSON.stringify({ type: "run.bound", runId: run.id, conversationId: "cid-1", promptMatch: true }));
+    ws.send(JSON.stringify({
+      type: "run.event", runId: run.id, source: "hook", hookEventName: "beforeSubmitPrompt",
+      payload: { prompt: "问", conversation_id: "cid-1", generation_id: "gen-live" },
+      ts: t0, seq: 1,
+    }));
+    await new Promise((r2) => setTimeout(r2, 120));
+    hub!.db.query("UPDATE runs SET pending_ask=?1 WHERE id=?2").run(JSON.stringify({
+      request_id: "ask-1", questions: [],
+    }), run.id);
+    hub!.runs.sweepTimeouts(t0 + SILENT_RUNNING_MS + 5_000);
+    const after = (await (await api(`/api/runs/${run.id}`)).json()) as any;
+    expect(after.status).toBe("running");
     ws.close();
   });
 });

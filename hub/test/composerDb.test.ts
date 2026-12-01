@@ -5,7 +5,7 @@ import { hostname, tmpdir } from "os";
 import { join } from "path";
 import { TRANSCRIPT_BIND_WINDOW_MS } from "../../extension/src/transcriptBind";
 import {
-  composerBindAnchor, composerFeedWatches, cursorFromEmitted, dispatchUserText, emptyCursor, matchComposer, matchComposerByCreatedAt, planComposerTick, readComposerHead, readComposerView, readHeaderCandidates,
+  composerBindAnchor, composerErrorText, composerFeedWatches, cursorFromEmitted, dispatchUserText, emptyCursor, matchComposer, matchComposerByCreatedAt, parseComposer, planComposerTick, readComposerHead, readComposerView, readHeaderCandidates, seedCursor,
   type ComposerBubble, type ComposerView,
 } from "../src/composerDb";
 import { createServer, type HubServer } from "../src/index";
@@ -1236,6 +1236,96 @@ describe("windows composer bind", () => {
     expect(hold.events.some((e) => e.hook === "stop")).toBe(false);
     const done = planComposerTick(cleared, [], hold.cursor);
     expect(done.events.find((e) => e.hook === "stop")?.payload.status).toBe("aborted");
+  });
+
+  // r-bc2444c5: the hook already wrote beforeSubmitPrompt, then Cursor aborted
+  // with an empty assistant bubble. The feed's first look never sees a live uuid.
+  test("a hook submit plus an already-aborted empty composer stops on the error", () => {
+    const cursor = cursorFromEmitted([
+      { source: "hook", hook: "beforeSubmitPrompt", payload: { prompt: "看图", bubble_id: "u", generation_id: "gen-live", conversation_id: "cid-1" } },
+    ]);
+    expect(cursor.sawGeneration).toBe(true);
+    expect(cursor.armedGen).toBe("gen-live");
+    const aborted = snap({
+      cid: "cid-1",
+      status: "aborted",
+      generationId: null,
+      lastGenerationId: "gen-live",
+      errorText: "Cannot read properties of undefined (reading 'map')",
+      bubbles: [
+        bubble({ id: "u", type: 1, text: "看图", requestId: "gen-live" }),
+        bubble({ id: "e", type: 2, errorText: "Cannot read properties of undefined (reading 'map')" }),
+      ],
+    });
+    const { events, cursor: next } = planComposerTick(aborted, [], cursor);
+    expect(events.find((e) => e.hook === "stop")?.payload).toMatchObject({
+      status: "error",
+      generation_id: "gen-live",
+      error: "COMPOSER_ERROR",
+    });
+    expect(next.stopped).toBe(true);
+  });
+
+  test("an already-cleared aborted composer with no error still stops after one hold", () => {
+    const cursor = cursorFromEmitted([
+      { source: "hook", hook: "beforeSubmitPrompt", payload: { prompt: "hi", bubble_id: "u", generation_id: "gen-live" } },
+    ]);
+    const cleared = snap({
+      cid: "cid-1",
+      status: "aborted",
+      generationId: null,
+      bubbles: [bubble({ id: "u", type: 1, text: "hi", requestId: "gen-live" })],
+    });
+    const hold = planComposerTick(cleared, [], cursor);
+    expect(hold.events.some((e) => e.hook === "stop")).toBe(false);
+    const done = planComposerTick(cleared, [], hold.cursor);
+    expect(done.events.find((e) => e.hook === "stop")?.payload).toMatchObject({
+      status: "aborted",
+      generation_id: "gen-live",
+    });
+  });
+
+  test("the first aborted sample with an empty assistant still stops once sawGeneration is set from the submit", () => {
+    const first = planComposerTick(snap({
+      cid: "cid-1",
+      status: "aborted",
+      generationId: null,
+      errorText: "Cannot read properties of undefined (reading 'map')",
+      bubbles: [bubble({ id: "u", type: 1, text: "看图", requestId: "gen-live" })],
+    }), [], emptyCursor());
+    expect(first.cursor.sawGeneration).toBe(true);
+    expect(first.events.find((e) => e.hook === "stop")?.payload).toMatchObject({
+      status: "error",
+      generation_id: "gen-live",
+      error: "COMPOSER_ERROR",
+    });
+  });
+
+  test("seedCursor remembers a submit when the uuid is already gone", () => {
+    const cursor = seedCursor(snap({
+      cid: "cid-1",
+      status: "aborted",
+      generationId: null,
+      lastGenerationId: "gen-live",
+      bubbles: [bubble({ id: "u", type: 1, text: "hi", requestId: "gen-live" })],
+    }), [], 1);
+    expect(cursor.sawGeneration).toBe(true);
+    expect(cursor.armedGen).toBe("gen-live");
+    expect(cursor.users).toEqual(["u"]);
+  });
+
+  test("parseComposer keeps a cleared uuid empty and reads latestChatGenerationUUID plus errorDetails", () => {
+    const view = parseComposer("cid-1", {
+      status: "aborted",
+      chatGenerationUUID: "",
+      latestChatGenerationUUID: "gen-live",
+      errorDetails: { message: "Cannot read properties of undefined (reading 'map')" },
+    }, [bubble({ id: "u", type: 1, text: "看图" })]);
+    expect(view?.generationId).toBeNull();
+    expect(view?.lastGenerationId).toBe("gen-live");
+    expect(view?.status).toBe("aborted");
+    expect(composerErrorText(view?.errorText)).toContain("map");
+    expect(view?.errorText).toContain("map");
   });
 
   test("binds the composer createNew wrote, without a user bubble and across Windows path case", () => {

@@ -201,7 +201,7 @@ describe("Board unread chrome", () => {
   test("running card shows a spinner next to the badge", () => {
     const html = renderToStaticMarkup(
       <Board
-        runs={[{ ...run, status: "running", ended_at: null, end_reason: null }]}
+        runs={[{ ...run, status: "running", ended_at: null, end_reason: null, last_event_at: Date.now() }]}
         machines={[{ id: "m-1", name: "Mac-A", os: "darwin", cursor_version: null, extension_version: null, open_workspaces: "[]", status: "online", last_seen_at: 1 }]}
         selected={null}
         onSelect={() => {}}

@@ -47,6 +47,11 @@ import { matchRolloutTurn, parseChatgptRoot, readRollout, rolloutCardText, type 
 
 const DISPATCH_TIMEOUT_MS = 30_000;
 /**
+ * 已经看到提交，但没有思考、工具、记录或回复。
+ * 跟 30 秒「续聊根本没开始」分开：那条路把 beforeSubmitPrompt 当成活动。
+ */
+export const SILENT_RUNNING_MS = 5 * 60 * 1000;
+/**
  * 带附件的派发静默上限。大图写剪贴板会堵住扩展宿主，这段时间发不出 run.progress。
  * 芯片等待期间进度仍会把 started_at 续上，所以这不是贴图总时长。
  */
@@ -1228,6 +1233,7 @@ export class RunService {
     }
     this.replayCursorSessionEndStops();
     this.sweepUnstartedFollowups(now);
+    for (const machineId of this.sweepSilentRunning(now)) machines.add(machineId);
     for (const machineId of this.sweepOrphanRunning()) machines.add(machineId);
     for (const machineId of machines) this.promoteNextQueued(machineId);
   }
@@ -1294,6 +1300,46 @@ export class RunService {
       this.recordFollowupRejection(row.id, "FOLLOWUP_NOT_STARTED", row.alert_prompt ?? undefined);
       this.setStatus(row.id, "error", { end_reason: "FOLLOWUP_NOT_STARTED" });
     }
+  }
+
+  /**
+   * 提交已经发生，之后几分钟没有思考、工具、记录或回复。
+   * 不等机器离线。问询和还没消化的续发留着。
+   */
+  private sweepSilentRunning(now: number): string[] {
+    const rows = this.db.query(
+      `SELECT id, machine_id, created_at, started_at, live_generation_id, retired_generation_ids, pending_ask
+       FROM runs WHERE status='running'`,
+    ).all() as {
+      id: string; machine_id: string; created_at: number; started_at: number | null;
+      live_generation_id: string | null; retired_generation_ids: string | null; pending_ask: string | null;
+    }[];
+    const machines: string[] = [];
+    for (const row of rows) {
+      if (row.pending_ask && row.pending_ask.trim() && row.pending_ask.trim() !== "null") continue;
+      if (this.unconsumedOutboundCount(row.id) > 0) continue;
+      const since = (row.started_at ?? row.created_at) - 2_000;
+      const bsp = this.db.query(
+        `SELECT MAX(ts) AS ts FROM run_events
+         WHERE run_id=?1 AND ts>=?2 AND hook_event_name='beforeSubmitPrompt'`,
+      ).get(row.id, since) as { ts: number | null } | null;
+      if (typeof bsp?.ts !== "number") continue;
+      const progress = this.db.query(
+        `SELECT MAX(ts) AS ts FROM run_events
+         WHERE run_id=?1 AND ts>=?2
+           AND COALESCE(hook_event_name, '') NOT IN ('beforeSubmitPrompt', 'sessionStart')`,
+      ).get(row.id, since) as { ts: number | null } | null;
+      const anchor = Math.max(bsp.ts, typeof progress?.ts === "number" ? progress.ts : 0);
+      if (now - anchor < SILENT_RUNNING_MS) continue;
+      const retired = appendRetired(parseRetiredIds(row.retired_generation_ids).ids, genOf(row.live_generation_id));
+      this.db.query(
+        `UPDATE runs SET live_generation_id=NULL, retired_generation_ids=?1 WHERE id=?2`,
+      ).run(JSON.stringify(retired), row.id);
+      this.setStatus(row.id, "unknown", { end_reason: "NO_ACTIVITY" });
+      this.audit("hub", "SWEEP_NO_ACTIVITY", row.id);
+      machines.push(row.machine_id);
+    }
+    return machines;
   }
 
   /**

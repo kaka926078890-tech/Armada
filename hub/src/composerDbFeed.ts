@@ -125,7 +125,10 @@ export function startComposerFeed(opts: {
       if (!cur) {
         const dbEvents = opts.hub.query(
           `SELECT source, hook_event_name AS hook, payload FROM run_events
-           WHERE run_id=?1 AND source IN ('db','subagent-transcript') ORDER BY seq`,
+           WHERE run_id=?1 AND (
+             source IN ('db','subagent-transcript')
+             OR (source='hook' AND hook_event_name='beforeSubmitPrompt')
+           ) ORDER BY seq`,
         ).all(run.id) as { source: string; hook: string | null; payload: string }[];
         if (dbEvents.length) {
           cur = cursorFromEmitted(dbEvents.map((e) => ({

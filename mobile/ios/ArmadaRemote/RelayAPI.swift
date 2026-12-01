@@ -237,6 +237,8 @@ struct RunDTO: Decodable, Identifiable, Hashable {
     var canRetry: Bool?
     var archived: Bool?
     var updatedAt: Int?
+    /// 最近一条事件的时间。运行中长时间不更新时，卡片写「已无活动」。
+    var activityAt: Int?
     var readBasis: Int?
     var title: String?
     var alertPrompt: String?
@@ -666,6 +668,8 @@ enum RelayAPIError: LocalizedError {
         case "IMAGE_PASTE_DISABLED": return "被控机关了贴图"
         case "IMAGE_PASTE_FAILED": return "图片没贴进 Cursor，请重试"
         case "FOLLOWUP_NOT_STARTED": return "续聊没有发出去。Cursor 没有开始这一轮，上一轮答复还在。"
+        case "NO_ACTIVITY": return "已经开始，但有几分钟没有新的思考、工具或回复。"
+        case "COMPOSER_ERROR": return "Cursor 提交时中断了这一轮，没有生成回复。"
         case "NO_ROUTE": return "当前中转还不支持发图"
         case "SNIPPET_INVALID": return "标题和提示词都不能为空，且不要超长"
         case "SNIPPET_LIMIT": return "最多 30 条快捷提示词"
