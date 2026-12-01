@@ -10,15 +10,23 @@ Armada 按 **面** 发版：扩展、桌面、iOS、Android 可以不同号。RE
 
 ## Unreleased
 
+---
+
+## 2026-12-01 — 扩展 0.4.75 · iOS TF 49 · Android 0.1.16 · 桌面 0.1.0
+
 ### 新增
 
-- 新派发和续聊都可以选这台 Cursor 报上来的模型。不选则沿用 Cursor 当前模型。网页、iOS、Android 用同一份列表。受控端要装带这个能力的扩展后，列表才会出现。
+- 新派发和续聊都可以选这台 Cursor 报上来的模型。不选则沿用 Cursor 当前模型。网页、iOS、Android 用同一份列表。
 
 ### 修复
 
 - 调试口关闭时，窗口声明了 `commandAnswerAsk` 也可以回答普通问询。原先只有 `commandFollowup` 才放行。
 - macOS 桌面壳把单独的 Shift 交给输入法。派发框和续聊框里可以按 Shift 切换中英文。重新打包桌面壳之后生效。
 - 派发框改回 Enter 发送，Shift+Enter 换行，与续聊框一致。输入法正在选词时，Enter 仍不发送。
+
+### 操作员注意
+
+扩展装 **0.4.75**。同号 0.4.74 不会被覆盖。中台须是含 `REQUIRED_EXTENSION_VERSION=0.4.75` 的包装 hub，重新打包并覆盖安装后，Mac 才会在空闲时 Reload 到这一版。桌面仍是 **0.1.0**。iOS 仍是 TestFlight **49**。Android 仍是 **0.1.16**。已装的手机包还没有模型选择；源码里的 iOS / Android 有。
 
 ---
 
