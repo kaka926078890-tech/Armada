@@ -14,6 +14,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 import okhttp3.sse.EventSource
 import org.json.JSONObject
@@ -379,21 +381,30 @@ class SessionVm(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    fun adoptPostedRun(run: RunDto) {
+        val next = applyStreamRun(_state.value.board, run)
+        _state.value = _state.value.copy(board = next, lastError = null)
+    }
+
     suspend fun refresh() {
         if (!_state.value.bound) return
         refreshSeq++
         val seq = refreshSeq
         try {
             val client = api()
-            val page = withContext(Dispatchers.IO) { client.workspaces() }
+            val hiddenFallback = _state.value.board.hidden
+            val (page, reload, runs, hidden) = coroutineScope {
+                val pageD = async(Dispatchers.IO) { client.workspaces() }
+                val reloadD = async(Dispatchers.IO) { runCatching { client.cursorReload() }.getOrNull() }
+                val runsD = async(Dispatchers.IO) { client.runs() }
+                val hiddenD = async(Dispatchers.IO) {
+                    runCatching { client.runs(hidden = true) }.getOrDefault(hiddenFallback)
+                }
+                val page = pageD.await()
+                Quad(page, page.cursorReload ?: reloadD.await(), runsD.await(), hiddenD.await())
+            }
             val offline = page.hubOffline
             val ws = page.workspaces
-            val fromWs = page.cursorReload
-            val reload = fromWs ?: withContext(Dispatchers.IO) { runCatching { client.cursorReload() }.getOrNull() }
-            val runs = withContext(Dispatchers.IO) { client.runs() }
-            val hidden = withContext(Dispatchers.IO) {
-                runCatching { client.runs(hidden = true) }.getOrDefault(_state.value.board.hidden)
-            }
             if (seq != refreshSeq) return
             _state.value = _state.value.copy(
                 hubOffline = offline,
@@ -470,3 +481,5 @@ object PushInbox {
     @Volatile var pendingFcm: String? = null
     @Volatile var watchingId: String? = null
 }
+
+private data class Quad<A, B, C, D>(val a: A, val b: B, val c: C, val d: D)

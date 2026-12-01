@@ -146,6 +146,14 @@ export interface ExecutorDeps {
    * Called when conversation_id is already known (followup) so we do not wait for hooks.
    */
   bindKnown?: (args: { runId: string; conversationId: string; prompt: string; workspaceRoot: string }) => void;
+  /**
+   * 注入按键/CDP 成功后，等 Cursor 真正开轮再 ack。
+   * 未提供时保持原行为（测试默认立刻 ack）。
+   */
+  waitForFollowupStart?: (
+    runId: string,
+    opts?: { shouldAbort?: () => boolean; conversationId?: string; workspaceRoot?: string; prompt?: string },
+  ) => Promise<{ ok: boolean; reason?: string }>;
   /** Override path of the machine-wide CDP inject lock (tests / non-default home). */
   cdpLockPath?: string;
   /** Override ~/.armada for the sidecar .code-workspace used to force a new OS window. */
@@ -658,6 +666,62 @@ export class Executor {
     }
   }
 
+  private async confirmFollowupStart(
+    runId: string,
+    shouldAbort: (() => boolean) | undefined,
+    msg: { conversationId: string; workspaceRoot: string; prompt: string },
+  ): Promise<{ ok: boolean; reason?: string }> {
+    if (!this.deps.waitForFollowupStart) return { ok: true };
+    return this.deps.waitForFollowupStart(runId, {
+      shouldAbort,
+      conversationId: msg.conversationId,
+      workspaceRoot: msg.workspaceRoot,
+      prompt: msg.prompt,
+    });
+  }
+
+  private async acceptFollowupAfterStart(
+    msg: {
+      runId: string;
+      conversationId: string;
+      workspaceRoot: string;
+      prompt: string;
+      attachments?: { id?: string; sha256?: string; mime?: string }[];
+      live?: boolean;
+    },
+    stop: () => boolean,
+  ): Promise<void> {
+    const attachments = Array.isArray(msg.attachments) ? msg.attachments : [];
+    if (!msg.live) {
+      this.deps.addPending?.({
+        runId: msg.runId,
+        workspaceRoot: msg.workspaceRoot,
+        prompt: msg.prompt,
+        dispatchedAt: Date.now(),
+        attachmentIds: attachments.map((a) => a.sha256 || a.id).filter((x): x is string => !!x),
+      });
+    }
+    const started = await this.confirmFollowupStart(msg.runId, stop, msg);
+    if (!started.ok) {
+      this.deps.removePending?.(msg.runId);
+      this.deps.send({
+        type: "run.ack", runId: msg.runId, status: "rejected",
+        reason: started.reason ?? "FOLLOWUP_NOT_STARTED",
+      });
+      return;
+    }
+    this.deps.onInjected?.(msg.runId);
+    if (!msg.live) {
+      this.deps.bindKnown?.({
+        runId: msg.runId,
+        conversationId: msg.conversationId,
+        prompt: msg.prompt,
+        workspaceRoot: msg.workspaceRoot,
+      });
+    }
+    this.deps.send({ type: "run.ack", runId: msg.runId, status: "accepted" });
+  }
+
   async followup(msg: {
     runId: string;
     conversationId: string;
@@ -706,23 +770,7 @@ export class Executor {
           });
           return;
         }
-        this.deps.onInjected?.(msg.runId);
-        if (!msg.live) {
-          this.deps.addPending?.({
-            runId: msg.runId,
-            workspaceRoot: msg.workspaceRoot,
-            prompt: msg.prompt,
-            dispatchedAt: Date.now(),
-            attachmentIds: attachments.map((a) => a.sha256 || a.id).filter((x): x is string => !!x),
-          });
-          this.deps.bindKnown?.({
-            runId: msg.runId,
-            conversationId: msg.conversationId,
-            prompt: msg.prompt,
-            workspaceRoot: msg.workspaceRoot,
-          });
-        }
-        this.deps.send({ type: "run.ack", runId: msg.runId, status: "accepted" });
+        await this.acceptFollowupAfterStart(msg, stop);
         return;
       }
       if (down) {
@@ -765,23 +813,7 @@ export class Executor {
           return;
         }
       }
-      this.deps.onInjected?.(msg.runId);
-      if (!msg.live) {
-        this.deps.addPending?.({
-          runId: msg.runId,
-          workspaceRoot: msg.workspaceRoot,
-          prompt: msg.prompt,
-          dispatchedAt: Date.now(),
-          attachmentIds: attachments.map((a) => a.sha256 || a.id).filter((x): x is string => !!x),
-        });
-        this.deps.bindKnown?.({
-          runId: msg.runId,
-          conversationId: msg.conversationId,
-          prompt: msg.prompt,
-          workspaceRoot: msg.workspaceRoot,
-        });
-      }
-      this.deps.send({ type: "run.ack", runId: msg.runId, status: "accepted" });
+      await this.acceptFollowupAfterStart(msg, stop);
     } catch (e) {
       this.deps.send({ type: "run.ack", runId: msg.runId, status: "rejected", reason: `FOLLOWUP_FAILED:${String(e)}` });
     } finally {

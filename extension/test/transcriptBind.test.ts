@@ -15,6 +15,8 @@ import {
   matchTranscriptToPending,
   stopPayloadFromTranscriptLine,
   transcriptsDirForWorkspace,
+  transcriptsDirsForRoots,
+  findTranscriptForConversation,
   isWithinTranscriptBindWindow,
   TRANSCRIPT_BIND_WINDOW_MS,
   stopFromTranscriptFileContent,
@@ -257,6 +259,22 @@ describe("transcriptsDirForWorkspace", () => {
     const slug = join(home, ".cursor", "projects", "c-Users-PC-Desktop-work", "agent-transcripts");
     mkdirSync(slug, { recursive: true });
     expect(transcriptsDirForWorkspace(home, "C:\\Users\\PC\\Desktop\\work")).toBe(slug);
+  });
+});
+
+describe("findTranscriptForConversation", () => {
+  test("finds jsonl under a sibling workspace root in a multi-root window", () => {
+    const home = mkdtempSync(join(tmpdir(), "armada-home-"));
+    const cid = "dbc425d8-ff0d-4d6a-9457-b733f6609207";
+    const first = join(home, ".cursor", "projects", "Users-foo-chatkit-middleware", "agent-transcripts");
+    mkdirSync(join(first, cid), { recursive: true });
+    const jsonl = join(first, cid, `${cid}.jsonl`);
+    writeFileSync(jsonl, "{}" + "\n");
+    const roots = ["/Users/foo/chatkit-middleware", "/Users/foo/cursor-armada"];
+    expect(transcriptsDirForWorkspace(home, "/Users/foo/cursor-armada")).toBeNull();
+    expect(transcriptsDirsForRoots(home, roots)).toEqual([first]);
+    expect(findTranscriptForConversation(home, roots, cid)).toBe(jsonl);
+    expect(findTranscriptForConversation(home, ["/Users/foo/cursor-armada"], cid)).toBeNull();
   });
 });
 

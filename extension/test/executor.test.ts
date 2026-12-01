@@ -115,6 +115,38 @@ describe("Executor image path", () => {
     expect(acks.at(-1)).toEqual({ type: "run.ack", runId: "r1", status: "accepted" });
   });
 
+  test("followup does not bindKnown or ack until Cursor actually starts the turn", async () => {
+    const bound: string[] = [];
+    const pending: string[] = [];
+    const { ex, acks } = makeExec({
+      autoSubmit: async () => true,
+      addPending: (run) => { pending.push(run.runId); },
+      removePending: (runId) => { pending.splice(pending.indexOf(runId), 1); },
+      bindKnown: (args) => { bound.push(args.runId); },
+      waitForFollowupStart: async () => ({ ok: false, reason: "FOLLOWUP_NOT_STARTED" }),
+    });
+    await ex.followup({
+      runId: "r1", conversationId: "c1", prompt: "继续", workspaceRoot: "/ws/a",
+    });
+    expect(pending).toEqual([]);
+    expect(bound).toEqual([]);
+    expect(acks.at(-1)).toEqual({ type: "run.ack", runId: "r1", status: "rejected", reason: "FOLLOWUP_NOT_STARTED" });
+  });
+
+  test("followup binds only after waitForFollowupStart confirms the turn", async () => {
+    const bound: string[] = [];
+    const { ex, acks } = makeExec({
+      autoSubmit: async () => true,
+      bindKnown: (args) => { bound.push(args.runId); },
+      waitForFollowupStart: async () => ({ ok: true }),
+    });
+    await ex.followup({
+      runId: "r1", conversationId: "c1", prompt: "继续", workspaceRoot: "/ws/a",
+    });
+    expect(bound).toEqual(["r1"]);
+    expect(acks.at(-1)).toEqual({ type: "run.ack", runId: "r1", status: "accepted" });
+  });
+
   test("a previous cancel is cleared once the next start holds the inject lock", async () => {
     const cancelled = new Set(["r1"]);
     const { ex, acks } = makeExec({

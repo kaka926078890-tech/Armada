@@ -427,10 +427,25 @@ fun optionalChanged(current: String?, incoming: String?): Boolean = current != i
 
 fun shouldUpdateBadge(current: Int, next: Int): Boolean = current != next
 
+fun runFreshnessTs(run: RunDto): Long = maxOf(run.updatedAt ?: 0L, run.activityAt ?: 0L)
+
+/** 全量刷新可能带回更早拍到的列表。同一条 run 本地 updatedAt/activityAt 更新时保留本地。 */
+fun preferFresherRun(local: RunDto?, incoming: RunDto): RunDto {
+    if (local == null) return incoming
+    return if (runFreshnessTs(local) > runFreshnessTs(incoming)) {
+        coalesceFinalText(local, incoming)
+    } else {
+        coalesceFinalText(incoming, local)
+    }
+}
+
 fun keepListBodies(incoming: List<RunDto>, prior: List<RunDto>): List<RunDto> {
     val old = prior.associateBy { it.runId }
-    return incoming.map { r -> coalesceFinalText(r, old[r.runId]) }
+    return incoming.map { r -> preferFresherRun(old[r.runId], r) }
 }
+
+/** 目标任务还在跑时，续聊只能发文字，不要先选图再等中台拒绝。 */
+fun followupAllowsImages(target: RunDto?): Boolean = target == null || !target.isLive
 
 /** 运行中的正文仍是上一轮。这一轮的答复要等结束后再显示。 */
 fun detailVisibleReply(isLive: Boolean, finalText: String?): String? = if (isLive) null else finalText

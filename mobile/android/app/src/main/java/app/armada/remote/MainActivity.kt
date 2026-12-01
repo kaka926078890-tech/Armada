@@ -909,7 +909,10 @@ fun DispatchSheet(vm: SessionVm, workspace: WorkspaceDto, followupRunId: String?
     val chatgptTextOnly = live.workspaceRoot.startsWith("chatgpt:")
     val models = if (chatgptTextOnly) emptyList() else live.models
     val pickedModel = models.firstOrNull { it.id == modelId }?.id.orEmpty()
-    val photoEnabled = !chatgptTextOnly
+    val followupTarget = followupRunId?.let { id ->
+        state.board.runs.firstOrNull { it.runId == id } ?: state.board.hidden.firstOrNull { it.runId == id }
+    }
+    val photoEnabled = !chatgptTextOnly && followupAllowsImages(followupTarget)
     val injectReady = if (followupRunId == null) live.canDispatch else live.canFollowupInject
     val canSend = injectReady && !sending && !listening && (trimmed.isNotEmpty() || (photoEnabled && drafts.isNotEmpty()))
     fun send() {
@@ -943,8 +946,9 @@ fun DispatchSheet(vm: SessionVm, workspace: WorkspaceDto, followupRunId: String?
                 } else {
                     vm.api().dispatch(live.workspaceId, trimmed, ids, model, modelParams)
                 }
-                vm.refresh()
+                vm.adoptPostedRun(run)
                 onSent(run.column)
+                scope.launch { vm.refresh() }
             } catch (e: Exception) {
                 err = e.uiMessage()
             } finally {
@@ -1055,6 +1059,8 @@ fun DispatchSheet(vm: SessionVm, workspace: WorkspaceDto, followupRunId: String?
                 if (sending) return@photo
                 if (chatgptTextOnly) {
                     err = operatorMessage("CHATGPT_TEXT_ONLY")
+                } else if (!followupAllowsImages(followupTarget)) {
+                    err = operatorMessage("OUTBOUND_TEXT_ONLY")
                 } else if (!canAcceptMoreAttachments(drafts.size, 1, cap)) {
                     err = operatorMessage("ATTACHMENT_COUNT")
                 } else {
@@ -1064,6 +1070,7 @@ fun DispatchSheet(vm: SessionVm, workspace: WorkspaceDto, followupRunId: String?
             onPhotoLong = {
                 if (sending) return@ComposerBar
                 if (chatgptTextOnly) err = operatorMessage("CHATGPT_TEXT_ONLY")
+                else if (!followupAllowsImages(followupTarget)) err = operatorMessage("OUTBOUND_TEXT_ONLY")
                 else addClipboard()
             },
             showModel = models.isNotEmpty() || !live.currentModel.isNullOrBlank(),
@@ -1171,7 +1178,7 @@ fun RunDetailScreen(vm: SessionVm, state: UiState, runId: String, onBack: () -> 
     LaunchedEffect(runId) {
         reloadDetail()
         while (true) {
-            if (state.streamHealthy) {
+            if (vm.state.value.streamHealthy) {
                 delay(1000)
                 continue
             }
@@ -1364,7 +1371,12 @@ fun RunDetailScreen(vm: SessionVm, state: UiState, runId: String, onBack: () -> 
                 vm = vm,
                 workspace = ws,
                 followupRunId = runId,
-                onSent = { scope.launch { vm.refresh(); runCatching { adopt(vm.api().run(runId)) } } },
+                onSent = {
+                    showFollow = false
+                    val posted = vm.state.value.board.runs.find { it.runId == runId }
+                        ?: vm.state.value.board.hidden.find { it.runId == runId }
+                    if (posted != null) adopt(posted)
+                },
                 onDismiss = { showFollow = false },
             )
         }

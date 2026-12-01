@@ -1,3 +1,11 @@
+## 2026-12-01 — 扩展 0.4.80 · Android 0.1.20
+
+- 续聊注入成功后等 Cursor 真正开轮（beforeSubmitPrompt 或 transcript 新用户句）再报 running；超时以 FOLLOWUP_NOT_STARTED 拒绝，避免假 running 和失败后粘滞重试。
+- 多根工作区下按所有 workspace folder 查找并监视 transcript（jsonl 常落在第一个文件夹的 project slug 下）。
+- Android：详情轮询读当前 `streamHealthy`；派发/续聊 POST 成功立刻 `applyStreamRun`；全量刷新并行且不覆盖更新的本地快照；详情续聊不再第二次全量刷新；目标还在跑时不让选图。
+
+装 `Armada-Remote-0.1.20-release.apk`（versionCode 21），盖掉 **0.1.19**。扩展须空闲 Reload 到 **0.4.80**（同号不会覆盖）。中台须是含 `REQUIRED_EXTENSION_VERSION=0.4.80` 的包装 hub。不要先装再 Reload 漏掉 vsix 小版本。中转这一轮不用升。
+
 # Changelog
 
 Armada 按 **面** 发版：扩展、桌面、iOS、Android 可以不同号。README 顶部「当前版本」表只反映此刻要装的号；本文件按日期记下每个号修了什么、新了什么。

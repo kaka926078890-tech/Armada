@@ -2,7 +2,7 @@ import * as vscode from "vscode";
 import WebSocket from "ws";
 import { randomUUID } from "crypto";
 import { hostname, homedir } from "os";
-import { readFileSync, readdirSync, openSync, readSync, closeSync, fstatSync, existsSync, mkdirSync, writeFileSync, copyFileSync, unlinkSync } from "fs";
+import { readFileSync, readdirSync, openSync, readSync, closeSync, fstatSync, existsSync, mkdirSync, writeFileSync, copyFileSync, unlinkSync, statSync } from "fs";
 import { join } from "path";
 import { loadConfig } from "./config";
 import { WS_HEARTBEAT_MS, WsClientCore } from "./wsClient";
@@ -37,7 +37,9 @@ function retireWinKeys() {
 
 const desktopKeys = process.platform === "win32" || process.platform === "darwin";
 import { mergeHooks, hooksDriftHash, spoolScriptName, shouldInstallArmadaHooks, installBundledSpoolScript } from "./hooksInstall";
-import { collectTranscriptViews, collectTranscriptTails, matchTranscriptToPending, stopPayloadFromTranscriptLine, stopFromTranscriptFileContent, transcriptsDirForWorkspace, isWithinTranscriptBindWindow, bindScanMinMtime, FollowupStopGuard, listSubagentTranscripts, childCidFromSubagentPath, decideLateTranscriptAttach, transcriptJsonlPath } from "./transcriptBind";
+import { collectTranscriptViews, collectTranscriptTails, matchTranscriptToPending, stopPayloadFromTranscriptLine, stopFromTranscriptFileContent, transcriptsDirForWorkspace, transcriptsDirsForRoots, findTranscriptForConversation, extractUserTurns, isWithinTranscriptBindWindow, bindScanMinMtime, FollowupStopGuard, listSubagentTranscripts, childCidFromSubagentPath, decideLateTranscriptAttach, transcriptJsonlPath } from "./transcriptBind";
+import { waitForFollowupStart, FOLLOWUP_START_TIMEOUT_MS } from "./followupStart";
+import { normalizePrompt } from "./promptNormalize";
 import { TranscriptDirWatcher, debounceLeading, watchTranscriptDir, watchFileSize, TRANSCRIPT_WATCHDOG_MS, TRANSCRIPT_WATCH_DEBOUNCE_MS } from "./transcriptWatch";
 import { createExtSeq } from "./extSeq";
 import { hubRunsNeedingTranscriptFollow, shouldArmFollowupStopOnAdopt } from "./adoptRuns";
@@ -117,6 +119,7 @@ export function activate(context: vscode.ExtensionContext): void {
   const sizeWatches = new Map<string, () => void>();
   const cancelWatcher = new CancelWatcher();
   const followupStopGuard = new FollowupStopGuard();
+  const followupStarted = new Set<string>();
   const askLastByRun = new Map<string, string>();
   const askRecent = new Map<string, { requestId: string; key: string }>();
   let askMisses = 0;
@@ -232,11 +235,11 @@ export function activate(context: vscode.ExtensionContext): void {
     if (process.platform === "win32") return;
     for (const [runId, owner] of boundRuns) {
       const root = boundWorkspaces.get(runId);
-      const dir = root ? transcriptsDirForWorkspace(homedir(), root) : null;
-      const jsonl = dir ? transcriptJsonlPath(dir, owner.conversationId) : null;
-      const candidate = jsonl && existsSync(jsonl) && transcriptPathBelongsToCid(jsonl, owner.conversationId)
-        ? jsonl
-        : null;
+      const candidate = findTranscriptForConversation(
+        homedir(),
+        [root, ...workspaces()].filter((x): x is string => !!x),
+        owner.conversationId,
+      );
       const d = decideLateTranscriptAttach({
         alreadyAttachedPath: boundPaths.get(runId),
         candidatePath: candidate,
@@ -300,10 +303,12 @@ export function activate(context: vscode.ExtensionContext): void {
     }
     for (const run of pendingRuns) {
       if (!isWithinTranscriptBindWindow(run.dispatchedAt)) continue;
-      const dir = transcriptsDirForWorkspace(homedir(), run.workspaceRoot);
-      if (!dir || seen.has(dir)) continue;
-      seen.add(dir);
-      files.push(...collectTranscriptViews(dir, { minMtimeMs: bindScanMinMtime(earliest) }));
+      const dirs = transcriptsDirsForRoots(homedir(), [run.workspaceRoot, ...workspaces()]);
+      for (const dir of dirs) {
+        if (seen.has(dir)) continue;
+        seen.add(dir);
+        files.push(...collectTranscriptViews(dir, { minMtimeMs: bindScanMinMtime(earliest) }));
+      }
     }
     const match = matchTranscriptToPending(pendingRuns, files, { boundCids });
     if (isAmbiguousMatch(match)) {
@@ -328,11 +333,11 @@ export function activate(context: vscode.ExtensionContext): void {
   });
 
   const watchWorkspaceTranscripts = (workspaceRoot: string): void => {
-    const dir = transcriptsDirForWorkspace(homedir(), workspaceRoot);
-    if (!dir) return;
-    const n = dirWatch.watched().length;
-    dirWatch.ensure(dir);
-    if (dirWatch.watched().length !== n) log(`transcript watch ${dir}`);
+    for (const dir of transcriptsDirsForRoots(homedir(), [workspaceRoot, ...workspaces()])) {
+      const n = dirWatch.watched().length;
+      dirWatch.ensure(dir);
+      if (dirWatch.watched().length !== n) log(`transcript watch ${dir}`);
+    }
   };
 
   const windowsFeed = createWindowsComposerFeed({
@@ -460,14 +465,51 @@ export function activate(context: vscode.ExtensionContext): void {
     bindKnown: ({ runId, conversationId, workspaceRoot }) => {
       const run = pendingRuns.find((r) => r.runId === runId);
       if (!run) return;
-      const dir = transcriptsDirForWorkspace(homedir(), workspaceRoot);
-      const path = dir ? transcriptJsonlPath(dir, conversationId) : null;
+      const path = findTranscriptForConversation(
+        homedir(),
+        [workspaceRoot, ...workspaces()],
+        conversationId,
+      );
       applyBinding({
         run,
         conversationId,
-        transcriptPath: path && existsSync(path) ? path : null,
+        transcriptPath: path,
         promptMatch: true,
       }, "followup");
+    },
+    waitForFollowupStart: async (runId, opts) => {
+      const roots = [opts?.workspaceRoot, ...workspaces()].filter((x): x is string => !!x);
+      const cid = opts?.conversationId;
+      const want = opts?.prompt ? normalizePrompt(opts.prompt) : "";
+      let originSize = 0;
+      const initialPath = cid ? findTranscriptForConversation(homedir(), roots, cid) : null;
+      if (initialPath) {
+        try { originSize = statSync(initialPath).size; } catch { originSize = 0; }
+        if (opts?.workspaceRoot) watchWorkspaceTranscripts(opts.workspaceRoot);
+        else if (roots[0]) watchWorkspaceTranscripts(roots[0]);
+      }
+      return waitForFollowupStart({
+        timeoutMs: FOLLOWUP_START_TIMEOUT_MS,
+        sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
+        shouldAbort: opts?.shouldAbort,
+        hasStarted: () => {
+          if (followupStarted.has(runId)) return true;
+          if (!cid) return false;
+          const path = findTranscriptForConversation(homedir(), roots, cid);
+          if (!path) return false;
+          try {
+            if (statSync(path).size <= originSize && !want) return false;
+            const turns = extractUserTurns(readFileSync(path, "utf8"));
+            const last = turns[turns.length - 1];
+            if (!last) return false;
+            if (want && normalizePrompt(last.prompt) === want) return true;
+            if (statSync(path).size > originSize && last.prompt) return true;
+            return false;
+          } catch {
+            return false;
+          }
+        },
+      });
     },
     autoSubmit: cdpSubmit
       ? async (workspaceRoot, prompt, opts) => {
@@ -539,6 +581,7 @@ export function activate(context: vscode.ExtensionContext): void {
       const runId = (match && "run" in match ? match.run.runId : undefined)
         ?? runIdForHook(boundRuns, childConversations, cid);
       if (runId && ev.hook === "beforeSubmitPrompt") {
+        followupStarted.add(runId);
         const gen = typeof (ev.raw as any)?.generation_id === "string" ? (ev.raw as any).generation_id : "";
         if (gen) cancelWatcher.noteBsp(runId, gen);
       }

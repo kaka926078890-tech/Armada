@@ -127,4 +127,44 @@ class BoardLogicTest {
         val done = applyStreamRun(live, run("r1", false).copy(status = "completed", finalText = "新正文"))
         assertEquals("新正文", done.runs.single().finalText)
     }
+
+    @Test
+    fun adoptFetchedListsKeepsNewerLocalSnapshot() {
+        val local = run("r1", false).copy(status = "dispatched", prompt = "续聊句", updatedAt = 20, activityAt = 20)
+        val stale = run("r1", false).copy(status = "completed", prompt = "原任务", updatedAt = 10, activityAt = 10)
+        val start = BoardLists(listOf(local), emptyList(), emptySet(), emptySet())
+        val next = adoptFetchedLists(start, listOf(stale), emptyList())
+        assertEquals("dispatched", next.runs.single().status)
+        assertEquals("续聊句", next.runs.single().prompt)
+        assertEquals(20L, next.runs.single().updatedAt)
+    }
+
+    @Test
+    fun adoptFetchedListsKeepsLocalWhenActivityAtIsNewer() {
+        val local = run("r1", false).copy(status = "running", updatedAt = 1, activityAt = 30)
+        val stale = run("r1", false).copy(status = "completed", updatedAt = 5, activityAt = null)
+        val start = BoardLists(listOf(local), emptyList(), emptySet(), emptySet())
+        val next = adoptFetchedLists(start, listOf(stale), emptyList())
+        assertEquals("running", next.runs.single().status)
+        assertEquals(30L, next.runs.single().activityAt)
+    }
+
+    @Test
+    fun preferFresherRunStillAdoptsNewerIncoming() {
+        val local = run("r1", false).copy(status = "running", updatedAt = 1)
+        val incoming = run("r1", false).copy(status = "completed", updatedAt = 2, finalText = "终态")
+        val next = preferFresherRun(local, incoming)
+        assertEquals("completed", next.status)
+        assertEquals("终态", next.finalText)
+    }
+
+    @Test
+    fun followupAllowsImagesWhenTargetIdleOrMissing() {
+        assertTrue(followupAllowsImages(null))
+        assertTrue(followupAllowsImages(run("r1", false).copy(status = "completed")))
+        assertTrue(followupAllowsImages(run("r1", false).copy(status = "error")))
+        assertFalse(followupAllowsImages(run("r1", false).copy(status = "running")))
+        assertFalse(followupAllowsImages(run("r1", false).copy(status = "dispatched")))
+        assertFalse(followupAllowsImages(run("r1", false).copy(status = "binding")))
+    }
 }

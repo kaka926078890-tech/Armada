@@ -114,6 +114,31 @@ export function transcriptsDirForWorkspace(cursorHome: string, workspaceRoot: st
   return null;
 }
 
+export function transcriptsDirsForRoots(cursorHome: string, workspaceRoots: string[]): string[] {
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const root of workspaceRoots) {
+    const dir = transcriptsDirForWorkspace(cursorHome, root);
+    if (!dir || seen.has(dir)) continue;
+    seen.add(dir);
+    out.push(dir);
+  }
+  return out;
+}
+
+/** Multi-root windows store jsonl under the first folder's project slug, not the run's workspaceRoot. */
+export function findTranscriptForConversation(
+  cursorHome: string,
+  workspaceRoots: string[],
+  conversationId: string,
+): string | null {
+  for (const dir of transcriptsDirsForRoots(cursorHome, workspaceRoots)) {
+    const path = transcriptJsonlPath(dir, conversationId);
+    if (existsSync(path) && conversationIdFromTranscriptPath(path) === conversationId) return path;
+  }
+  return null;
+}
+
 export function conversationIdFromTranscriptPath(path: string): string | null {
   const m = LEAF_RE.exec(path.replace(/\\/g, "/"));
   return m ? m[1] : null;
