@@ -1441,6 +1441,52 @@ describe("relay serve", () => {
     ws.close();
   });
 
+  test("dispatch and followup forward a chosen model", async () => {
+    const s = start();
+    const fleet = s.createFleet();
+    const ws = await connectHub(s, fleet.fleet, fleet.hubSecret);
+    const seen: any[] = [];
+    ws.addEventListener("message", (e) => {
+      const msg = JSON.parse(String(e.data));
+      seen.push(msg);
+      if (msg.type === "cmd.followup") {
+        ws.send(JSON.stringify({
+          type: "cmd.result",
+          requestId: msg.requestId,
+          ok: true,
+          run: {
+            runId: msg.runId,
+            machineId: "m-1",
+            workspaceRoot: "/Users/me/proj",
+            prompt: msg.prompt,
+            status: "dispatched",
+            updatedAt: Date.now(),
+          },
+        }));
+      }
+    });
+    autoHub(ws);
+    await Bun.sleep(30);
+    const created = await fetch(url(s, "/mobile/runs"), {
+      method: "POST",
+      headers: { authorization: `Bearer ${fleet.operatorToken}`, "content-type": "application/json" },
+      body: JSON.stringify({ workspaceId: encodeWorkspaceId("m-1", "/Users/me/proj"), prompt: "plain", model: "grok-4.7" }),
+    });
+    expect(created.status).toBe(201);
+    const dispatched = seen.find((m) => m.type === "cmd.dispatch");
+    expect(dispatched.model).toBe("grok-4.7");
+    const runId = (await created.json() as { run: { runId: string } }).run.runId;
+    const followed = await fetch(url(s, `/mobile/runs/${runId}/followup`), {
+      method: "POST",
+      headers: { authorization: `Bearer ${fleet.operatorToken}`, "content-type": "application/json" },
+      body: JSON.stringify({ prompt: "换模型", model: "composer-2.5" }),
+    });
+    expect(followed.status).toBe(200);
+    const follow = seen.find((m) => m.type === "cmd.followup");
+    expect(follow.model).toBe("composer-2.5");
+    ws.close();
+  });
+
   test("running followup with attachmentIds is forwarded to the hub", async () => {
     const s = start();
     const fleet = s.createFleet();

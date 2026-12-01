@@ -1,0 +1,151 @@
+import { describe, expect, test, afterEach } from "bun:test";
+import { mkdtempSync } from "fs";
+import { tmpdir } from "os";
+import { join } from "path";
+import { createServer, type HubServer } from "../src/index";
+
+let hub: HubServer | null = null;
+afterEach(() => { hub?.stop(); hub = null; });
+
+const models = [
+  { id: "default", label: "Auto" },
+  { id: "grok-4.7", label: "Grok 4.7" },
+];
+
+async function start() {
+  const home = mkdtempSync(join(tmpdir(), "armada-model-"));
+  hub = createServer({ port: 0, home });
+  const ws: WebSocket = await new Promise((res, rej) => {
+    const w = new WebSocket(`ws://127.0.0.1:${hub!.port}/ws?token=${hub!.token}`);
+    w.onopen = () => res(w);
+    w.onerror = rej;
+  });
+  const inbound: any[] = [];
+  ws.addEventListener("message", (e) => inbound.push(JSON.parse(String(e.data))));
+  ws.send(JSON.stringify({
+    type: "register", machineId: "m-1", windowId: "w-1", name: "Mac-A",
+    os: "darwin-arm64", openWorkspaces: ["/ws/a"], cdpReady: true, models,
+  }));
+  await new Promise((r) => setTimeout(r, 80));
+  inbound.length = 0;
+  const api = (path: string, init?: RequestInit) =>
+    fetch(`http://127.0.0.1:${hub!.port}${path}`, {
+      ...init,
+      headers: { "content-type": "application/json", authorization: `Bearer ${hub!.token}`, ...(init?.headers ?? {}) },
+    });
+  return { ws, inbound, api };
+}
+
+describe("model choice", () => {
+  test("new dispatch sends the chosen model and rejects one this Cursor did not report", async () => {
+    const { ws, inbound, api } = await start();
+    const machines = await (await api("/api/machines")).json() as { models: { id: string }[] }[];
+    expect(machines[0]?.models.map((item) => item.id)).toEqual(["default", "grok-4.7"]);
+
+    const plain = await api("/api/runs", {
+      method: "POST",
+      body: JSON.stringify({ machineId: "m-1", workspaceRoot: "/ws/a", prompt: "沿用当前" }),
+    });
+    expect(plain.status).toBe(201);
+    expect(inbound.find((m) => m.prompt === "沿用当前").model).toBeUndefined();
+    const plainRun = (await plain.json() as { run: { id: string } }).run;
+    ws.send(JSON.stringify({ type: "run.ack", runId: plainRun.id, status: "accepted" }));
+    ws.send(JSON.stringify({ type: "run.bound", runId: plainRun.id, conversationId: "cid-plain", transcriptPath: null, promptMatch: true }));
+    ws.send(JSON.stringify({
+      type: "run.event", runId: plainRun.id, source: "hook", hookEventName: "stop",
+      payload: { status: "completed" }, ts: Date.now(), seq: 1,
+    }));
+    await new Promise((r) => setTimeout(r, 120));
+
+    const picked = await api("/api/runs", {
+      method: "POST",
+      body: JSON.stringify({ machineId: "m-1", workspaceRoot: "/ws/a", prompt: "换模型", model: "grok-4.7" }),
+    });
+    expect(picked.status).toBe(201);
+    const started = inbound.find((m) => m.prompt === "换模型");
+    expect(started.type).toBe("run.start");
+    expect(started.model).toBe("grok-4.7");
+    const row = await (await api(`/api/runs/${(await picked.json()).run.id}`)).json() as { model: string };
+    expect(row.model).toBe("grok-4.7");
+
+    const bad = await api("/api/runs", {
+      method: "POST",
+      body: JSON.stringify({ machineId: "m-1", workspaceRoot: "/ws/a", prompt: "不行", model: "not-a-model" }),
+    });
+    expect(bad.status).toBe(400);
+    expect(((await bad.json()) as { error: string }).error).toBe("INVALID");
+    ws.close();
+  });
+
+  test("followup sends the chosen model and rejects a bad id", async () => {
+    const { ws, inbound, api } = await start();
+    const created = await api("/api/runs", {
+      method: "POST",
+      body: JSON.stringify({ machineId: "m-1", workspaceRoot: "/ws/a", prompt: "先跑" }),
+    });
+    const { run } = await created.json() as { run: { id: string } };
+    ws.send(JSON.stringify({ type: "run.ack", runId: run.id, status: "accepted" }));
+    ws.send(JSON.stringify({ type: "run.bound", runId: run.id, conversationId: "cid-1", transcriptPath: null, promptMatch: true }));
+    ws.send(JSON.stringify({
+      type: "run.event", runId: run.id, source: "hook", hookEventName: "stop",
+      payload: { status: "completed" }, ts: Date.now(), seq: 1,
+    }));
+    await new Promise((r) => setTimeout(r, 120));
+    inbound.length = 0;
+    const junk = await api(`/api/runs/${run.id}/followup`, {
+      method: "POST",
+      body: JSON.stringify({ prompt: "坏模型", model: "../x" }),
+    });
+    expect(junk.status).toBe(400);
+    const followed = await api(`/api/runs/${run.id}/followup`, {
+      method: "POST",
+      body: JSON.stringify({ prompt: "接着用这个", model: "grok-4.7" }),
+    });
+    expect(followed.status).toBe(200);
+    expect(inbound.find((m) => m.type === "run.followup")).toMatchObject({
+      conversationId: "cid-1", prompt: "接着用这个", model: "grok-4.7",
+    });
+    ws.close();
+  });
+
+  test("a followup chosen during reload is still sent with that model", async () => {
+    const { ws, api } = await start();
+    const created = await api("/api/runs", {
+      method: "POST",
+      body: JSON.stringify({ machineId: "m-1", workspaceRoot: "/ws/a", prompt: "先跑" }),
+    });
+    const { run } = await created.json() as { run: { id: string } };
+    ws.send(JSON.stringify({ type: "run.ack", runId: run.id, status: "accepted" }));
+    ws.send(JSON.stringify({ type: "run.bound", runId: run.id, conversationId: "cid-1", transcriptPath: null, promptMatch: true }));
+    ws.send(JSON.stringify({
+      type: "run.event", runId: run.id, source: "hook", hookEventName: "stop",
+      payload: { status: "completed" }, ts: Date.now(), seq: 1,
+    }));
+    await new Promise((r) => setTimeout(r, 120));
+    await new Promise<void>((resolve) => {
+      ws.addEventListener("close", () => resolve());
+      ws.close();
+    });
+    await new Promise((r) => setTimeout(r, 50));
+    expect(hub!.registry.reloadGap("m-1", "/ws/a")).toBe("waiting");
+    const held = await api(`/api/runs/${run.id}/followup`, {
+      method: "POST",
+      body: JSON.stringify({ prompt: "等窗口回来", model: "default" }),
+    });
+    expect(held.status).toBe(200);
+    const next: WebSocket = await new Promise((res, rej) => {
+      const w = new WebSocket(`ws://127.0.0.1:${hub!.port}/ws?token=${hub!.token}`);
+      w.onopen = () => res(w);
+      w.onerror = rej;
+    });
+    const again: any[] = [];
+    next.addEventListener("message", (e) => again.push(JSON.parse(String(e.data))));
+    next.send(JSON.stringify({
+      type: "register", machineId: "m-1", windowId: "w-2", name: "Mac-A",
+      os: "darwin-arm64", openWorkspaces: ["/ws/a"], cdpReady: true, models,
+    }));
+    await new Promise((r) => setTimeout(r, 150));
+    expect(again.find((m) => m.type === "run.followup" && m.prompt === "等窗口回来")?.model).toBe("default");
+    next.close();
+  });
+});

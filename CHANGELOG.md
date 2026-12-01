@@ -10,6 +10,10 @@ Armada 按 **面** 发版：扩展、桌面、iOS、Android 可以不同号。RE
 
 ## Unreleased
 
+### 新增
+
+- 新派发和续聊都可以选这台 Cursor 报上来的模型。不选则沿用 Cursor 当前模型。网页、iOS、Android 用同一份列表。受控端要装带这个能力的扩展后，列表才会出现。
+
 ### 修复
 
 - 调试口关闭时，窗口声明了 `commandAnswerAsk` 也可以回答普通问询。原先只有 `commandFollowup` 才放行。

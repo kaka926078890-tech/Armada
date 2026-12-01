@@ -6,7 +6,9 @@ import type { PendingRun } from "./binding";
 import { acquireCdpLock, CDP_LOCK_WAIT_MS } from "./cdpLock";
 import { workspaceFolderName } from "./cdpPage";
 import { workspacePathIn } from "./workspacePath";
-import type { CommandAttachment } from "./commandSubmit";
+import { pinComposerModel } from "./commandFollowup";
+import { composerModelConfig, type CommandAttachment } from "./commandSubmit";
+import { readCursorModelCatalog } from "./cursorModels";
 import { materializeInboxFile, uniqueInboxFilename } from "./workspaceInbox";
 
 const CANCEL_RECORD_WINDOW_MS = 20_000;
@@ -99,7 +101,7 @@ export interface ExecutorDeps {
    */
   commandSubmit?: (
     prompt: string,
-    opts?: { shouldAbort?: () => boolean; attachments?: CommandAttachment[] },
+    opts?: { shouldAbort?: () => boolean; attachments?: CommandAttachment[]; model?: string },
   ) => Promise<{ ok: boolean; reason?: string }>;
   /**
    * 调试口不通时的续聊。同一条 conversationId，不新开对话。
@@ -107,7 +109,7 @@ export interface ExecutorDeps {
   commandFollowup?: (
     conversationId: string,
     prompt: string,
-    opts?: { shouldAbort?: () => boolean; attachments?: CommandAttachment[] },
+    opts?: { shouldAbort?: () => boolean; attachments?: CommandAttachment[]; model?: string },
   ) => Promise<{ ok: boolean; reason?: string }>;
   /**
    * 全自动提交(CDP DOM 注入)。true / `{ ok:true }` 表示已写入并回车。
@@ -320,6 +322,7 @@ export class Executor {
 
   async startRun(msg: {
     runId: string; workspaceRoot: string; prompt: string; dispatchedAt?: number;
+    model?: string;
     attachments?: { id?: string; sha256?: string; mime?: string; size?: number; name?: string }[];
   }): Promise<void> {
     const vscode = vs();
@@ -380,6 +383,7 @@ export class Executor {
         const submitted = await this.deps.commandSubmit(msg.prompt, {
           shouldAbort: stop,
           attachments: prepared.attachments,
+          ...(msg.model ? { model: msg.model } : {}),
         });
         if (stop()) {
           this.rejectCancelled(msg.runId);
@@ -415,7 +419,13 @@ export class Executor {
       // createNew = 空对话。newAgentChat 会把活动编辑器做成引用芯片（真机
       // NON_EMPTY_INPUT:windows-packaging-self-hosted-）；其前再 focus 编辑器组会把用户挪开的焦点抢回去。
       const anchorAt = Date.now();
-      await vscode.commands.executeCommand("composer.createNew");
+      if (msg.model) {
+        await vscode.commands.executeCommand("composer.createNew", {
+          partialState: { modelConfig: composerModelConfig(msg.model) },
+        });
+      } else {
+        await vscode.commands.executeCommand("composer.createNew");
+      }
       this.noteProgress(msg.runId, "inject");
       if (stop()) {
         this.rejectCancelled(msg.runId);
@@ -670,6 +680,7 @@ export class Executor {
     workspaceRoot: string;
     attachments?: { id?: string; sha256?: string; mime?: string }[];
     live?: boolean;
+    model?: string;
   }): Promise<void> {
     const vscode = vs();
     const attachments = Array.isArray(msg.attachments) ? msg.attachments : [];
@@ -701,6 +712,7 @@ export class Executor {
         const submitted = await this.deps.commandFollowup(msg.conversationId, msg.prompt, {
           shouldAbort: stop,
           attachments: prepared.attachments,
+          ...(msg.model ? { model: msg.model } : {}),
         });
         if (!submitted.ok) {
           this.deps.send({
@@ -737,6 +749,18 @@ export class Executor {
       }
       this.noteProgress(msg.runId, "inject");
       await vscode.commands.executeCommand("composer.openComposer", msg.conversationId);
+      if (msg.model) {
+        try {
+          await pinComposerModel(
+            (command, ...args) => Promise.resolve(vscode.commands.executeCommand(command, ...args)),
+            msg.model,
+            readCursorModelCatalog().current,
+          );
+        } catch (err) {
+          this.deps.send({ type: "run.ack", runId: msg.runId, status: "rejected", reason: `MODEL_SWITCH_FAILED:${String(err)}` });
+          return;
+        }
+      }
       if (attachments.length) {
         const inj = await this.injectAttachments(msg.runId, msg.workspaceRoot, msg.prompt, attachments, stop);
         if (!inj.ok) {

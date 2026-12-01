@@ -56,6 +56,8 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
@@ -817,6 +819,8 @@ fun DispatchSheet(vm: SessionVm, workspace: WorkspaceDto, followupRunId: String?
     var listening by remember { mutableStateOf(false) }
     var err by remember { mutableStateOf<String?>(null) }
     var drafts by remember { mutableStateOf(listOf<ImagePrepare.Ok>()) }
+    var modelId by remember { mutableStateOf("") }
+    var modelMenu by remember { mutableStateOf(false) }
     var blobsAvailable by remember { mutableStateOf(true) }
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
@@ -859,6 +863,8 @@ fun DispatchSheet(vm: SessionVm, workspace: WorkspaceDto, followupRunId: String?
     }
     val trimmed = prompt.trim()
     val chatgptTextOnly = workspace.workspaceRoot.startsWith("chatgpt:")
+    val models = if (chatgptTextOnly) emptyList() else workspace.models
+    val pickedModel = models.firstOrNull { it.id == modelId }?.id.orEmpty()
     val photoEnabled = !chatgptTextOnly
     val injectReady = if (followupRunId == null) workspace.canDispatch else workspace.canFollowupInject
     val canSend = injectReady && !sending && !listening && (trimmed.isNotEmpty() || (photoEnabled && drafts.isNotEmpty()))
@@ -885,10 +891,11 @@ fun DispatchSheet(vm: SessionVm, workspace: WorkspaceDto, followupRunId: String?
                         }
                     }
                 }
+                val model = pickedModel.ifBlank { null }
                 val run = if (followupRunId != null) {
-                    vm.api().followup(followupRunId, trimmed, ids)
+                    vm.api().followup(followupRunId, trimmed, ids, model)
                 } else {
-                    vm.api().dispatch(workspace.workspaceId, trimmed, ids)
+                    vm.api().dispatch(workspace.workspaceId, trimmed, ids, model)
                 }
                 vm.refresh()
                 onSent(run.column)
@@ -911,6 +918,21 @@ fun DispatchSheet(vm: SessionVm, workspace: WorkspaceDto, followupRunId: String?
                 GroupedSection { Text(operatorMessage("CDP_NOT_READY"), color = StatusRed, modifier = Modifier.padding(16.dp)) }
             }
             err?.let { GroupedSection { Text(it, color = StatusRed, modifier = Modifier.padding(16.dp)) } }
+            if (models.isNotEmpty()) {
+                GroupedSection {
+                    Box(Modifier.fillMaxWidth().padding(horizontal = 8.dp)) {
+                        TextButton(onClick = { modelMenu = true }) {
+                            Text(models.firstOrNull { it.id == pickedModel }?.label ?: "当前模型")
+                        }
+                        DropdownMenu(expanded = modelMenu, onDismissRequest = { modelMenu = false }) {
+                            DropdownMenuItem(text = { Text("当前模型") }, onClick = { modelId = ""; modelMenu = false })
+                            models.forEach { item ->
+                                DropdownMenuItem(text = { Text(item.label) }, onClick = { modelId = item.id; modelMenu = false })
+                            }
+                        }
+                    }
+                }
+            }
             GroupedSection(header = if (workspace.machineName.isEmpty()) workspace.label else "${workspace.machineName} · ${workspace.label}") {
                 Text(workspace.workspaceRoot, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(16.dp))
                 if (followupRunId != null) {

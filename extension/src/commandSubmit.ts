@@ -16,9 +16,14 @@ export type CommandAttachment = {
  * 新对话一次提交。partialState 进新建 composer，autoSubmit 会把
  * context.selectedImages / fileSelections 抄进这条用户消息再提交。
  */
+export function composerModelConfig(modelName: string): { modelName: string; maxMode: false } {
+  return { modelName, maxMode: false };
+}
+
 export function composerCreateNewArgs(
   prompt: string,
   attachments: CommandAttachment[] = [],
+  model?: string,
 ): {
   partialState: {
     text: string;
@@ -54,6 +59,7 @@ export function composerCreateNewArgs(
     partialState: {
       text,
       ...(files.length || images.length ? { context } : {}),
+      ...(model ? { modelConfig: composerModelConfig(model) } : {}),
     },
     autoSubmit: true,
   };
@@ -71,8 +77,9 @@ export function beginComposerCreateNew(
   prompt: string,
   onError?: (err: unknown) => void,
   attachments: CommandAttachment[] = [],
+  model?: string,
 ): { ok: true } {
-  const pending = execute(COMPOSER_CREATE_NEW, composerCreateNewArgs(prompt, attachments));
+  const pending = execute(COMPOSER_CREATE_NEW, composerCreateNewArgs(prompt, attachments, model));
   void Promise.resolve(pending).catch((err) => {
     onError?.(err);
   });

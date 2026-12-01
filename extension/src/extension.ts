@@ -14,6 +14,7 @@ import { createCdpSubmitter, createImagePaster, createFileMentionPaster, createC
 import { submitAskByKeys } from "./commandAsk";
 import { submitFollowupByKeys } from "./commandFollowup";
 import { beginComposerCreateNew } from "./commandSubmit";
+import { readCursorModelCatalog } from "./cursorModels";
 import { createMacKeySender } from "./macComposerKeys";
 import { createOsClipboardWriter } from "./osClipboard";
 import { createWinKeySender } from "./winComposerKeys";
@@ -371,6 +372,7 @@ export function activate(context: vscode.ExtensionContext): void {
         prompt,
         (err) => console.error("[armada] composer.createNew failed", err),
         attachments,
+        opts?.model,
       ));
     },
     commandFollowup: desktopKeys
@@ -392,6 +394,7 @@ export function activate(context: vscode.ExtensionContext): void {
               prompt,
               attachments: opts?.attachments,
               shouldAbort: opts?.shouldAbort,
+              ...(opts?.model ? { model: opts.model, previousModel: readCursorModelCatalog().current } : {}),
             });
           } catch (e) {
             const reason = e instanceof Error ? e.message : String(e);
@@ -563,6 +566,15 @@ export function activate(context: vscode.ExtensionContext): void {
   };
   ensureHooks();
 
+  const modelReport = (): { models?: ReturnType<typeof readCursorModelCatalog>["models"] } => {
+    try {
+      const models = readCursorModelCatalog().models;
+      return models.length ? { models } : {};
+    } catch {
+      return {};
+    }
+  };
+
   const sendHeartbeat = () => {
     let queueMessageDefaultBehavior: unknown;
     try {
@@ -580,6 +592,7 @@ export function activate(context: vscode.ExtensionContext): void {
         ...(desktopKeys ? { commandFollowup: true } : {}),
         ...(probe ? cdpReadyReport(probe) : {}),
         ...(typeof queueMessageDefaultBehavior === "string" ? { queueMessageDefaultBehavior } : {}),
+        ...modelReport(),
       });
     };
     // 探活再慢也要先心跳。中台 45 秒没收到心跳会把这台机器看成断线。
@@ -854,6 +867,7 @@ export function activate(context: vscode.ExtensionContext): void {
           commandSubmit: true,
           ...(desktopKeys ? { commandFollowup: true } : {}),
           ...(probe ? cdpReadyReport(probe) : {}),
+          ...modelReport(),
         });
       };
       // 中台 10 秒内收不到 register 就回 4001。/json 约 3 秒，探活不能挡住注册。

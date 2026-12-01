@@ -1,5 +1,10 @@
 package app.armada.remote
 
+data class CursorModelDto(
+    val id: String,
+    val label: String,
+)
+
 data class WorkspaceDto(
     val workspaceId: String,
     val machineId: String,
@@ -11,6 +16,7 @@ data class WorkspaceDto(
     val cdpReady: Boolean = false,
     val commandSubmit: Boolean = false,
     val commandFollowup: Boolean = false,
+    val models: List<CursorModelDto> = emptyList(),
 ) {
     /** 新派发、重试。调试口通，或者这个工作区声明了不靠调试口提交。 */
     val canDispatch: Boolean get() = online && (cdpReady || commandSubmit)

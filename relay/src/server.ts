@@ -14,6 +14,7 @@ import { resolveAdminToken } from "./adminToken";
 import { applyBlobChunk, type BlobUploadSession } from "./blobUpload";
 import { MAX_OPERATOR_BODY, WAF_JSON_BODY_MAX } from "./chunkUpload";
 import { applyPromptChunk, isPromptChunkBody, type PromptUploadSession } from "./promptUpload";
+import { cursorModelId, parseModelChoices } from "../../extension/src/cursorModels";
 
 export const PROTOCOL_VERSION = 1;
 const MAX_BODY = MAX_OPERATOR_BODY;
@@ -36,6 +37,7 @@ export type WorkspaceSnap = {
   commandSubmit?: boolean;
   /** 这个工作区可以不靠调试口续聊。Mac 和 Windows 都靠这一列，和 commandSubmit 分开。 */
   commandFollowup?: boolean;
+  models?: { id: string; label: string }[];
 };
 
 type CursorReloadSnap = {
@@ -552,6 +554,7 @@ export function createRelayServer(opts: {
       cdpReady: boolean;
       commandSubmit: boolean;
       commandFollowup: boolean;
+      models: { id: string; label: string }[];
     }[];
     cursorReload?: CursorReloadSnap;
   } {
@@ -569,6 +572,7 @@ export function createRelayServer(opts: {
       cdpReady: w.cdpReady === true,
       commandSubmit: w.commandSubmit === true,
       commandFollowup: w.commandFollowup === true,
+      models: w.models ?? [],
     }));
     const maxAttachments = storedAttachmentCap(fleetId);
     const cap = maxAttachments ? { maxAttachments } : {};
@@ -659,7 +663,7 @@ export function createRelayServer(opts: {
   type PromptBody =
     | { error: string; status: number }
     | { pending: true }
-    | { prompt: string; workspaceId?: string; attachmentIds?: unknown };
+    | { prompt: string; workspaceId?: string; attachmentIds?: unknown; model?: string };
 
   function readPromptBody(tok: string, body: unknown, contentLength: number): PromptBody {
     if (isPromptChunkBody(body)) {
@@ -667,16 +671,32 @@ export function createRelayServer(opts: {
       const stepped = applyPromptChunk(promptUploads, tok, body);
       if ("error" in stepped) return { error: stepped.error, status: stepped.status };
       if ("pending" in stepped) return { pending: true };
-      return { prompt: stepped.complete, workspaceId: stepped.extra.workspaceId, attachmentIds: stepped.extra.attachmentIds };
+      const chunkModel = modelField(stepped.extra.model);
+      if (chunkModel.error) return { error: chunkModel.error, status: 400 };
+      return {
+        prompt: stepped.complete,
+        workspaceId: stepped.extra.workspaceId,
+        attachmentIds: stepped.extra.attachmentIds,
+        ...(chunkModel.model ? { model: chunkModel.model } : {}),
+      };
     }
     if (!body || typeof body !== "object" || Array.isArray(body)) return { error: "INVALID", status: 400 };
     const o = body as Record<string, unknown>;
     if (typeof o.prompt !== "string") return { error: "INVALID", status: 400 };
+    const picked = modelField(o.model);
+    if (picked.error) return { error: picked.error, status: 400 };
     return {
       prompt: o.prompt,
       workspaceId: typeof o.workspaceId === "string" ? o.workspaceId : undefined,
       attachmentIds: o.attachmentIds,
+      ...(picked.model ? { model: picked.model } : {}),
     };
+  }
+
+  function modelField(raw: unknown): { model?: string; error?: string } {
+    if (raw == null || raw === "") return {};
+    const model = cursorModelId(raw);
+    return model ? { model } : { error: "INVALID" };
   }
 
   const app = new Hono();
@@ -999,6 +1019,7 @@ export function createRelayServer(opts: {
       prompt: read.prompt,
     };
     if (ids.ids && ids.ids.length) cmd.attachmentIds = ids.ids;
+    if (read.model) cmd.model = read.model;
     const sent = sendHub(fleet.id, cmd);
     if (!sent) return c.json({ error: "HUB_OFFLINE" }, 503);
     const result = await waitHub(requestId);
@@ -1092,6 +1113,7 @@ export function createRelayServer(opts: {
     const requestId = `r${++reqSeq}`;
     const cmd: Record<string, unknown> = { type: "cmd.followup", requestId, runId, prompt: read.prompt };
     if (ids.ids && ids.ids.length) cmd.attachmentIds = ids.ids;
+    if (read.model) cmd.model = read.model;
     const sent = sendHub(fleet.id, cmd);
     if (!sent) return c.json({ error: "HUB_OFFLINE" }, 503);
     const result = await waitHub(requestId);
@@ -1281,6 +1303,7 @@ export function createRelayServer(opts: {
                 cdpReady: m.cdp_ready === true,
                 commandSubmit: submitRoots.includes(root),
                 commandFollowup: followRoots.includes(root),
+                models: parseModelChoices(m.models),
               });
             }
           }

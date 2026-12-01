@@ -105,15 +105,17 @@ class RelayClient(base: String, private val token: String) {
         }
     }
 
-    suspend fun dispatch(workspaceId: String, prompt: String, attachmentIds: List<String> = emptyList()): RunDto {
+    suspend fun dispatch(workspaceId: String, prompt: String, attachmentIds: List<String> = emptyList(), model: String? = null): RunDto {
         val body = JSONObject().put("workspaceId", workspaceId).put("prompt", prompt)
         if (attachmentIds.isNotEmpty()) body.put("attachmentIds", JSONArray(attachmentIds))
+        if (!model.isNullOrBlank()) body.put("model", model)
         return parseRun(JSONObject(postPrompt("/mobile/runs", body, listOf(201))).getJSONObject("run"))
     }
 
-    suspend fun followup(runId: String, prompt: String, attachmentIds: List<String> = emptyList()): RunDto {
+    suspend fun followup(runId: String, prompt: String, attachmentIds: List<String> = emptyList(), model: String? = null): RunDto {
         val body = JSONObject().put("prompt", prompt)
         if (attachmentIds.isNotEmpty()) body.put("attachmentIds", JSONArray(attachmentIds))
+        if (!model.isNullOrBlank()) body.put("model", model)
         val o = JSONObject(postPrompt("/mobile/runs/$runId/followup", body, listOf(200, 201)))
         return parseFollowupAck(parseRun(o.getJSONObject("run")), o.optNullableString("outcome")).run
     }
@@ -331,7 +333,21 @@ fun parseWorkspace(o: JSONObject) = WorkspaceDto(
     cdpReady = o.optBoolean("cdpReady"),
     commandSubmit = o.optBoolean("commandSubmit"),
     commandFollowup = o.optBoolean("commandFollowup"),
+    models = parseCursorModels(o.optJSONArray("models")),
 )
+
+private fun parseCursorModels(raw: JSONArray?): List<CursorModelDto> {
+    if (raw == null) return emptyList()
+    return buildList {
+        for (i in 0 until raw.length()) {
+            val item = raw.optJSONObject(i) ?: continue
+            val id = item.optString("id")
+            if (id.isBlank()) continue
+            val label = item.optString("label").ifBlank { id }
+            add(CursorModelDto(id, label))
+        }
+    }
+}
 
 fun parseCursorReload(o: JSONObject): CursorReloadDto {
     val pending = o.optJSONObject("pending")

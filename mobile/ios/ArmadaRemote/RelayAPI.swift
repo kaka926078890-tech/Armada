@@ -1,5 +1,10 @@
 import Foundation
 
+struct CursorModelDTO: Decodable, Hashable, Identifiable {
+    var id: String
+    var label: String
+}
+
 struct WorkspaceDTO: Decodable, Identifiable, Hashable {
     var workspaceId: String
     var machineId: String
@@ -11,13 +16,14 @@ struct WorkspaceDTO: Decodable, Identifiable, Hashable {
     var cdpReady: Bool
     var commandSubmit: Bool
     var commandFollowup: Bool
+    var models: [CursorModelDTO]
     var id: String { workspaceId }
     /// 新派发、重试。调试口通，或者这个工作区声明了不靠调试口提交。
     var canDispatch: Bool { online && (cdpReady || commandSubmit) }
     /// 续聊。Mac 没有 commandFollowup，调试口不通时这里仍是 false。
     var canFollowupInject: Bool { online && (cdpReady || commandFollowup) }
 
-    init(workspaceId: String, machineId: String, workspaceRoot: String, label: String, machineName: String = "", os: String = "", online: Bool = true, cdpReady: Bool = false, commandSubmit: Bool = false, commandFollowup: Bool = false) {
+    init(workspaceId: String, machineId: String, workspaceRoot: String, label: String, machineName: String = "", os: String = "", online: Bool = true, cdpReady: Bool = false, commandSubmit: Bool = false, commandFollowup: Bool = false, models: [CursorModelDTO] = []) {
         self.workspaceId = workspaceId
         self.machineId = machineId
         self.workspaceRoot = workspaceRoot
@@ -28,6 +34,7 @@ struct WorkspaceDTO: Decodable, Identifiable, Hashable {
         self.cdpReady = cdpReady
         self.commandSubmit = commandSubmit
         self.commandFollowup = commandFollowup
+        self.models = models
     }
 
     init(from decoder: Decoder) throws {
@@ -42,10 +49,11 @@ struct WorkspaceDTO: Decodable, Identifiable, Hashable {
         cdpReady = try c.decodeIfPresent(Bool.self, forKey: .cdpReady) ?? false
         commandSubmit = try c.decodeIfPresent(Bool.self, forKey: .commandSubmit) ?? false
         commandFollowup = try c.decodeIfPresent(Bool.self, forKey: .commandFollowup) ?? false
+        models = try c.decodeIfPresent([CursorModelDTO].self, forKey: .models) ?? []
     }
 
     enum CodingKeys: String, CodingKey {
-        case workspaceId, machineId, workspaceRoot, label, machineName, os, online, cdpReady, commandSubmit, commandFollowup
+        case workspaceId, machineId, workspaceRoot, label, machineName, os, online, cdpReady, commandSubmit, commandFollowup, models
     }
 }
 
@@ -663,16 +671,18 @@ actor RelayAPI {
         return w.turns.filter { ($0.role == "user" || $0.role == "assistant") && !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
     }
 
-    func dispatch(workspaceId: String, prompt: String, attachmentIds: [String] = []) async throws -> RunDTO {
+    func dispatch(workspaceId: String, prompt: String, attachmentIds: [String] = [], model: String? = nil) async throws -> RunDTO {
         var extra: [String: Any] = ["workspaceId": workspaceId]
         if !attachmentIds.isEmpty { extra["attachmentIds"] = attachmentIds }
+        if let model, !model.isEmpty { extra["model"] = model }
         let wrap: DispatchResponse = try await postPrompt("/mobile/runs", prompt: prompt, extra: extra, ok: [201])
         return wrap.run
     }
 
-    func followup(runId: String, prompt: String, attachmentIds: [String] = []) async throws -> RunDTO {
+    func followup(runId: String, prompt: String, attachmentIds: [String] = [], model: String? = nil) async throws -> RunDTO {
         var extra: [String: Any] = [:]
         if !attachmentIds.isEmpty { extra["attachmentIds"] = attachmentIds }
+        if let model, !model.isEmpty { extra["model"] = model }
         let wrap: FollowupResponse = try await postPrompt("/mobile/runs/\(runId)/followup", prompt: prompt, extra: extra, ok: [200, 201])
         return wrap.run
     }

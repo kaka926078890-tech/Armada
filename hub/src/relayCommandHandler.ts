@@ -126,6 +126,7 @@ export function createRelayCommandHandler(deps: RelayCommandDeps): (msg: any) =>
           prompt: msg.prompt ?? "",
         };
         if (attachmentIds.length) payload.attachmentIds = attachmentIds;
+        if (typeof msg.model === "string" && msg.model) payload.model = msg.model;
         const r = await deps.hubFetch("/api/runs", {
           method: "POST",
           body: JSON.stringify(payload),
@@ -142,6 +143,7 @@ export function createRelayCommandHandler(deps: RelayCommandDeps): (msg: any) =>
         const attachmentIds = cmdAttachmentIds(msg);
         const payload: Record<string, unknown> = { prompt: msg.prompt ?? "" };
         if (attachmentIds.length) payload.attachmentIds = attachmentIds;
+        if (typeof msg.model === "string" && msg.model) payload.model = msg.model;
         const r = await deps.hubFetch(`/api/runs/${encodeURIComponent(msg.runId)}/followup`, {
           method: "POST",
           body: JSON.stringify(payload),

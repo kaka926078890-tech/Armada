@@ -7,6 +7,7 @@ import {
 export type PromptChunkExtra = {
   workspaceId?: string;
   attachmentIds?: unknown;
+  model?: string;
 };
 
 export type PromptUploadSession = IndexedChunkSession<PromptChunkExtra>;
@@ -22,6 +23,7 @@ function extraFrom(raw: Record<string, unknown>): PromptChunkExtra {
   return {
     workspaceId: typeof raw.workspaceId === "string" ? raw.workspaceId : undefined,
     attachmentIds: "attachmentIds" in raw ? raw.attachmentIds : undefined,
+    model: typeof raw.model === "string" ? raw.model : undefined,
   };
 }
 
@@ -40,6 +42,7 @@ export function applyPromptChunk(
     mergeExtra: (prev, next) => ({
       workspaceId: prev.workspaceId ?? next.workspaceId,
       attachmentIds: prev.attachmentIds !== undefined ? prev.attachmentIds : next.attachmentIds,
+      model: prev.model ?? next.model,
     }),
   }, now);
   if ("error" in stepped || "pending" in stepped) return stepped;

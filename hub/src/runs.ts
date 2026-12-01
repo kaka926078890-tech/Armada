@@ -18,6 +18,7 @@ import {
   canRetryStatus,
   extensionSupportsMultiRunPerWindow,
 } from "./concurrency";
+import { cursorModelId } from "../../extension/src/cursorModels";
 import { workspacePathIn } from "../../extension/src/workspacePath";
 import { BIND_TIMEOUT_MS, WINDOWS_BIND_TIMEOUT_MS } from "../../extension/src/transcriptBind";
 import { collisionKey, hasImageMarkers, stripImageMarkers } from "../../extension/src/imageMarkers";
@@ -491,11 +492,11 @@ export class RunService {
   /** @returns 这一条已经占上注入槽。 */
   private promoteHeld(id: string, machineId: string): boolean {
     const row = this.db.query(
-      `SELECT o.id, o.run_id, o.prompt, o.attachments, r.status, r.machine_id, r.window_id, r.workspace_root, r.conversation_id
+      `SELECT o.id, o.run_id, o.prompt, o.attachments, o.model, r.status, r.machine_id, r.window_id, r.workspace_root, r.conversation_id
        FROM run_outbound o JOIN runs r ON r.id=o.run_id
        WHERE o.id=?1 AND o.state='held'`,
     ).get(id) as {
-      id: string; run_id: string; prompt: string; attachments: string; status: string;
+      id: string; run_id: string; prompt: string; attachments: string; model: string | null; status: string;
       machine_id: string; window_id: string | null; workspace_root: string; conversation_id: string | null;
     } | null;
     if (!row) return false;
@@ -519,7 +520,7 @@ export class RunService {
     this.setOutboundState(row.id, "sending");
     const run = this.get(row.run_id);
     if (!run) return false;
-    this.dispatchTerminalFollowup(run, row.prompt, attachmentIds, routed.windowId);
+    this.dispatchTerminalFollowup(run, row.prompt, attachmentIds, routed.windowId, cursorModelId(row.model));
     return true;
   }
 
@@ -534,9 +535,10 @@ export class RunService {
     this.blobs?.syncRefsFromRuns();
   }
 
-  private startMessage(row: { id: string; workspace_root: string; prompt: string; attachments?: string; live_generation_id?: string | null }, now: number) {
+  private startMessage(row: { id: string; workspace_root: string; prompt: string; attachments?: string; live_generation_id?: string | null; model?: string | null }, now: number) {
     const attachments = this.wsAttachments(parseAttachmentIds(row.attachments));
     const gen = genOf(row.live_generation_id);
+    const model = cursorModelId(row.model);
     return {
       type: "run.start" as const,
       runId: row.id,
@@ -545,6 +547,7 @@ export class RunService {
       dispatchedAt: now,
       ...(attachments && attachments.length ? { attachments } : {}),
       ...(gen ? { generation_id: gen } : {}),
+      ...(model ? { model } : {}),
     };
   }
 
@@ -639,7 +642,7 @@ export class RunService {
   }
 
   create(machineId: string, workspaceRoot: string, prompt: string,
-         opts: { parentRunId?: string; conversationId?: string; via?: "new" | "followup"; attachmentIds?: string[] } = {}) {
+         opts: { parentRunId?: string; conversationId?: string; via?: "new" | "followup"; attachmentIds?: string[]; model?: string } = {}) {
     if (parseChatgptRoot(workspaceRoot)) return this.createChatgpt(machineId, workspaceRoot, prompt, opts);
     const m = this.registry.getMachine(machineId);
     if (!m || m.status !== "online") return { error: "MACHINE_OFFLINE" };
@@ -660,6 +663,9 @@ export class RunService {
       return { error: "ATTACHMENT_NOT_FOUND" };
     }
     if (!normalizePrompt(prompt) && attachmentIds.length === 0) return { error: "EMPTY_PROMPT" };
+    const model = cursorModelId(opts.model);
+    if (opts.model && !model) return { error: "INVALID" };
+    if (model && !this.registry.modelsFor(machineId).some((item) => item.id === model)) return { error: "INVALID" };
 
     const occupying = this.countOccupying(machineId);
     if (occupying >= this.limits.maxPerMachine) return { error: "RUN_LIMIT" };
@@ -683,9 +689,9 @@ export class RunService {
     const status = canStartNow ? "dispatched" : "queued";
     const now = Date.now();
     const attachmentsJson = JSON.stringify(attachmentIds);
-    this.db.query(`INSERT INTO runs (id, machine_id, window_id, workspace_root, prompt, status, conversation_id, parent_run_id, created_at, queued_at, dispatch_seq, attachments)
-                   VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12)`)
-      .run(id, machineId, win.windowId, workspaceRoot, prompt, status, opts.conversationId ?? null, opts.parentRunId ?? null, now, status === "queued" ? now : null, nextSeq, attachmentsJson);
+    this.db.query(`INSERT INTO runs (id, machine_id, window_id, workspace_root, prompt, status, conversation_id, parent_run_id, created_at, queued_at, dispatch_seq, attachments, model)
+                   VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13)`)
+      .run(id, machineId, win.windowId, workspaceRoot, prompt, status, opts.conversationId ?? null, opts.parentRunId ?? null, now, status === "queued" ? now : null, nextSeq, attachmentsJson, model);
     this.blobs?.syncRefsFromRuns();
     this.audit("operator", "run.create", id, { machineId, workspaceRoot, via: opts.via ?? "new", status });
     if (status === "dispatched") {
@@ -1688,22 +1694,38 @@ export class RunService {
    * 本卡仍占用中 → CONVERSATION_BUSY。注入槽忙则先记 held，槽空再打。
    * 同工作区其它卡已在 running 不拦：注入串行、生成并行。
    */
-  followup(runId: string, prompt: string, attachmentIds: string[] = []): { error?: string; run?: any } {
+  followup(runId: string, prompt: string, attachmentIds: string[] = [], model: string | null = null): { error?: string; run?: any } {
     const run = this.get(runId);
     if (!run) return { error: "NOT_FOUND" };
     if (parseChatgptRoot(run.workspace_root)) return this.followupChatgpt(run, prompt, attachmentIds);
+    const online = this.registry.getMachine(run.machine_id)?.status === "online";
+    let chosenId: string | null = null;
+    if (online) {
+      const chosen = this.chosenModel(run.machine_id, model);
+      if (chosen.error) return { error: chosen.error };
+      chosenId = chosen.model;
+    } else if (model) {
+      chosenId = cursorModelId(model);
+    }
     if (!run.conversation_id) return { error: "NO_CONVERSATION" };
     if (run.end_reason === "OPERATOR_CLOSED") return { error: "CLOSED" };
-    if (run.status === "running") return this.followupWhileRunning(run, prompt, attachmentIds);
+    if (run.status === "running") return this.followupWhileRunning(run, prompt, attachmentIds, chosenId);
     if ((OCCUPYING_STATUSES as readonly string[]).includes(run.status)) return { error: "CONVERSATION_BUSY" };
     const ready = this.readyFollowup(run, prompt, attachmentIds);
     if (ready.error) return ready;
     if (ready.hold || !this.slotFreeForNewInject(run.machine_id)) {
       if (this.unconsumedOutboundCount(run.id) >= OUTBOUND_LIMIT) return { error: "OUTBOUND_LIMIT" };
       if (this.hasOutboundCollision(run.id, prompt, attachmentIds)) return { error: "PROMPT_COLLISION" };
-      return this.insertHeld(run, prompt, attachmentIds);
+      return this.insertHeld(run, prompt, attachmentIds, chosenId);
     }
-    return this.dispatchTerminalFollowup(run, prompt, attachmentIds, ready.windowId!);
+    return this.dispatchTerminalFollowup(run, prompt, attachmentIds, ready.windowId!, chosenId);
+  }
+
+  private chosenModel(machineId: string, model: string | null): { error?: string; model: string | null } {
+    if (!model) return { model: null };
+    const id = cursorModelId(model);
+    if (!id || !this.registry.modelsFor(machineId).some((item) => item.id === id)) return { error: "INVALID", model: null };
+    return { model: id };
   }
 
   private followupPayloadError(run: any, prompt: string, attachmentIds: string[]): string | undefined {
@@ -1740,21 +1762,21 @@ export class RunService {
   }
 
   // shortcut: 终态卡上的 held 没有单独的取消按钮，槽空就发出去。要取消再加一笔。
-  private insertHeld(run: { id: string; machine_id: string }, prompt: string, attachmentIds: string[]) {
+  private insertHeld(run: { id: string; machine_id: string }, prompt: string, attachmentIds: string[], model: string | null = null) {
     const expected_mode = queueModeOf(this.registry.getMachine(run.machine_id)?.queue_message_default_behavior);
     const id = `o-${randomUUID()}`;
     const seq = this.nextDispatchSeq(run.machine_id);
     this.db.query(
-      `INSERT INTO run_outbound (id, run_id, prompt, attachments, expected_mode, state, created_at, enqueue_seq)
-       VALUES (?1,?2,?3,?4,?5,'held',?6,?7)`,
-    ).run(id, run.id, prompt, JSON.stringify(attachmentIds), expected_mode, Date.now(), seq);
+      `INSERT INTO run_outbound (id, run_id, prompt, attachments, expected_mode, state, created_at, enqueue_seq, model)
+       VALUES (?1,?2,?3,?4,?5,'held',?6,?7,?8)`,
+    ).run(id, run.id, prompt, JSON.stringify(attachmentIds), expected_mode, Date.now(), seq, model);
     this.blobs?.syncRefsFromRuns();
     this.broadcastOutbound(run.id, { id, state: "held", expected_mode, prompt });
     this.audit("hub", "run.followup.held", run.id, { outboundId: id, prompt: prompt.slice(0, 80) });
     return { run: this.get(run.id) };
   }
 
-  private dispatchTerminalFollowup(run: any, prompt: string, attachmentIds: string[], windowId: string) {
+  private dispatchTerminalFollowup(run: any, prompt: string, attachmentIds: string[], windowId: string, model: string | null = null) {
     this.followupRestore.set(run.id, {
       status: run.status,
       end_reason: run.end_reason ?? null,
@@ -1778,7 +1800,7 @@ export class RunService {
     this.pendingFollowupPrompt.set(run.id, { prompt, attachmentIds });
     const live = this.get(run.id);
     const gen = genOf(live?.live_generation_id);
-    this.sendFollowup(live ?? run, windowId, prompt, attachmentIds, gen);
+    this.sendFollowup(live ?? run, windowId, prompt, attachmentIds, gen, false, model);
     this.audit("hub", "run.followup", run.id, { prompt: prompt.slice(0, 80) });
     return { run: this.get(run.id) };
   }
@@ -1790,8 +1812,10 @@ export class RunService {
     attachmentIds: string[],
     generationId?: string | null,
     live?: boolean,
+    model?: string | null,
   ): void {
     const attachments = this.wsAttachments(attachmentIds);
+    const chosen = cursorModelId(model);
     this.registry.sendTo(run.machine_id, windowId, {
       type: "run.followup",
       runId: run.id,
@@ -1801,11 +1825,12 @@ export class RunService {
       ...(live ? { live: true } : {}),
       ...(attachments?.length ? { attachments } : {}),
       ...(generationId ? { generation_id: generationId } : {}),
+      ...(chosen ? { model: chosen } : {}),
     });
   }
 
   private sendLiveFollowup(
-    row: { id: string; run_id: string; prompt: string; machine_id: string; conversation_id: string | null; workspace_root: string },
+    row: { id: string; run_id: string; prompt: string; machine_id: string; conversation_id: string | null; workspace_root: string; model?: string | null },
     windowId: string,
     attachmentIds: string[],
   ): boolean {
@@ -1818,29 +1843,29 @@ export class RunService {
     this.broadcastOutbound(row.run_id, { id: row.id, state: "injecting", expected_mode, prompt: row.prompt });
     this.sendFollowup(
       { id: row.run_id, machine_id: row.machine_id, conversation_id: row.conversation_id, workspace_root: row.workspace_root },
-      windowId, row.prompt, attachmentIds, null, true,
+      windowId, row.prompt, attachmentIds, null, true, cursorModelId(row.model),
     );
     this.audit("hub", "run.followup.live", row.run_id, { outboundId: row.id, expected_mode, prompt: row.prompt.slice(0, 80) });
     return true;
   }
 
-  private followupWhileRunning(run: any, prompt: string, attachmentIds: string[]): { error?: string; run?: any } {
+  private followupWhileRunning(run: any, prompt: string, attachmentIds: string[], model: string | null = null): { error?: string; run?: any } {
     if (parsePendingAsk(run.pending_ask)) return { error: "CONVERSATION_BUSY" };
     const ready = this.readyFollowup(run, prompt, attachmentIds);
     if (ready.error) return ready;
     if (this.hasOutboundCollision(run.id, prompt, attachmentIds)) return { error: "PROMPT_COLLISION" };
     if (this.unconsumedOutboundCount(run.id) >= OUTBOUND_LIMIT) return { error: "OUTBOUND_LIMIT" };
-    if (ready.hold || !this.slotFreeForNewInject(run.machine_id)) return this.insertHeld(run, prompt, attachmentIds);
+    if (ready.hold || !this.slotFreeForNewInject(run.machine_id)) return this.insertHeld(run, prompt, attachmentIds, model);
     const expected_mode = queueModeOf(this.registry.getMachine(run.machine_id)?.queue_message_default_behavior);
     const id = `o-${randomUUID()}`;
     const now = Date.now();
     this.db.query(
-      `INSERT INTO run_outbound (id, run_id, prompt, attachments, expected_mode, state, created_at)
-       VALUES (?1,?2,?3,?4,?5,'injecting',?6)`,
-    ).run(id, run.id, prompt, JSON.stringify(attachmentIds), expected_mode, now);
+      `INSERT INTO run_outbound (id, run_id, prompt, attachments, expected_mode, state, created_at, model)
+       VALUES (?1,?2,?3,?4,?5,'injecting',?6,?7)`,
+    ).run(id, run.id, prompt, JSON.stringify(attachmentIds), expected_mode, now, model);
     this.blobs?.syncRefsFromRuns();
     this.broadcastOutbound(run.id, { id, state: "injecting", expected_mode, prompt });
-    this.sendFollowup(run, ready.windowId!, prompt, attachmentIds, null, true);
+    this.sendFollowup(run, ready.windowId!, prompt, attachmentIds, null, true, model);
     this.audit("hub", "run.followup.live", run.id, { outboundId: id, expected_mode, prompt: prompt.slice(0, 80) });
     return { run: this.get(run.id) };
   }

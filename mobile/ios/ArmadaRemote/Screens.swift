@@ -1101,6 +1101,7 @@ struct DispatchSheet: View {
     @State private var drafts: [DraftImage] = []
     @State private var blobsAvailable = true
     @State private var pickerItems: [PhotosPickerItem] = []
+    @State private var modelId = ""
     @Environment(\.dismiss) private var dismiss
 
     private var live: WorkspaceDTO {
@@ -1112,6 +1113,8 @@ struct DispatchSheet: View {
     }
 
     private var chatgptTextOnly: Bool { live.workspaceRoot.hasPrefix("chatgpt:") }
+    private var models: [CursorModelDTO] { chatgptTextOnly ? [] : live.models }
+    private var pickedModel: String { models.contains { $0.id == modelId } ? modelId : "" }
     private var photoEnabled: Bool { !chatgptTextOnly }
     private var attachmentLimit: Int { min(256, max(1, session.maxAttachments)) }
     private var injectReady: Bool {
@@ -1138,6 +1141,16 @@ struct DispatchSheet: View {
                 if let speechErr = speech.error {
                     Section {
                         Text(speechErr).foregroundStyle(.red)
+                    }
+                }
+                if !models.isEmpty {
+                    Section {
+                        Picker("模型", selection: $modelId) {
+                            Text("当前模型").tag("")
+                            ForEach(models) { item in
+                                Text(item.label).tag(item.id)
+                            }
+                        }
                     }
                 }
                 Section(live.machineName.isEmpty ? live.label : "\(live.machineName) · \(live.label)") {
@@ -1303,10 +1316,11 @@ struct DispatchSheet: View {
                 }
             }
             let run: RunDTO
+            let model = pickedModel.isEmpty ? nil : pickedModel
             if let followupRunId {
-                run = try await session.api().followup(runId: followupRunId, prompt: text, attachmentIds: ids)
+                run = try await session.api().followup(runId: followupRunId, prompt: text, attachmentIds: ids, model: model)
             } else {
-                run = try await session.api().dispatch(workspaceId: live.workspaceId, prompt: text, attachmentIds: ids)
+                run = try await session.api().dispatch(workspaceId: live.workspaceId, prompt: text, attachmentIds: ids, model: model)
             }
             err = nil
             await session.refresh()

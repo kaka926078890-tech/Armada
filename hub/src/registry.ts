@@ -1,6 +1,7 @@
 import type { Database } from "bun:sqlite";
 import type { ArmadaSocket } from "./ws";
 import { cmpSemver } from "../../desktop-core/src/cursorReload";
+import { parseModelChoices, type CursorModelChoice } from "../../extension/src/cursorModels";
 import { workspacePathIn, workspacePathsEqual } from "../../extension/src/workspacePath";
 
 export interface MachineInfo {
@@ -21,6 +22,8 @@ export interface MachineRow {
   command_submit_workspaces?: string[];
   /** Windows 续聊走聚焦输入框和系统按键，不要求调试口。 */
   command_followup_workspaces?: string[];
+  /** 这台 Cursor 账号当前能选的模型。空数组表示扩展还没报上来。 */
+  models?: CursorModelChoice[];
 }
 
 type Conn = {
@@ -32,6 +35,7 @@ type Conn = {
   commandFollowup: boolean;
   /** Mac 问询在工作台页面内按键，不靠 9222，也不走系统键盘。 */
   commandAnswerAsk: boolean;
+  models: CursorModelChoice[];
 };
 
 export function parseCdpReady(v: unknown): boolean | null {
@@ -81,6 +85,8 @@ type ReloadGrace = { root: string; until: number };
 
 export class Registry {
   private conns = new Map<string, Conn>();
+  /** 窗口重载的空档里套接字先断。模型列表留在这里，续聊仍能校验刚才选过的模型。 */
+  private lastModels = new Map<string, CursorModelChoice[]>();
   /** Workspaces this process has seen on a live socket. Cleared when the machine has no connections. */
   private everOpen = new Map<string, Set<string>>();
   /** Roots whose socket dropped and have not come back. Heartbeat removal does not enter this map. */
@@ -119,6 +125,7 @@ export class Registry {
       cdp_ready: this.machineCdpReady(r.id),
       command_submit_workspaces: this.commandSubmitWorkspaces(r.id),
       command_followup_workspaces: this.commandFollowupWorkspaces(r.id),
+      models: this.modelsFor(r.id),
     }));
   }
 
@@ -174,7 +181,9 @@ export class Registry {
       commandSubmit: msg.commandSubmit === true,
       commandFollowup: msg.commandFollowup === true,
       commandAnswerAsk: msg.commandAnswerAsk === true,
+      models: Array.isArray(msg.models) ? parseModelChoices(msg.models) : (this.lastModels.get(machineId) ?? []),
     });
+    if (Array.isArray(msg.models)) this.lastModels.set(machineId, parseModelChoices(msg.models));
     this.upsertMachine({
       id: machineId, name: msg.name, os,
       cursorVersion: msg.cursorVersion, extensionVersion: msg.extensionVersion,
@@ -193,18 +202,24 @@ export class Registry {
     const prevReady = id ? this.machineCdpReady(id) : null;
     const prevSubmit = conn ? this.commandSubmitWorkspaces(id) : [];
     const prevFollow = conn ? this.commandFollowupWorkspaces(id) : [];
+    const prevModels = JSON.stringify(this.modelsFor(id));
     if (conn && conn.ws === ws) {
       conn.openWorkspaces = msg.openWorkspaces ?? [];
       if (typeof msg.cdpReady === "boolean") conn.cdpReady = msg.cdpReady;
       if (typeof msg.commandSubmit === "boolean") conn.commandSubmit = msg.commandSubmit;
       if (typeof msg.commandFollowup === "boolean") conn.commandFollowup = msg.commandFollowup;
       if (typeof msg.commandAnswerAsk === "boolean") conn.commandAnswerAsk = msg.commandAnswerAsk;
+      if (Array.isArray(msg.models)) {
+        conn.models = parseModelChoices(msg.models);
+        this.lastModels.set(id, conn.models);
+      }
     }
     const wsChanged = this.refreshMachineWorkspaces(id);
     const readyChanged = this.machineCdpReady(id) !== prevReady;
     const submitChanged = JSON.stringify(prevSubmit) !== JSON.stringify(this.commandSubmitWorkspaces(id));
     const followChanged = JSON.stringify(prevFollow) !== JSON.stringify(this.commandFollowupWorkspaces(id));
-    if (wsChanged || readyChanged || submitChanged || followChanged) this.onMachinesChanged();
+    const modelsChanged = prevModels !== JSON.stringify(this.modelsFor(id));
+    if (wsChanged || readyChanged || submitChanged || followChanged || modelsChanged) this.onMachinesChanged();
     this.db.query(
       "UPDATE machines SET last_seen_at=?1, status='online' WHERE id=?2"
     ).run(Date.now(), id);
@@ -391,6 +406,18 @@ export class Registry {
 
   windowCommandAnswerAsk(machineId: string, windowId: string): boolean {
     return this.conns.get(`${machineId}:${windowId}`)?.commandAnswerAsk === true;
+  }
+
+  modelsFor(machineId: string): CursorModelChoice[] {
+    const seen = new Map<string, CursorModelChoice>();
+    let live = false;
+    for (const c of this.conns.values()) {
+      if (c.machineId !== machineId) continue;
+      live = true;
+      for (const model of c.models) seen.set(model.id, model);
+    }
+    if (live) return [...seen.values()];
+    return this.lastModels.get(machineId) ?? [];
   }
 
   commandSubmitWorkspaces(machineId: string): string[] {

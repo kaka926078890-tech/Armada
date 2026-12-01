@@ -118,6 +118,7 @@ export default function RunDetail({
   const [followup, setFollowup] = useState("");
   const [followupFiles, setFollowupFiles] = useState<File[]>([]);
   const [followupError, setFollowupError] = useState("");
+  const [modelId, setModelId] = useState("");
   const [cancelError, setCancelError] = useState("");
   const [retryError, setRetryError] = useState("");
   const [loadError, setLoadError] = useState("");
@@ -347,6 +348,8 @@ export default function RunDetail({
   const followHere = !!run && workspaceAllowsCommandSubmit(machine?.command_followup_workspaces, run.workspace_root);
   const retryReady = run ? (chatgptFollow || machine?.cdp_ready === true || commandHere) : false;
   const followReady = run ? (chatgptFollow || machine?.cdp_ready === true || followHere) : false;
+  const models = chatgptFollow ? [] : (machine?.models ?? []);
+  const pickedModel = models.some((item) => item.id === modelId) ? modelId : "";
 
   const sendFollowup = useCallback((e?: FormEvent) => {
     e?.preventDefault();
@@ -382,7 +385,7 @@ export default function RunDetail({
           if (r.error || !r.blob) { setFollowupError(uploadErrorMessage(r.error) ?? r.error ?? "上传失败"); return; }
           ids.push(r.blob.id);
         }
-        const r = await api.followup(run.id, followup.trim(), ids);
+        const r = await api.followup(run.id, followup.trim(), ids, pickedModel || undefined);
         if (r?.error) {
           setFollowupError(r.error === "INJECT_SLOT_BUSY"
             ? "正在把另一条任务打进 Composer，几秒后再发即可；对方跑着不影响续聊。"
@@ -392,6 +395,7 @@ export default function RunDetail({
                 ? "运行中续发暂只支持纯文本。"
                   : r.error === "OUTBOUND_LIMIT"
                   ? "待消化续发已达上限，等 Cursor 消化后再发。"
+                  : r.error === "INVALID" ? "这个模型当前不可用"
                   : r.error === "CDP_NOT_READY" ? CDP_NOT_READY_COPY
                   : r.error === "WORKSPACE_NOT_OPEN" ? "工作区没有打开。"
                   : r.error);
@@ -427,7 +431,7 @@ export default function RunDetail({
         }
       }
     })();
-  }, [followup, followupFiles, followReady, onChanged, run]);
+  }, [followup, followupFiles, followReady, onChanged, pickedModel, run]);
 
   useEffect(() => {
     if (events.some((ev) => ev.run_id !== runId)) return;
@@ -716,6 +720,14 @@ export default function RunDetail({
               await saveSnippets([...snippets, { id: crypto.randomUUID(), title, body }]);
             }}
           />
+          {models.length > 0 && (
+            <select value={pickedModel} onChange={(e) => setModelId(e.target.value)}
+              className="h-8 w-full rounded-lg border border-input bg-background px-2.5 text-[13px] outline-none focus-visible:border-ring"
+              aria-label="模型">
+              <option value="">当前模型</option>
+              {models.map((item) => <option key={item.id} value={item.id}>{item.label}</option>)}
+            </select>
+          )}
           <form className="flex flex-col gap-2" onSubmit={sendFollowup}>
           {followupError ? (
             <div className={`${UI_TYPE} text-destructive`} role="alert">{followupError}</div>

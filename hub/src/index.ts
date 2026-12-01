@@ -27,6 +27,7 @@ import { pruneHubLogs } from "./pruneLogs";
 import { ChatgptBridge } from "./chatgptBridge";
 import { parseChatgptRoot } from "./chatgptDesktop";
 import { clientEventRows } from "./clientEvent";
+import { cursorModelId } from "../../extension/src/cursorModels";
 
 export interface HubServer {
   server: ReturnType<typeof Bun.serve>;
@@ -224,7 +225,12 @@ export function createServer(opts: { port?: number; hostname?: string; home?: st
     const body = await c.req.json().catch(() => null);
     if (!body || typeof body !== "object" || Array.isArray(body)) return c.json({ error: "INVALID" }, 400);
     const attachmentIds = Array.isArray(body.attachmentIds) ? body.attachmentIds.filter((x: unknown) => typeof x === "string") : [];
-    const { run, error, queuePosition } = runs.create(body.machineId, body.workspaceRoot, body.prompt ?? "", { attachmentIds });
+    const model = body.model == null || body.model === "" ? undefined : cursorModelId(body.model);
+    if ((body.model != null && body.model !== "") && !model) return c.json({ error: "INVALID" }, 400);
+    const { run, error, queuePosition } = runs.create(body.machineId, body.workspaceRoot, body.prompt ?? "", {
+      attachmentIds,
+      ...(model ? { model } : {}),
+    });
     if (error) {
       runs.noteRejected("create", {
         error,
@@ -438,9 +444,15 @@ export function createServer(opts: { port?: number; hostname?: string; home?: st
     if (parent.end_reason === "OPERATOR_CLOSED") {
       return c.json({ error: "CLOSED" }, 400);
     }
-    const { prompt, attachmentIds: rawIds } = await c.req.json();
+    const body = await c.req.json().catch(() => null);
+    if (!body || typeof body !== "object" || Array.isArray(body)) return c.json({ error: "INVALID" }, 400);
+    const prompt = (body as { prompt?: unknown }).prompt;
+    const rawIds = (body as { attachmentIds?: unknown }).attachmentIds;
+    const rawModel = (body as { model?: unknown }).model;
     const attachmentIds = Array.isArray(rawIds) ? rawIds.filter((x: unknown) => typeof x === "string") : [];
-    const { run, error } = runs.followup(parent.id, typeof prompt === "string" ? prompt : "", attachmentIds);
+    const model = rawModel == null || rawModel === "" ? null : cursorModelId(rawModel);
+    if (rawModel != null && rawModel !== "" && !model) return c.json({ error: "INVALID" }, 400);
+    const { run, error } = runs.followup(parent.id, typeof prompt === "string" ? prompt : "", attachmentIds, model);
     if (error) {
       runs.noteRejected("followup", {
         error,

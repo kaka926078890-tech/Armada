@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { COMPOSER_ADD_FILES, COMPOSER_FOCUS, COMPOSER_OPEN } from "../src/commandSubmit";
-import { submitFollowupByKeys } from "../src/commandFollowup";
+import { modelSlugArgs, submitFollowupByKeys, SWITCH_TO_MODEL, SWITCH_TO_MODEL_SLUG } from "../src/commandFollowup";
 
 describe("submitFollowupByKeys", () => {
   test("focuses the same conversation, pastes text, then presses enter", async () => {
@@ -42,5 +42,25 @@ describe("submitFollowupByKeys", () => {
     expect(result.ok).toBe(true);
     expect(commands).toEqual([COMPOSER_OPEN, COMPOSER_FOCUS, COMPOSER_ADD_FILES, COMPOSER_FOCUS]);
     expect(commands).not.toContain("composer.createNew");
+  });
+
+  test("pins the open composer to the requested model and restores the previous default", async () => {
+    const commands: unknown[][] = [];
+    const result = await submitFollowupByKeys({
+      executeCommand: async (command, ...args) => { commands.push([command, ...args]); },
+      writeText: async () => {},
+      writeImage: async () => {},
+      readFile: () => Buffer.from(""),
+      paste: async () => {},
+      enter: async () => {},
+      sleep: async () => {},
+      uriFile: (path) => ({ fsPath: path }),
+    }, { conversationId: "cid-1", prompt: "换模型", model: "grok-4.6", previousModel: "grok-4.7" });
+    expect(result).toEqual({ ok: true });
+    expect(commands.map((row) => row[0])).toEqual([
+      COMPOSER_OPEN, COMPOSER_FOCUS, SWITCH_TO_MODEL_SLUG, SWITCH_TO_MODEL,
+    ]);
+    expect(commands[2]?.[1]).toEqual(modelSlugArgs("grok-4.6"));
+    expect(commands[3]?.slice(1)).toEqual(["grok-4.7", "composer"]);
   });
 });

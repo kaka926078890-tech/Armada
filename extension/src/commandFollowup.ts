@@ -1,5 +1,28 @@
 import { COMPOSER_ADD_FILES, COMPOSER_FOCUS, COMPOSER_OPEN, type CommandAttachment } from "./commandSubmit";
 
+export const SWITCH_TO_MODEL_SLUG = "cursorai.action.switchToModelSlug";
+export const SWITCH_TO_MODEL = "cursorai.action.switchToModel";
+
+/** `switchToModelSlug` 只接受 `{ modelId, params }` 的 JSON 字符串。 */
+export function modelSlugArgs(modelId: string): { modelIdWithParams: string } {
+  return { modelIdWithParams: JSON.stringify({ modelId, params: [] }) };
+}
+
+/**
+ * 把当前选中的对话换成这个模型，再把 Composer 的全局默认模型改回去。
+ * 调用前要先打开目标对话，命令改的是 selected composer。
+ */
+export async function pinComposerModel(
+  executeCommand: (command: string, ...args: unknown[]) => Promise<unknown>,
+  model: string,
+  previous: string | null,
+): Promise<void> {
+  await executeCommand(SWITCH_TO_MODEL_SLUG, modelSlugArgs(model));
+  if (previous && previous !== model) {
+    await executeCommand(SWITCH_TO_MODEL, previous, "composer");
+  }
+}
+
 export type FollowupDeps = {
   executeCommand: (command: string, ...args: unknown[]) => Promise<unknown>;
   writeText: (text: string) => Promise<void>;
@@ -33,6 +56,8 @@ export async function submitFollowupByKeys(
     prompt: string;
     attachments?: CommandAttachment[];
     shouldAbort?: () => boolean;
+    model?: string;
+    previousModel?: string | null;
   },
 ): Promise<{ ok: boolean; reason?: string }> {
   const attachments = input.attachments ?? [];
@@ -46,6 +71,13 @@ export async function submitFollowupByKeys(
 
   await deps.executeCommand(COMPOSER_OPEN, input.conversationId);
   await deps.executeCommand(COMPOSER_FOCUS, input.conversationId);
+  if (input.model) {
+    try {
+      await pinComposerModel(deps.executeCommand, input.model, input.previousModel ?? null);
+    } catch (err) {
+      return { ok: false, reason: `MODEL_SWITCH_FAILED:${String(err)}` };
+    }
+  }
   await deps.sleep(200);
   if (input.shouldAbort?.()) return { ok: false, reason: "CANCELLED" };
 

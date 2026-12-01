@@ -568,6 +568,13 @@ describe("Executor dirty composer", () => {
     });
   });
 
+  test("composer.createNew carries the chosen model on that composer only", () => {
+    expect(composerCreateNewArgs("hello", [], "grok-4.7")).toEqual({
+      partialState: { text: "hello", modelConfig: { modelName: "grok-4.7", maxMode: false } },
+      autoSubmit: true,
+    });
+  });
+
   test("beginComposerCreateNew returns before the command settles", async () => {
     let settled = false;
     const hanging = new Promise<void>(() => {});
