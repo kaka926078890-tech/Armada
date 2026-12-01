@@ -4,6 +4,8 @@ import type { AskKey } from "./winComposerKeys";
 export type AskKeyDeps = {
   executeCommand: (command: string, ...args: unknown[]) => Promise<unknown>;
   writeText: (text: string) => Promise<void>;
+  /** 先把 Cursor 拉到前台。后面的字母和回车不再抢焦点。 */
+  focusWindow?: () => Promise<void>;
   paste: () => Promise<void>;
   key: (token: AskKey) => Promise<void>;
   sleep: (ms: number) => Promise<void>;
@@ -50,6 +52,7 @@ export async function submitAskByKeys(
     if (picks.length === 0) return { ok: false, reason: "ASK_INVALID_OPTION" };
   }
 
+  if (deps.focusWindow) await deps.focusWindow();
   await deps.executeCommand(COMPOSER_OPEN, input.conversationId, { skipFocus: true });
   await deps.sleep(200);
   if (input.shouldAbort?.()) return { ok: false, reason: "CANCELLED" };

@@ -32,6 +32,8 @@ export type FollowupDeps = {
   writeText: (text: string) => Promise<void>;
   writeImage: (bytes: Buffer, mime: string) => Promise<void>;
   readFile: (path: string) => Buffer;
+  /** 先把 Cursor 拉到前台。后面的粘贴和回车不再抢焦点，避免打进编辑器。 */
+  focusWindow?: () => Promise<void>;
   paste: () => Promise<void>;
   enter: () => Promise<void>;
   sleep: (ms: number) => Promise<void>;
@@ -74,6 +76,7 @@ export async function submitFollowupByKeys(
   }
   if (input.shouldAbort?.()) return { ok: false, reason: "CANCELLED" };
 
+  if (deps.focusWindow) await deps.focusWindow();
   await deps.executeCommand(COMPOSER_OPEN, input.conversationId);
   await deps.executeCommand(COMPOSER_FOCUS, input.conversationId);
   if (input.model) {
@@ -88,6 +91,7 @@ export async function submitFollowupByKeys(
 
   for (const image of images) {
     const bytes = deps.readFile(image.absPath);
+    await deps.executeCommand(COMPOSER_FOCUS, input.conversationId);
     await deps.writeImage(bytes, imageMime(image.absPath));
     await deps.paste();
     await deps.sleep(imageWaitMs(bytes.length));
@@ -95,6 +99,7 @@ export async function submitFollowupByKeys(
   }
 
   if (prompt) {
+    await deps.executeCommand(COMPOSER_FOCUS, input.conversationId);
     await deps.writeText(prompt);
     await deps.paste();
     await deps.sleep(150);

@@ -18,7 +18,7 @@ describe("submitFollowupByKeys", () => {
       uriFile: (path) => ({ fsPath: path }),
     }, { conversationId: "cid-1", prompt: "继续" });
     expect(result).toEqual({ ok: true });
-    expect(commands).toEqual([COMPOSER_OPEN, COMPOSER_FOCUS]);
+    expect(commands).toEqual([COMPOSER_OPEN, COMPOSER_FOCUS, COMPOSER_FOCUS]);
     expect(texts).toEqual(["继续"]);
     expect(keys).toEqual(["V", "E"]);
   });
@@ -40,7 +40,7 @@ describe("submitFollowupByKeys", () => {
       attachments: [{ kind: "file", absPath: "C:/ws/a.txt", relPath: ".armada/inbox/a.txt" }],
     });
     expect(result.ok).toBe(true);
-    expect(commands).toEqual([COMPOSER_OPEN, COMPOSER_FOCUS, COMPOSER_ADD_FILES, COMPOSER_FOCUS]);
+    expect(commands).toEqual([COMPOSER_OPEN, COMPOSER_FOCUS, COMPOSER_FOCUS, COMPOSER_ADD_FILES, COMPOSER_FOCUS]);
     expect(commands).not.toContain("composer.createNew");
   });
 
@@ -64,7 +64,7 @@ describe("submitFollowupByKeys", () => {
     });
     expect(result).toEqual({ ok: true });
     expect(commands.map((row) => row[0])).toEqual([
-      COMPOSER_OPEN, COMPOSER_FOCUS, SWITCH_TO_MODEL_SLUG, SWITCH_TO_MODEL,
+      COMPOSER_OPEN, COMPOSER_FOCUS, SWITCH_TO_MODEL_SLUG, SWITCH_TO_MODEL, COMPOSER_FOCUS,
     ]);
     expect(commands[2]?.[1]).toEqual(modelSlugArgs("grok-4.6", [{ id: "fast", value: "false" }]));
     expect(commands[3]?.slice(1)).toEqual(["grok-4.7", "composer"]);

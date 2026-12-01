@@ -17,10 +17,22 @@ import { beginComposerCreateNew } from "./commandSubmit";
 import { readCursorModelCatalog } from "./cursorModels";
 import { createMacKeySender } from "./macComposerKeys";
 import { createOsClipboardWriter } from "./osClipboard";
-import { createWinKeySender } from "./winComposerKeys";
+import { createWinKeySender, type WinKeySender } from "./winComposerKeys";
+
+let sharedWinKeys: WinKeySender | null = null;
 
 function createDesktopKeySender() {
-  return process.platform === "win32" ? createWinKeySender() : createMacKeySender();
+  if (process.platform === "win32") {
+    if (!sharedWinKeys) sharedWinKeys = createWinKeySender();
+    return sharedWinKeys;
+  }
+  return createMacKeySender();
+}
+
+function retireWinKeys() {
+  const cur = sharedWinKeys;
+  sharedWinKeys = null;
+  void cur?.close();
 }
 
 const desktopKeys = process.platform === "win32" || process.platform === "darwin";
@@ -61,6 +73,15 @@ export function activate(context: vscode.ExtensionContext): void {
   const config = loadConfig();
   if (!config) { log("no armada.hubUrl/token configured; dormant"); return; }
   log(`config loaded, hub=${config.hubUrl}`);
+  if (process.platform === "win32") {
+    void createDesktopKeySender().warm().then(
+      () => log("key helper ready"),
+      (e) => {
+        log(`key helper warm failed: ${e instanceof Error ? e.message : String(e)}`);
+        retireWinKeys();
+      },
+    );
+  }
 
   let machineId = context.globalState.get<string>("armada.machineId");
   if (!machineId) {
@@ -385,6 +406,7 @@ export function activate(context: vscode.ExtensionContext): void {
               writeText: (text) => vscode.env.clipboard.writeText(text),
               writeImage: (bytes, mime) => writer.write(bytes, mime),
               readFile: (path) => readFileSync(path),
+              ...(process.platform === "win32" ? { focusWindow: () => keys.focusWindow() } : {}),
               paste: () => keys.paste(),
               enter: () => keys.enter(),
               sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
@@ -399,13 +421,14 @@ export function activate(context: vscode.ExtensionContext): void {
           } catch (e) {
             const reason = e instanceof Error ? e.message : String(e);
             log(`key send failed: ${reason}`);
+            if (process.platform === "win32" && reason === "KEY_SEND_FAILED") retireWinKeys();
             if (reason === "FOCUS_LOST" || reason === "KEY_SEND_FAILED" || reason === "CANCELLED") {
               return { ok: false, reason };
             }
             return { ok: false, reason: "FOLLOWUP_FAILED" };
           } finally {
             await writer.close();
-            await keys.close();
+            if (process.platform !== "win32") await keys.close();
           }
         }
       : undefined,
@@ -416,6 +439,7 @@ export function activate(context: vscode.ExtensionContext): void {
             return await submitAskByKeys({
               executeCommand: (command, ...cmdArgs) => Promise.resolve(vscode.commands.executeCommand(command, ...cmdArgs)),
               writeText: (text) => vscode.env.clipboard.writeText(text),
+              ...(process.platform === "win32" ? { focusWindow: () => keys.focusWindow() } : {}),
               paste: () => keys.paste(),
               key: (token) => keys.key(token),
               sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
@@ -423,12 +447,13 @@ export function activate(context: vscode.ExtensionContext): void {
           } catch (e) {
             const reason = e instanceof Error ? e.message : String(e);
             log(`key send failed: ${reason}`);
+            if (process.platform === "win32" && reason === "KEY_SEND_FAILED") retireWinKeys();
             if (reason === "FOCUS_LOST" || reason === "KEY_SEND_FAILED" || reason === "CANCELLED") {
               return { ok: false, reason };
             }
             return { ok: false, reason: "ASK_SUBMIT_FAILED" };
           } finally {
-            await keys.close();
+            if (process.platform !== "win32") await keys.close();
           }
         }
       : undefined,
@@ -998,6 +1023,7 @@ export function activate(context: vscode.ExtensionContext): void {
       clearInterval(transcriptPoll);
       clearInterval(askPoll);
       closeAskReader();
+      retireWinKeys();
       dirWatch.dispose();
       for (const stop of sizeWatches.values()) stop();
       sizeWatches.clear();

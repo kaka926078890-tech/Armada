@@ -62,6 +62,32 @@ const SCRIPT = [
   "    ReleaseModifiers();",
   "    if (sent != (uint)keys.Length) throw new InvalidOperationException(\"SEND\");",
   "  }",
+  "  public static bool IsForeground(IntPtr hwnd) {",
+  "    return hwnd != IntPtr.Zero && GetForegroundWindow() == hwnd;",
+  "  }",
+  "  [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Auto)]",
+  "  public struct PROCESSENTRY32 {",
+  "    public uint dwSize; public uint cntUsage; public uint th32ProcessID; public IntPtr th32DefaultHeapID;",
+  "    public uint th32ModuleID; public uint cntThreads; public uint th32ParentProcessID; public int pcPriClassBase; public uint dwFlags;",
+  "    [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 260)] public string szExeFile;",
+  "  }",
+  "  [DllImport(\"kernel32.dll\", SetLastError = true)] public static extern IntPtr CreateToolhelp32Snapshot(uint flags, uint pid);",
+  "  [DllImport(\"kernel32.dll\", SetLastError = true, CharSet = CharSet.Auto)] public static extern bool Process32First(IntPtr snap, ref PROCESSENTRY32 pe);",
+  "  [DllImport(\"kernel32.dll\", SetLastError = true, CharSet = CharSet.Auto)] public static extern bool Process32Next(IntPtr snap, ref PROCESSENTRY32 pe);",
+  "  [DllImport(\"kernel32.dll\")] public static extern bool CloseHandle(IntPtr h);",
+  "  public static int ParentPid(int pid) {",
+  "    IntPtr snap = CreateToolhelp32Snapshot(2, 0);",
+  "    if (snap == IntPtr.Zero || snap == new IntPtr(-1)) return 0;",
+  "    try {",
+  "      PROCESSENTRY32 pe = new PROCESSENTRY32();",
+  "      pe.dwSize = (uint)Marshal.SizeOf(typeof(PROCESSENTRY32));",
+  "      if (!Process32First(snap, ref pe)) return 0;",
+  "      do {",
+  "        if (pe.th32ProcessID == (uint)pid) return unchecked((int)pe.th32ParentProcessID);",
+  "      } while (Process32Next(snap, ref pe));",
+  "      return 0;",
+  "    } finally { CloseHandle(snap); }",
+  "  }",
   "  public static bool Focus(IntPtr hwnd) {",
   "    if (hwnd == IntPtr.Zero) return false;",
   "    IntPtr fg = GetForegroundWindow();",
@@ -95,9 +121,9 @@ const SCRIPT = [
   "  for ($i = 0; $i -lt 8 -and $id -gt 0; $i++) {",
   "    try { $p = Get-Process -Id $id -ErrorAction Stop } catch { break }",
   "    if ($p.MainWindowHandle -ne [IntPtr]::Zero) { return $p.MainWindowHandle }",
-  "    $row = Get-CimInstance Win32_Process -Filter \"ProcessId=$id\"",
-  "    if (-not $row) { break }",
-  "    $id = [int]$row.ParentProcessId",
+  "    $next = [ArmadaWin]::ParentPid($id)",
+  "    if ($next -eq $id) { break }",
+  "    $id = $next",
   "  }",
   "  return [IntPtr]::Zero",
   "}",
@@ -107,8 +133,15 @@ const SCRIPT = [
   "while ($true) {",
   "  $line = [Console]::In.ReadLine()",
   "  if ($null -eq $line -or $line -eq 'QUIT') { break }",
+  "  if ($line -eq 'F') {",
+  "    if ($hwnd -eq [IntPtr]::Zero) { [Console]::Out.WriteLine('NOHWND') }",
+  "    elseif (-not [ArmadaWin]::Focus($hwnd)) { [Console]::Out.WriteLine('FOCUS') }",
+  "    else { [Console]::Out.WriteLine('OK') }",
+  "    [Console]::Out.Flush()",
+  "    continue",
+  "  }",
   "  if ($hwnd -eq [IntPtr]::Zero) { [Console]::Out.WriteLine('NOHWND'); [Console]::Out.Flush(); continue }",
-  "  if (-not [ArmadaWin]::Focus($hwnd)) { [Console]::Out.WriteLine('FOCUS'); [Console]::Out.Flush(); continue }",
+  "  if (-not [ArmadaWin]::IsForeground($hwnd)) { [Console]::Out.WriteLine('FOCUS'); [Console]::Out.Flush(); continue }",
   "  $known = $line -eq 'V' -or $line -eq 'E' -or $line -eq 'ESC' -or $line -eq 'TAB' -or $line -eq 'STAB' -or $line -match '^L[A-Z]$'",
   "  if (-not $known) { [Console]::Out.WriteLine('BAD'); [Console]::Out.Flush(); continue }",
   "  try {",
@@ -140,6 +173,10 @@ export type WinKeyDeps = {
 export type AskKey = "ENTER" | "ESC" | "TAB" | "STAB" | "A" | "B" | "C" | "D" | "E" | "F" | "G" | "H" | "I" | "J" | "K" | "L" | "M" | "N" | "O" | "P" | "Q" | "R" | "S" | "T" | "U" | "V" | "W" | "X" | "Y" | "Z";
 
 export type WinKeySender = {
+  /** 拉起 Cursor 窗口。按键本身不再抢前台，避免把输入焦点从 Composer 打回编辑器。 */
+  focusWindow(): Promise<void>;
+  /** 提前完成 PowerShell 启动。续聊不再把编译和找窗口算进第一次按键的 8 秒。 */
+  warm(): Promise<void>;
   paste(): Promise<void>;
   enter(): Promise<void>;
   key(token: AskKey): Promise<void>;
@@ -185,6 +222,8 @@ export function createWinKeySender(over: Partial<WinKeyDeps> = {}): WinKeySender
     pump();
   }
 
+  let opened = false;
+
   function ensure(): WinKeyChild {
     if (child) return child;
     const env = { ...process.env, ARMADA_CURSOR_PID: String(pid) };
@@ -205,6 +244,7 @@ export function createWinKeySender(over: Partial<WinKeyDeps> = {}): WinKeySender
         try { child?.kill(); } catch { /* ignore */ }
         child = null;
         acc = "";
+        opened = false;
         waiter.reject(new Error("KEY_SEND_FAILED"));
       }, timeoutMs);
       waiters.push(waiter);
@@ -212,30 +252,48 @@ export function createWinKeySender(over: Partial<WinKeyDeps> = {}): WinKeySender
     });
   }
 
+  let opening: Promise<void> | null = null;
   async function ready() {
-    ensure();
-    const line = await nextLine();
-    if (line !== "READY") throw new Error("KEY_SEND_FAILED");
+    if (opened && child) return;
+    if (!opening) {
+      opening = (async () => {
+        opened = false;
+        ensure();
+        const line = await nextLine();
+        if (line !== "READY") throw new Error("KEY_SEND_FAILED");
+        opened = true;
+      })().finally(() => { opening = null; });
+    }
+    await opening;
   }
 
-  let opened = false;
-  async function sendOnce(op: string): Promise<void> {
-    if (!opened) {
+  let chain: Promise<void> = Promise.resolve();
+  function enqueue(op: string | null): Promise<void> {
+    const run = chain.then(async () => {
       await ready();
-      opened = true;
-    }
-    const pending = nextLine();
-    ensure().stdin.write(`${op}\n`);
-    const line = await pending;
-    if (line !== "OK") throw new Error(line === "FOCUS" || line === "NOHWND" ? "FOCUS_LOST" : "KEY_SEND_FAILED");
+      if (op == null) return;
+      const pending = nextLine();
+      ensure().stdin.write(`${op}\n`);
+      const line = await pending;
+      if (line !== "OK") throw new Error(line === "FOCUS" || line === "NOHWND" ? "FOCUS_LOST" : "KEY_SEND_FAILED");
+    });
+    chain = run.then(() => {}, () => {});
+    return run;
   }
 
   return {
-    paste: () => sendOnce("V"),
-    enter: () => sendOnce("E"),
-    key: (token) => sendOnce(token === "ENTER" ? "E" : /^[A-Z]$/.test(token) ? `L${token}` : token),
+    focusWindow: () => enqueue("F"),
+    warm: () => enqueue(null),
+    paste: () => enqueue("V"),
+    enter: () => enqueue("E"),
+    key: (token) => enqueue(token === "ENTER" ? "E" : /^[A-Z]$/.test(token) ? `L${token}` : token),
     close: async () => {
-      if (!child) return;
+      opened = false;
+      opening = null;
+      if (!child) {
+        failAll(new Error("KEY_SEND_FAILED"));
+        return;
+      }
       try { child.stdin.write("QUIT\n"); } catch { /* ignore */ }
       try { child.stdin.end(); } catch { /* ignore */ }
       try { child.kill(); } catch { /* ignore */ }

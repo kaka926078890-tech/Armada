@@ -28,8 +28,24 @@ describe("windows composer keys", () => {
     const program = winKeyProgram();
     expect(program).toContain("SendInput");
     expect(program).toContain("AttachThreadInput");
+    expect(program).toContain("IsForeground");
+    expect(program).toContain("ParentPid");
+    expect(program).not.toContain("Get-CimInstance");
     expect(program).not.toContain("SendKeys");
     expect(program).not.toContain("System.Windows.Forms");
+  });
+
+  test("window focus is its own step, then paste does not focus again", async () => {
+    const ops: string[] = [];
+    const sender = createWinKeySender({
+      spawn: () => scriptChild((op) => {
+        ops.push(op);
+        return "OK";
+      }),
+    });
+    await sender.focusWindow();
+    await sender.paste();
+    expect(ops).toEqual(["F", "V"]);
   });
 
   test("paste waits for ready, then accepts OK", async () => {

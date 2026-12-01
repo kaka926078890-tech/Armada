@@ -15,6 +15,8 @@ export type CommandAttachment = {
 /**
  * 新对话一次提交。partialState 进新建 composer，autoSubmit 会把
  * context.selectedImages / fileSelections 抄进这条用户消息再提交。
+ * Cursor 3.32 的 `_gatherCodeSelections` 直接对 `context.selections` 做 map。
+ * 这个字段缺了时，带附件的提交在出网前抛 TypeError，对话变成 aborted。
  */
 export function composerModelConfig(
   modelName: string,
@@ -40,6 +42,7 @@ export function composerCreateNewArgs(
   partialState: {
     text: string;
     context?: {
+      selections: [];
       fileSelections?: { uri: object; uuid: string }[];
       selectedImages?: { uuid: string; path: string; loadedAt: number }[];
     };
@@ -51,9 +54,10 @@ export function composerCreateNewArgs(
   const mention = files.map((f) => `@${f.relPath.replace(/\\/g, "/")}`).join(" ");
   const text = [prompt.trim(), mention].filter(Boolean).join("\n");
   const context: {
+    selections: [];
     fileSelections?: { uri: object; uuid: string }[];
     selectedImages?: { uuid: string; path: string; loadedAt: number }[];
-  } = {};
+  } = { selections: [] };
   if (files.length) {
     context.fileSelections = files.map((f) => ({
       uri: f.uri ?? { scheme: "file", path: f.absPath, fsPath: f.absPath },
