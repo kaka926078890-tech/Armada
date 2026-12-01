@@ -30,40 +30,43 @@ export function AddSnippetDialog({
   const dialog = (
     <Dialog open onOpenChange={(open) => { if (!open) onCancel(); }}>
       <DialogContent
-        className="sm:max-w-md gap-4 pt-6"
+        className="flex max-h-[min(90dvh,calc(100vh-2rem))] flex-col gap-4 overflow-hidden pt-6 sm:max-w-md"
         showCloseButton={false}
         onClick={(e) => e.stopPropagation()}
         onKeyDown={(e) => { if (e.key === "Escape") onCancel(); }}
       >
-        <DialogHeader>
+        <DialogHeader className="shrink-0">
           <DialogTitle id="add-snippet-title" className={`${UI_TYPE} font-sans leading-normal`}>{heading}</DialogTitle>
           <p className={`mt-1 ${UI_META} leading-relaxed text-muted-foreground`}>{lead}</p>
         </DialogHeader>
-        <label className="flex flex-col gap-1.5">
-          <span className={UI_LABEL}>标题</span>
-          <Input
-            autoFocus
-            value={title}
-            maxLength={TITLE_MAX}
-            placeholder="例如：代码审查"
-            onChange={(e) => onTitle(e.target.value)}
-          />
-          <span className={`self-end ${UI_META} text-muted-foreground`}>{title.length}/{TITLE_MAX}</span>
-        </label>
-        <label className="flex flex-col gap-1.5">
-          <span className={UI_LABEL}>提示词</span>
-          <Textarea
-            value={body}
-            maxLength={BODY_MAX}
-            rows={6}
-            placeholder="点标题后追加到输入框末尾的正文"
-            onChange={(e) => onBody(e.target.value)}
-            className="resize-y min-h-[8rem]"
-          />
-          <span className={`self-end ${UI_META} text-muted-foreground`}>{body.length}/{BODY_MAX}</span>
-        </label>
-        {error && <div className={`${UI_TYPE} text-destructive`}>{error}</div>}
-        <DialogFooter className="mx-0 mb-0">
+        <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto">
+          <label className="flex shrink-0 flex-col gap-1.5">
+            <span className={UI_LABEL}>标题</span>
+            <Input
+              autoFocus
+              value={title}
+              maxLength={TITLE_MAX}
+              placeholder="例如：代码审查"
+              onChange={(e) => onTitle(e.target.value)}
+            />
+            <span className={`self-end ${UI_META} text-muted-foreground`}>{title.length}/{TITLE_MAX}</span>
+          </label>
+          <label className="flex min-h-0 flex-col gap-1.5">
+            <span className={`${UI_LABEL} shrink-0`}>提示词</span>
+            <Textarea
+              value={body}
+              maxLength={BODY_MAX}
+              rows={6}
+              placeholder="点标题后追加到输入框末尾的正文"
+              onChange={(e) => onBody(e.target.value)}
+              style={{ fieldSizing: "fixed" }}
+              className="field-sizing-fixed min-h-[8rem] max-h-[min(16rem,40vh)] resize-none overflow-x-hidden overflow-y-auto"
+            />
+            <span className={`shrink-0 self-end ${UI_META} text-muted-foreground`}>{body.length}/{BODY_MAX}</span>
+          </label>
+          {error && <div className={`${UI_TYPE} shrink-0 text-destructive`}>{error}</div>}
+        </div>
+        <DialogFooter className="mx-0 mb-0 shrink-0">
           <Button type="button" variant="outline" onClick={onCancel}>取消</Button>
           <Button type="button" disabled={saving} onClick={onSave}>
             {saving ? "保存中…" : "保存"}

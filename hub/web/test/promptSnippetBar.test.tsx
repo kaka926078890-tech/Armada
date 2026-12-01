@@ -46,6 +46,12 @@ describe("PromptSnippetBar", () => {
     expect(html).toContain("取消");
     expect(html).toContain("保存");
     expect(html).toContain("fixed inset-0");
+    expect(html).toContain("max-h-[min(90dvh,calc(100vh-2rem))]");
+    expect(html).toContain("field-sizing-fixed");
+    expect(html).toContain("field-sizing:fixed");
+    expect(html).toContain("max-h-[min(16rem,40vh)]");
+    expect(html).toContain("overflow-y-auto");
+    expect(html).not.toContain("resize-y");
   });
 
   test("dialog heading and lead can name an edit", () => {
