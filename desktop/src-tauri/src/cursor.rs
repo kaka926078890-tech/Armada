@@ -32,7 +32,6 @@ pub enum OpenPlan {
         args: Vec<String>,
         wait: bool,
     },
-    BlockZombie,
     RunLauncher {
         program: String,
         args: Vec<String>,
@@ -50,7 +49,6 @@ impl OpenPlan {
             OpenPlan::OpenExisting { program, args, .. } | OpenPlan::RunLauncher { program, args } => {
                 format!("{program} {}", args.join(" "))
             }
-            OpenPlan::BlockZombie => String::new(),
         }
     }
 }
@@ -200,10 +198,10 @@ pub fn plan_open(
         return Err("path-not-absolute".into());
     }
     match status {
-        CdpStatus::Zombie => Ok(OpenPlan::BlockZombie),
-        CdpStatus::Ready => {
-            // Reuse the live instance. macOS `open -n` starts a second Cursor without
-            // debug flags and it steals the profile (restart loop on update recovery).
+        // Cursor 在跑就打开文件夹。9222 没听不是残实例：3.32 生产包拒绝调试口参数。
+        CdpStatus::Ready | CdpStatus::Zombie => {
+            // Reuse the live instance. macOS `open -n` starts a second Cursor and
+            // it steals the profile (restart loop on update recovery).
             // Windows: pass only the folder so the existing single-instance process
             // opens it; do not add a force-new switch.
             if os == "windows" {
@@ -251,7 +249,6 @@ where
     F: FnMut(&str, &[String], bool) -> Result<bool, String>,
 {
     match plan {
-        OpenPlan::BlockZombie => Err("zombie".into()),
         OpenPlan::OpenExisting { program, args, wait } => {
             let ok = spawn(&program, &args, wait)?;
             if ok {
@@ -440,7 +437,7 @@ mod tests {
     }
 
     #[test]
-    fn zombie_never_spawns_launcher() {
+    fn zombie_reuses_running_instance_without_debug_port() {
         let plan = plan_open(
             CdpStatus::Zombie,
             "/tmp/ws",
@@ -450,15 +447,18 @@ mod tests {
         )
         .unwrap();
         assert!(!plan.uses_launcher());
-        assert_eq!(plan, OpenPlan::BlockZombie);
+        let blob = plan.argv_blob();
+        assert!(blob.contains("open"));
+        assert!(blob.contains("/tmp/ws"));
+        assert!(!blob.contains("remote-debugging-port"));
+        assert!(!blob.contains("armada-cursor"));
         let called = AtomicUsize::new(0);
-        let err = execute_plan(plan, |_, _, _| {
+        execute_plan(plan, |_, _, _| {
             called.fetch_add(1, Ordering::SeqCst);
             Ok(true)
         })
-        .unwrap_err();
-        assert_eq!(err, "zombie");
-        assert_eq!(called.load(Ordering::SeqCst), 0);
+        .unwrap();
+        assert_eq!(called.load(Ordering::SeqCst), 1);
     }
 
     #[test]

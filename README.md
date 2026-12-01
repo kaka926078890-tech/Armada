@@ -40,7 +40,7 @@ Mac 和 Windows 上新建任务（文字、文件、图片）、同一条对话�
 
 ## 它能做什么
 
-已具备：桌面创建/加入舰队、局域网发现、代装扩展、CDP 打开工作区、五列看板、图文派发、并行任务、中台续聊与答选择题、完成通知；可选自建中转 + iOS / Android App 远程选仓、派发（可附图 PNG/JPEG）、续聊、答选择题、隐藏任务；锁屏 Ask / 终态走中转代发 APNs / FCM（需密钥）。
+已具备：桌面创建/加入舰队、局域网发现、代装扩展、打开工作区、五列看板、图文派发、并行任务、中台续聊与答选择题、完成通知；可选自建中转 + iOS / Android App 远程选仓、派发（可附图 PNG/JPEG）、续聊、答选择题、隐藏任务；锁屏 Ask / 终态走中转代发 APNs / FCM（需密钥）。
 
 ### 舰队看板
 
@@ -48,7 +48,7 @@ Mac 和 Windows 上新建任务（文字、文件、图片）、同一条对话�
 
 | 列 | 含义 |
 | --- | --- |
-| **待本机回车** | 已派发 / 绑定中 / 排队。CDP 未就绪时停在「已预填,待本机回车」 |
+| **待本机回车** | 已派发 / 绑定中 / 排队 |
 | **运行中** | 真实 Composer 会话在跑；Agent 弹出选择题时卡片会标「待处理」 |
 | **已完成** | 该轮对话结束 |
 | **已取消** | 中台取消，或本机中止 |
@@ -56,7 +56,7 @@ Mac 和 Windows 上新建任务（文字、文件、图片）、同一条对话�
 
 侧栏与顶栏还会：
 
-- **打开工作区**（仅桌面）：本机选文件夹，用 CDP 启动器打开 Cursor，扩展上报后即可派发
+- **打开工作区**（仅桌面）：本机选文件夹，在已有 Cursor 里打开，或拉起一个不带调试口参数的 Cursor。扩展上报后即可派发
 - **获取分享链接**：复制 `armada://join?hub=…&token=…`，给同网其它 Armada 加入
 - **+ 派发任务**：对当前选中的在线工作区发 prompt（可只附图）
 - 机器可改显示名；工作区有任务在跑时转圈，终态未读显示红点
@@ -72,13 +72,13 @@ Mac 和 Windows 上新建任务（文字、文件、图片）、同一条对话�
 - 取消、隐藏/取消隐藏、异常卡「人工关闭」、导出审计
 - 标题可改；抽屉可拖宽度；往上滚可「加载更早对话」
 
-派发/续聊默认最多 **32** 个附件，中台「设置 → 并发上限 → 每次附件」可改成 1–256，保存后马上生效（PNG/JPEG 走图片芯片；pdf、txt、md、json、csv、zip 以及 doc/docx、xls/xlsx、ppt/pptx 等白名单文件落到工作区 `.armada/inbox/<runId>/` 再 `@` 引用。每件 ≤ 32 MiB，合计 ≤ 64 MiB）。手机 App 不能改这个数，但选图受它约束。图片失败**不会**改成 `@路径`。Windows 贴图不依赖调试口。Mac 贴图仍走调试口。可用 `armada.imagePaste`（默认 true）关掉**图片**路径；纯文件不受该开关影响。
+派发/续聊默认最多 **32** 个附件，中台「设置 → 并发上限 → 每次附件」可改成 1–256，保存后马上生效（PNG/JPEG 走图片芯片；pdf、txt、md、json、csv、zip 以及 doc/docx、xls/xlsx、ppt/pptx 等白名单文件落到工作区 `.armada/inbox/<runId>/` 再 `@` 引用。每件 ≤ 32 MiB，合计 ≤ 64 MiB）。手机 App 不能改这个数，但选图受它约束。图片失败**不会**改成 `@路径`。Mac 和 Windows 的贴图都不依赖调试口。可用 `armada.imagePaste`（默认 true）关掉**图片**路径；纯文件不受该开关影响。
 
 ### 真实 IDE 会话
 
 被控侧看到的就是普通 Cursor 窗口：文件树、Agent 对话、该机自己的账号与模型选择。派发和续聊可以选这台 Cursor 报上来的模型，以及该模型的 Fast、Context、Effort。不选模型则沿用该窗口当前模型；选了模型但没改参数，用该模型的默认档。
 
-同一机器可并行多条任务（默认每机 32、每工作区 32，中台「设置 → 并发上限」可改成 1–256，保存后马上生效；没保存过时才看环境变量。手机 App 这一版不能改这两个数，但 App 派发同样受它们约束）。整机同时只有 1 条处于派发/绑定（CDP 注入串行）。同工作区再派新任务时，已打开的窗走 `composer.createNew`，**不再**再开一扇 Untitled 工作区。注入槽空了就可以并发。未答选择题留在原来的对话上，不再把同窗新任务排成排队。超出限额 → `429 RUN_LIMIT`。同工作区相同 prompt → `409 PROMPT_COLLISION`。关着的工作区不能派（`400 WORKSPACE_NOT_OPEN`）。收口与续聊请用 **armada-agent ≥ 0.4.19**；**文件附件请用 ≥ 0.4.22**（Windows `@` 菜单会等 typeahead）。**当前请装 0.4.78**（桌面在 macOS / Linux / Windows 创建或恢复舰队时，把包内 vsix 解包到 `~/.cursor/extensions`。空闲 Reload 只在这个目录里已经有目标版本时才执行；没有新包不会因为窗口空闲就 Reload。有包时还要等未收口 composer jsonl，且收口后再等 2 分钟）。
+同一机器可并行多条任务（默认每机 32、每工作区 32，中台「设置 → 并发上限」可改成 1–256，保存后马上生效；没保存过时才看环境变量。手机 App 这一版不能改这两个数，但 App 派发同样受它们约束）。整机同时只有 1 条处于派发/绑定（注入串行）。同工作区再派新任务时，已打开的窗走 `composer.createNew`，**不再**再开一扇 Untitled 工作区。注入槽空了就可以并发。未答选择题留在原来的对话上，不再把同窗新任务排成排队。超出限额 → `429 RUN_LIMIT`。同工作区相同 prompt → `409 PROMPT_COLLISION`。关着的工作区不能派（`400 WORKSPACE_NOT_OPEN`）。收口与续聊请用 **armada-agent ≥ 0.4.19**；**文件附件请用 ≥ 0.4.22**（Windows `@` 菜单会等 typeahead）。**当前请装 0.4.78**（桌面在 macOS / Linux / Windows 创建或恢复舰队时，把包内 vsix 解包到 `~/.cursor/extensions`。空闲 Reload 只在这个目录里已经有目标版本时才执行；没有新包不会因为窗口空闲就 Reload。有包时还要等未收口 composer jsonl，且收口后再等 2 分钟）。
 
 完成、失败、需要处理选择题时，桌面会弹系统通知，浏览器会闪标题；点通知可回到那张卡。
 
@@ -89,7 +89,7 @@ Mac 和 Windows 上新建任务（文字、文件、图片）、同一条对话�
 │   desktop   │◄────────────────────►│   armada-hub     │
 │  Tauri 壳   │   REST / SSE         │  (Hono + SQLite) │
 └──────┬──────┘                     └────────┬─────────┘
-       │ 打开工作区（CDP 启动器）                 │ WS /ws?token=
+       │ 打开工作区                              │ WS /ws?token=
        ▼                                         ▼
 ┌─────────────┐   armada-agent        ┌──────────────┐
 │ Cursor IDE  │◄───────────────────────│  extension   │
@@ -159,17 +159,16 @@ armada://join?hub=192.168.1.10:7380&token=<中台令牌>
 | 粘贴 `armada://join?hub=&token=` | 长期操作员 token | 等于把中台钥匙交给对方；不要发到群聊 |
 | mDNS 开放广播 | 30 分钟 `jt_…` ticket，兑成长期 token | TXT **不再**带长期 token；关掉开放或过期后，旧抓包不能加入 |
 | pair URI | 一次性 `code`（24h） | 兑成 `hub_secret` 后作废；截图不能长期冒充中台 |
-| CDP `9222` | 只绑 `127.0.0.1` | 启动器带 `--remote-debugging-address=127.0.0.1` |
+| Cursor 调试口 `9222` | 不在舰队启动路径里 | 不要加 `--remote-debugging-port`。日常派发不使用它。Created Plan 的 Build 只在口已经开着时点页面 |
 | iOS op token | Keychain | 不再写 UserDefaults |
 
 不可信 Wi-Fi（咖啡厅、访客网）上勾选「开放到局域网」，同网的人仍可在 ticket 有效期内加入并拿到长期 token。那种场景不要开放广播，只用当面粘贴链接。
 
 ### 打开工作区并派发
 
-1. 看板左侧 **打开工作区** → 选绝对路径文件夹。
-2. 若本机已有「没带调试口」的 Cursor，会提示先完全退出（macOS `Cmd+Q`，Windows 托盘 Exit），再让 Armada 打开。
-3. 左侧出现该机绿点和工作区后，点 **+ 派发任务**。
-4. CDP 正常时无需人在受控端回车；详情里看思考 / 工具 / 回复，并可续聊、答选择题、取消。
+1. 看板左侧 **打开工作区** → 选绝对路径文件夹。Cursor 已在跑时，文件夹在现有窗口打开，不要求退出，也不探 9222。
+2. 左侧出现该机绿点和工作区后，点 **+ 派发任务**。
+3. 详情里看思考 / 工具 / 回复，并可续聊、答选择题、取消。Created Plan 的 Build 仍要本机调试口已经开着。
 
 约束：只能派到 **已经打开且扩展已上报** 的窗口；路径用绝对路径（不要 `~/proj`）；推理走 Cursor 云，受控端要能上网。
 
@@ -372,10 +371,9 @@ sh hooks/install.sh
 
 保存后必须 **Reload Window**。输出面板选 **Armada**，应看到 `config loaded, hub=192.168.1.10:7380`。
 
-6. **用启动器打开要派发的工作区**（否则任务停在「待本机回车」）
+6. **打开要派发的工作区**（桌面「打开工作区」，或下面的脚本；从图标打开也可以）
 
 ```bash
-# 先 Cmd+Q 完全退出 Cursor（所有窗口、对话框）
 chmod +x scripts/armada-cursor.sh
 ./scripts/armada-cursor.sh /绝对路径/你的工作区
 ```
@@ -417,7 +415,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File hooks\install.ps1
 
 **4. 安装扩展**
 
-1. 先用图标正常打开一次 Cursor（这次还不用启动器）。
+1. 先打开一次 Cursor。
 2. 左侧扩展 → `...` → **Install from VSIX** → 选中 `armada-agent-0.4.78.vsix`。
 3. 装完先不要关。
 
@@ -431,23 +429,20 @@ powershell -NoProfile -ExecutionPolicy Bypass -File hooks\install.ps1
 保存后：**Developer: Reload Window**。  
 `View` → **Output** → 下拉选 **Armada**，应看到 `config loaded, hub=192.168.1.10:7380`。没有这行 = 没配上，不要继续。
 
-#### 每天派发前：必须用启动器开 Cursor
+#### 每天派发前：打开要派发的工作区
 
-图标/开始菜单打开的 Cursor **没有**调试端口，中台派发会停在「待本机回车」。桌面「打开工作区」等同于走启动器。
+从图标、开始菜单或桌面「打开工作区」打开都可以。不要给 Cursor 加调试口参数。
 
-1. **完全退出** Cursor：右下角托盘（^ 里）找到 Cursor 图标 → 右键 **Exit / 退出**。任务栏和托盘都不要还留着。
-2. 用启动器打开**要派发的工作区**（路径必须是 Windows 绝对路径，例如 `C:\Users\me\proj`，不要 `~\proj`）：
+用脚本时，路径必须是 Windows 绝对路径，例如 `C:\Users\me\proj`，不要 `~\proj`：
 
 ```powershell
 cd <你的 Armada 仓库根目录>
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts\armada-cursor.ps1 C:\绝对路径\你的工作区
 ```
 
-成功时会打印 Cursor 路径、CDP 端口、工作区。若提示「正在运行」，按上面第 1 步再退一次。
+成功时会打印 Cursor 路径和工作区。Cursor 已经在跑时，文件夹会进现有实例。
 
-3. 等扩展连上（约 15 秒）。中台控制台左侧应出现这台 Windows 主机名（绿点）和刚才那个工作区路径。之后即可派发。
-
-**不要做：** 启动器开起来之后，再双击图标开第二个 Cursor（单实例会把 CDP 参数吞掉）。换工作区 = 再退干净，再用启动器带新路径启动。
+等扩展连上（约 15 秒）。中台控制台左侧应出现这台 Windows 主机名（绿点）和刚才那个工作区路径。之后即可派发。
 
 ## 两端一起验收
 
@@ -473,10 +468,9 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\armada-cursor.ps1 C:
 | `WINDOW_BUSY` | **中台**：关了 `ARMADA_MULTI_RUN_PER_WINDOW` 时，该窗口已有占用项则 409。默认会开新窗再注入。同卡 running 续聊仍走 followup |
 | 一直「待本机回车」但黄字是「绑定中」，超时后进异常 | **受控**：须装 **armada-agent ≥ 0.4.19**（当前 **0.4.78**）并 Reload。0.4.10 扫描窗 20s 会 BIND_TIMEOUT。Windows 从 **0.4.54** 起读本机 `state.vscdb` 绑定，**0.4.55** 补上步骤里的回复和思考。更旧的扩展无 hook，仍等 jsonl，约 **3 分钟**。macOS 约 **1 分钟** |
 | 本机对话已结束，看板仍「运行中」 | **受控**：须 ≥ 0.4.18。日志：`stop synthesized` / `adopt r-…`。Hub 须把 `status: success` 收成 completed |
-| 一直「待本机回车」且蓝字是「已预填,待本机回车」 | **受控**：Cursor 不是启动器/桌面打开的（Windows：托盘未退干净就又点了图标） |
+| 一直「待本机回车」且蓝字是「已预填,待本机回车」 | **受控**：旧扩展在调试口不通时只预填。装当前 **0.4.78** 并 Reload。日常派发走 composer 命令 |
 | 详情串了别的对话 | **受控**：扩展 ≥ 0.4.3，不要用旧 vsix |
-| 贴图后变异常 `IMAGE_PASTE_FAILED` / `CLIPBOARD_TIMEOUT` / `CHIP_COUNT:*` | **受控**：Mac 贴图仍要调试口。Windows 调试口不通时走命令提交；剪贴板 15s 未 `OK` 仍是 `CLIPBOARD_TIMEOUT`（会重建 PowerShell）；芯片数不够是 `CHIP_COUNT`。查 `armada.imagePaste` |
-| Windows 启动器报「正在运行」 | **受控**：托盘 `^` 里 Cursor 右键退出，不是只关窗口 |
+| 贴图后变异常 `IMAGE_PASTE_FAILED` / `CLIPBOARD_TIMEOUT` / `CHIP_COUNT:*` | **受控**：Mac 和 Windows 都走命令提交，不要求调试口。剪贴板 15s 未 `OK` 仍是 `CLIPBOARD_TIMEOUT`（会重建 PowerShell）；芯片数不够是 `CHIP_COUNT`。查 `armada.imagePaste` |
 | App「中台离线或没有打开的仓」 | **中台**：是否写入 `~/.armada/relay.json` 且中转在线；包装版是否另跑了 `bun run dev:relay-attach` |
 | App 提示「这是中台链接」 | 贴的是 pair，应贴 `armada-relay://op` |
 | 邀请「中转必须是 https」 | 公网必须 `https://`；仅模拟器允许 `http://127.0.0.1` |
@@ -485,9 +479,9 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\armada-cursor.ps1 C:
 
 | 动作 | 中台端 | 受控端 |
 | --- | --- | --- |
-| 新任务 | `run.start` → 新对话。Windows 用 `composer.createNew` 提交文字、文件和图片。调试口通时仍走 CDP | 桌面打开工作区，或 `armada-cursor.sh` / `.ps1`。Mac 在调试口失败时变剪贴板，需 **回车** |
+| 新任务 | `run.start` → 新对话。`composer.createNew` 提交文字、文件和图片。调试口已经开着时，扩展仍可能走旧的页面注入 | 桌面打开工作区，脚本，或从图标打开。不要加调试口参数 |
 | 取消 | `run.cancel`，看板立即进已取消；扩展尝试 `cancelChat` | Windows 停会话后常报 `User aborted`，中台仍记已取消。若 IDE 里还在跑，点一下停止 |
-| 续聊 | `POST /api/runs/:id/followup` 注入同一对话 | Windows 调试口不通时聚焦该对话并回车。Mac 调试口失败时文本要回车 |
+| 续聊 | `POST /api/runs/:id/followup` 注入同一对话 | Mac 和 Windows 都聚焦该对话并提交，不要求调试口 |
 | 答选择题 | `POST /api/runs/:id/answer-ask` | 也可在本机点 Continue / Skip |
 
 ## 配置项
@@ -500,7 +494,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\armada-cursor.ps1 C:
 | 令牌文件 | `$ARMADA_HUB_HOME/token` | 首次启动自动生成 64 位 hex；`chmod 600` |
 | `armada.hubUrl` | Cursor 设置 / 配置命令 | 形如 `192.168.1.10:7380`（无协议前缀） |
 | `armada.token` | Cursor 设置 / 配置命令 | 与 hub 令牌一致 |
-| `armada.cdpPort` | Cursor 设置 | 默认 `9222`，须与启动器 / 桌面打开工作区一致 |
+| `armada.cdpPort` | Cursor 设置 | 默认 `9222`。只在口已经开着时给旧注入和 Created Plan 的 Build 用。启动器和桌面打开工作区都不写这个参数 |
 | `armada.autoSubmit` | Cursor 设置 | 默认 `true`；`false` 则只预填、等人回车 |
 | `armada.imagePaste` | Cursor 设置 | 默认 `true`；`false` 时带附件的任务会被拒绝 |
 | `ARMADA_HUB_URL` / `ARMADA_HUB_TOKEN` | 环境变量（扩展） | 仅当对应 Cursor 设置项为空时回退；设置项非空优先 |

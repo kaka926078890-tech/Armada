@@ -21,7 +21,7 @@ alwaysApply: true
 | 派发被拒 / 粘贴不对 / 芯片 | 当次 Cursor 窗口 `exthost/output_logging_*/N-Armada.log`（`cdp submit failed`、`run.ack`） |
 | 终态 / prompt 是否被改 | `~/.armada/hub.db`：`runs.prompt`、`status`、`end_reason`；`audit` |
 | hook / BSP | `~/.cursor/armada/spool/` 与 `cursor.hooks.*.log` |
-| 调试口 / 打开工作区 | 桌面壳文案对应 `desktop-core/src/cdp.ts`；本机 `lsof -nP -iTCP:9222` **加上** Cursor 主进程 argv |
+| 打开工作区 / 派发被拒 | 桌面 `open_workspace` 与扩展 `commandSubmit`。9222 只服务 Created Plan 的 Build；口没开不是日常派发失败的原因 |
 
 ## 禁止
 

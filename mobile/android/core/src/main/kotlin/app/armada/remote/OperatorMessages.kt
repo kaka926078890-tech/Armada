@@ -5,7 +5,7 @@ fun operatorMessage(code: String): String = when (code) {
     "NO_CONVERSATION" -> "还没有绑上 Cursor 对话，不能续聊"
     "CHATGPT_TEXT_ONLY" -> "ChatGPT 这一版只派发文字"
     "INJECT_SLOT_BUSY" -> "这台机器正在注入另一条任务，稍后再试"
-    "CDP_NOT_READY" -> "Cursor 在线但无法注入。请确认已安装最新 Armada 扩展，并用 Armada 打开工作区。若窗口已开、调试口不通：请完全退出 Cursor（Mac Cmd+Q / Windows 托盘 Exit），不要点 Cursor 图标。"
+    "CDP_NOT_READY" -> "Cursor 在线，但这个窗口不能提交。请安装最新 Armada 扩展，并在窗口空闲后 Reload。日常派发不需要调试口。Created Plan 的 Build 仍要本机已经开着的调试口；不要给 Cursor 加调试口参数。"
     "WORKSPACE_NOT_OPEN" -> "工作区没有打开"
     "CLOSED" -> "这条对话已关闭"
     "PROMPT_COLLISION" -> "同一工作区已有相同内容的任务"

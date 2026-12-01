@@ -86,7 +86,7 @@ struct WorkspaceDTO: Decodable, Identifiable, Hashable {
     var id: String { workspaceId }
     /// 新派发、重试。调试口通，或者这个工作区声明了不靠调试口提交。
     var canDispatch: Bool { online && (cdpReady || commandSubmit) }
-    /// 续聊。Mac 没有 commandFollowup，调试口不通时这里仍是 false。
+    /// 续聊。窗口声明了 commandFollowup，或者调试口已经开着。
     var canFollowupInject: Bool { online && (cdpReady || commandFollowup) }
     var currentValueMap: [String: String] {
         var out: [String: String] = [:]
@@ -644,7 +644,7 @@ enum RelayAPIError: LocalizedError {
         case "NO_CONVERSATION": return "还没有绑上 Cursor 对话，不能续聊"
         case "CHATGPT_TEXT_ONLY": return "ChatGPT 这一版只派发文字"
         case "INJECT_SLOT_BUSY": return "这台机器正在注入另一条任务，稍后再试"
-        case "CDP_NOT_READY": return "Cursor 在线但无法注入。请确认已安装最新 Armada 扩展，并用 Armada 打开工作区。若窗口已开、调试口不通：请完全退出 Cursor（Mac Cmd+Q / Windows 托盘 Exit），不要点 Cursor 图标。"
+        case "CDP_NOT_READY": return "Cursor 在线，但这个窗口不能提交。请安装最新 Armada 扩展，并在窗口空闲后 Reload。日常派发不需要调试口。Created Plan 的 Build 仍要本机已经开着的调试口；不要给 Cursor 加调试口参数。"
         case "WORKSPACE_NOT_OPEN": return "工作区没有打开"
         case "CLOSED": return "这条对话已关闭"
         case "PROMPT_COLLISION": return "同一工作区已有相同内容的任务"

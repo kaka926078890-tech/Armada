@@ -1,8 +1,7 @@
-# Armada Windows 启动器：打开工作区。
-# Cursor 3.32 生产包带调试口参数会立刻退出，所以这里不加。
-# 纯文字派发由扩展调用 composer.createNew。续聊和贴图仍需要调试口。
+# 打开工作区。不要加调试口参数：Cursor 3.32 生产包见到该参数会立刻退出。
+# 日常派发走扩展的 composer 命令，不依赖 9222。Cursor 已在跑时，再启动会在现有实例里打开文件夹。
 #
-# 用法（先托盘右键完全退出 Cursor）：
+# 用法:
 #   powershell -NoProfile -ExecutionPolicy Bypass -File scripts\armada-cursor.ps1 C:\绝对路径\工作区
 
 $ErrorActionPreference = 'Stop'
@@ -13,9 +12,8 @@ Armada Windows 启动器
 用法:
   powershell -NoProfile -ExecutionPolicy Bypass -File scripts\armada-cursor.ps1 C:\绝对路径\工作区
 
-请先完全退出 Cursor（右下角托盘图标 → 右键退出），再运行本脚本。
-不要从开始菜单或桌面图标打开 Cursor，否则中台派发会停在「待本机回车」。
-工作区必须是 Windows 绝对路径，例如 C:\Users\me\proj
+工作区必须是 Windows 绝对路径，例如 C:\Users\me\proj。
+不要给 Cursor 加调试口参数。
 "@
   exit 1
 }
@@ -34,16 +32,10 @@ if (-not $exe) {
   exit 1
 }
 
-$running = Get-Process -Name 'Cursor', 'cursor' -ErrorAction SilentlyContinue
-if ($running) {
-  Write-Error '检测到 Cursor 仍在运行。请先完全退出：右下角托盘（^）里的 Cursor 图标 → 右键 Exit / 退出，确认任务栏和对话框都没了，再运行本脚本。'
-  exit 1
-}
-
 $ws = $args -join ' '
 Write-Host "Armada 启动器"
 Write-Host "  Cursor : $exe"
 Write-Host "  工作区 : $ws"
-Write-Host "启动后约 15 秒，中台控制台左侧应出现本机绿点 + 该工作区。不要再双击图标开第二个 Cursor。"
+Write-Host "启动后约 15 秒，中台控制台左侧应出现本机绿点 + 该工作区。"
 
 & $exe @args

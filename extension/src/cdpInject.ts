@@ -1,7 +1,7 @@
 /**
  * CDP 注入:通过 Chromium 远程调试端口操作 composer DOM,实现全自动提交。
  *
- * 前提:Cursor 以 --remote-debugging-port 与 --remote-debugging-address=127.0.0.1 启动(见 scripts/armada-cursor.sh)。
+ * 只在 9222 已经开着时使用。日常派发、续聊、贴图和普通问询走 composer 命令，不要为了这条路径去启动调试口。Created Plan 的 Build 仍点这张页面。
  * 端口只连 127.0.0.1;任何失败都返回 ok=false。自动提交时 CDP 不通必须 reject，禁止剪贴板假 ack。
  * 选窗见 pickCdpPage：文件夹名精确匹配，多窗口失败关闭。
  *

@@ -236,7 +236,7 @@ export function fleetErrorCopy(raw: string): string {
     ["hub_offline", "中台还没有连上中转"],
     ["loopback-missing", "未找到桌面回环"],
     ["zombie", cdpZombieCopy()],
-    ["open-failed", cdpZombieCopy()],
+    ["open-failed", "没有打开这个文件夹。"],
     ["path-not-absolute", "请选择绝对路径的文件夹"],
     ["path-not-dir", "路径不是文件夹"],
     ["launcher-missing", "未找到 Cursor 启动器脚本"],

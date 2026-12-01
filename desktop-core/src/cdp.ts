@@ -15,30 +15,25 @@ export function cdpStatusLabel(status: CdpStatus): string {
     case "ready":
       return "CDP 就绪";
     case "zombie":
-      return "残实例（请先退出 Cursor）";
+      return "Cursor 在运行";
     case "absent":
       return "Cursor 未运行";
   }
 }
 
-/** Spec §5.3 残实例句：进程在、9222 不通时阻塞启动器。 */
+/** 旧错误码。打开工作区不再因 9222 不通而要求退出。 */
 export function cdpZombieCopy(): string {
-  return "Cursor 正在运行但调试口 9222 不通。请先完全退出（Cmd+Q / 托盘 Exit），不要从图标再开第二个实例。";
+  return "Cursor 已在运行。工作区在现有窗口打开，不需要退出，也不需要调试口。";
 }
 
-/** Spec §5.3 看门狗：打开后 10s 再探仍不通。 */
-export function cdpWatchdogCopy(): string {
-  return "单实例吞掉了调试口。请先完全退出 Cursor（Cmd+Q / 托盘 Exit），再用本应用打开工作区。";
-}
-
-/** 启动器刚拉起、9222 还没听上：不要催退出，否则会和更新器抢单实例。 */
+/** 启动器刚拉起、进程还没起来：不要催退出，否则会和更新器抢单实例。 */
 export function cdpStartingCopy(): string {
-  return "Cursor 正在启动调试口，请稍候，不要再点打开工作区或图标。";
+  return "Cursor 正在启动，请稍候，不要再点打开工作区或图标。";
 }
 
 /** 多次探测仍是 absent：启动失败，仍禁止「马上再开一次」挤掉残进程。 */
 export function cdpStartTimeoutCopy(): string {
-  return "Cursor 没有带调试口起来。请确认已完全退出后，只再打开一次工作区，不要点 Cursor 图标。";
+  return "Cursor 没有起来。请再打开一次工作区，不要同时点 Cursor 图标。";
 }
 
 export type AfterOpenWorkspaceZombiePoll = "continue" | "clear" | "stop";
@@ -77,13 +72,12 @@ export function afterZombieCleared(status: CdpStatus, absentTicks = 0): AfterZom
 }
 
 /**
- * 刚拉起时进程在、9222 未听上也算 starting：立刻催退出会让人再开一次，和残实例互杀。
- * retries 用尽后 zombie 才是吞口，absent 才是启动失败。
+ * 打开之后只等进程出现。9222 没听也算打开完成：日常派发不靠调试口。
+ * retries 用尽后仍 absent 才是启动失败。
  */
 export function watchdogOutcome(status: CdpStatus, absentRetriesLeft: number): WatchdogOutcome {
-  if (status === "ready") return { toast: "", retry: false };
+  if (status === "ready" || status === "zombie") return { toast: "", retry: false };
   if (absentRetriesLeft > 0) return { toast: cdpStartingCopy(), retry: true };
-  if (status === "zombie") return { toast: cdpWatchdogCopy(), retry: false };
   return { toast: cdpStartTimeoutCopy(), retry: false };
 }
 
@@ -100,8 +94,8 @@ export function advanceZombiePoll(gate: ZombiePollGate, status: CdpStatus): Zomb
 
 /**
  * User-facing error after open_workspace:
- * - watchdog: 10s after success；ready 清空；retries 内 zombie/absent 都算启动中。
- * - zombie-poll: catch-path 1s poll after invoke rejected as zombie.
+ * - watchdog: 10s after success；ready 和 zombie 都清空。absent 在 retries 内算启动中。
+ * - zombie-poll: 旧的「9222 不通就拒绝打开」轮询。当前打开不再返回 zombie。
  */
 export function afterOpenWorkspaceFeedback(
   kind: "watchdog",

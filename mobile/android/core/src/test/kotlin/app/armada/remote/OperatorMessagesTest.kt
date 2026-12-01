@@ -9,7 +9,7 @@ class OperatorMessagesTest {
     @Test
     fun copiesIosSentences() {
         assertEquals("工作区没有打开", operatorMessage("WORKSPACE_NOT_OPEN"))
-        assertEquals("Cursor 在线但无法注入。请确认已安装最新 Armada 扩展，并用 Armada 打开工作区。若窗口已开、调试口不通：请完全退出 Cursor（Mac Cmd+Q / Windows 托盘 Exit），不要点 Cursor 图标。", operatorMessage("CDP_NOT_READY"))
+        assertEquals("Cursor 在线，但这个窗口不能提交。请安装最新 Armada 扩展，并在窗口空闲后 Reload。日常派发不需要调试口。Created Plan 的 Build 仍要本机已经开着的调试口；不要给 Cursor 加调试口参数。", operatorMessage("CDP_NOT_READY"))
         assertEquals("当前网络拦截了中转。请关掉 Wi‑Fi 改用蜂窝，或换一个网络后再打开。", operatorMessage("NET_INTERCEPT"))
         assertEquals("运行中不能隐藏", hideError("INVALID_STATE"))
     }

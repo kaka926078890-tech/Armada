@@ -28,12 +28,12 @@
         "armada.cdpPort": {
           "type": "number",
           "default": 9222,
-          "description": "CDP remote debugging port (Cursor launched via armada-cursor.sh / armada-cursor.ps1)"
+          "description": "Local CDP port used only when Cursor is already listening. Do not launch Cursor with --remote-debugging-port; Cursor 3.32 exits. Daily dispatch does not need this port. Created Plan Build still does when the port is open."
         },
         "armada.autoSubmit": {
           "type": "boolean",
           "default": true,
-          "description": "Auto-submit injected prompts via CDP; falls back to clipboard + manual Enter"
+          "description": "When the debug port is already open, submit the injected prompt. Daily dispatch uses composer commands and does not need this setting."
         },
         "armada.imagePaste": {
           "type": "boolean",

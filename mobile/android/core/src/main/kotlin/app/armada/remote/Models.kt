@@ -106,7 +106,7 @@ data class WorkspaceDto(
     val currentValueMap: Map<String, String> get() = currentModelParams.associate { it.id to it.value }
     /** 新派发、重试。调试口通，或者这个工作区声明了不靠调试口提交。 */
     val canDispatch: Boolean get() = online && (cdpReady || commandSubmit)
-    /** 续聊。Mac 没有 commandFollowup，调试口不通时这里仍是 false。 */
+    /** 续聊。窗口声明了 commandFollowup，或者调试口已经开着。 */
     val canFollowupInject: Boolean get() = online && (cdpReady || commandFollowup)
 }
 

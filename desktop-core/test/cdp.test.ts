@@ -7,7 +7,6 @@ import {
   advanceZombiePoll,
   cdpStartingCopy,
   cdpStatusLabel,
-  cdpWatchdogCopy,
   cdpZombieCopy,
   classifyCdp,
   shouldRunLauncher,
@@ -39,11 +38,10 @@ describe("shouldRunLauncher", () => {
 });
 
 describe("afterOpenWorkspaceFeedback", () => {
-  test("watchdog clears on ready; first probe treats process-without-port as still starting", () => {
+  test("watchdog clears when Cursor is up, even if 9222 is closed", () => {
     expect(afterOpenWorkspaceFeedback("watchdog", "ready")).toBe("");
-    expect(afterOpenWorkspaceFeedback("watchdog", "zombie")).toBe(cdpStartingCopy());
+    expect(afterOpenWorkspaceFeedback("watchdog", "zombie")).toBe("");
     expect(afterOpenWorkspaceFeedback("watchdog", "absent")).toBe(cdpStartingCopy());
-    expect(afterOpenWorkspaceFeedback("watchdog", "absent")).not.toBe(cdpWatchdogCopy());
   });
 
   test("zombie-poll continues until user quits or CDP recovers", () => {
@@ -86,19 +84,16 @@ describe("tickZombiePoll", () => {
 describe("watchdogOutcome", () => {
   test("absent reschedules instead of telling the operator to quit", () => {
     expect(watchdogOutcome("ready", 1)).toEqual({ toast: "", retry: false });
-    const startingZombie = watchdogOutcome("zombie", 1);
-    expect(startingZombie.retry).toBe(true);
-    expect(startingZombie.toast).toBe(cdpStartingCopy());
-    expect(startingZombie.toast).not.toMatch(/完全退出/);
-    expect(watchdogOutcome("zombie", 0)).toEqual({ toast: cdpWatchdogCopy(), retry: false });
+    expect(watchdogOutcome("zombie", 1)).toEqual({ toast: "", retry: false });
+    expect(watchdogOutcome("zombie", 0)).toEqual({ toast: "", retry: false });
     const starting = watchdogOutcome("absent", 1);
     expect(starting.retry).toBe(true);
     expect(starting.toast).toBe(cdpStartingCopy());
-    expect(starting.toast).not.toMatch(/完全退出/);
+    expect(starting.toast).not.toMatch(/完全退出|调试口/);
     const timedOut = watchdogOutcome("absent", 0);
     expect(timedOut.retry).toBe(false);
     expect(timedOut.toast.length).toBeGreaterThan(0);
-    expect(timedOut.toast).not.toBe(cdpWatchdogCopy());
+    expect(timedOut.toast).not.toMatch(/调试口/);
   });
 });
 
@@ -137,22 +132,22 @@ describe("macos launcher script", () => {
   test("does not force a second Cursor with open -n", () => {
     const script = readFileSync(join(import.meta.dir, "../../scripts/armada-cursor.sh"), "utf8");
     expect(script).toContain('open -a "Cursor"');
+    expect(script).not.toContain("remote-debugging-port");
+    expect(script).not.toContain("remote-debugging-address");
     expect(script).not.toMatch(/open\s+-na\b/);
     expect(script).not.toMatch(/open\s+-n\s/);
   });
 });
 
 describe("copy", () => {
-  test("zombie and watchdog copy mention quit, not kill", () => {
+  test("open copy does not tell the operator to quit over a closed debug port", () => {
     const zombie = cdpZombieCopy();
-    const dog = cdpWatchdogCopy();
-    expect(zombie).toMatch(/Cmd\+Q|托盘/);
-    expect(zombie.toLowerCase()).not.toMatch(/kill -9|kill -9/);
-    expect(dog).toMatch(/单实例吞掉了调试口/);
+    expect(zombie).toMatch(/不需要调试口/);
+    expect(zombie).not.toMatch(/完全退出|9222/);
     expect(cdpStartingCopy()).toMatch(/正在启动|请稍候/);
-    expect(cdpStartingCopy().toLowerCase()).not.toMatch(/kill -9/);
+    expect(cdpStartingCopy()).not.toMatch(/调试口/);
     expect(cdpStatusLabel("ready")).toMatch(/就绪/);
-    expect(cdpStatusLabel("zombie")).toMatch(/残实例/);
+    expect(cdpStatusLabel("zombie")).toMatch(/在运行/);
     expect(cdpStatusLabel("absent")).toMatch(/未运行/);
   });
 });

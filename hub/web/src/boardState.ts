@@ -184,7 +184,7 @@ export function machineLabel(m: { name: string; display_name?: string | null }):
 export const REQUIRED_EXTENSION_VERSION = "0.4.78";
 
 export const CDP_NOT_READY_COPY =
-  "Cursor 在线但无法注入。请安装最新 Armada 扩展，并在窗口空闲后 Reload。Mac 和 Windows 的文字、文件、图片、续聊和问询卡片不需要调试口。Created Plan 的 Build 仍需要。不要给 Cursor 加调试口参数。";
+  "Cursor 在线，但这个窗口不能提交。请安装最新 Armada 扩展，并在窗口空闲后 Reload。日常派发不需要调试口。Created Plan 的 Build 仍要本机已经开着的调试口；不要给 Cursor 加调试口参数。";
 
 /** Cursor jsonl `turn_ended.error` when its own resume retries made no progress. */
 export const RESUME_STALL_REASON =
