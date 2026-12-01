@@ -1,4 +1,5 @@
 build/
+**/bin/
 xcuserdata/
 *.xcuserstate
 *.xcarchive
