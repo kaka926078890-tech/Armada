@@ -63,7 +63,6 @@ import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material3.Text
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -1072,9 +1071,18 @@ fun DispatchSheet(vm: SessionVm, workspace: WorkspaceDto, followupRunId: String?
                 if (models.isNotEmpty()) {
                     val picked = models.firstOrNull { it.id == pickedModel }
                     Box {
-                        TextButton(onClick = { modelPanel = "root"; modelMenu = true }) {
-                            Text(modelChipLabel(models, pickedModel, paramValues, live.currentModel, live.currentValueMap))
-                        }
+                        Text(
+                            modelChipLabel(models, pickedModel, paramValues, live.currentModel, live.currentValueMap),
+                            color = MaterialTheme.colorScheme.onSurface,
+                            style = MaterialTheme.typography.bodyMedium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(50))
+                                .background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f))
+                                .clickable { modelPanel = "root"; modelMenu = true }
+                                .padding(horizontal = 12.dp, vertical = 6.dp),
+                        )
                         DropdownMenu(expanded = modelMenu, onDismissRequest = { modelMenu = false; modelPanel = "root" }) {
                             if (modelPanel == "root") {
                                 picked?.params?.forEach { param ->

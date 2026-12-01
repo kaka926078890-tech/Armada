@@ -400,65 +400,64 @@ fun ComposerBar(
     showModel: Boolean = false,
     modelSlot: @Composable () -> Unit = {},
 ) {
-    Row(
-        Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
-        verticalAlignment = Alignment.Bottom,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    val shape = RoundedCornerShape(24.dp)
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp, vertical = 8.dp)
+            .clip(shape)
+            .background(LocalIosFill.current)
+            .border(1.dp, MaterialTheme.colorScheme.outline, shape)
+            .padding(start = 16.dp, end = 10.dp, top = 14.dp, bottom = 8.dp),
     ) {
-        Box(
-            Modifier
-                .size(32.dp)
-                .alpha(if (enabledMic) 1f else 0.4f)
-                .clickable(enabled = enabledMic, onClick = onMic),
-            contentAlignment = Alignment.Center,
+        ComposerTextField(
+            value = value,
+            onValueChange = onValueChange,
+            enabled = !listening && !sending,
+            onPasteImage = onPasteImage,
+            modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp, max = 160.dp),
+        )
+        Row(
+            Modifier.fillMaxWidth().padding(top = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
         ) {
-            IosGlyph(if (listening) IosIcon.Stop else IosIcon.Mic, Modifier.size(22.dp), MaterialTheme.colorScheme.onSurface)
-        }
-        Column(
-            Modifier
-                .weight(1f)
-                .heightIn(min = 36.dp, max = 180.dp)
-                .clip(RoundedCornerShape(10.dp))
-                .background(LocalIosFill.current)
-                .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(10.dp))
-                .padding(horizontal = 8.dp, vertical = 6.dp),
-        ) {
-            ComposerTextField(
-                value = value,
-                onValueChange = onValueChange,
-                enabled = !listening && !sending,
-                onPasteImage = onPasteImage,
-                modifier = Modifier.fillMaxWidth(),
-            )
-            if (showModel || photoVisible) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Box(Modifier.weight(1f)) { if (showModel) modelSlot() }
-                    if (photoVisible) {
-                        Box(
-                            Modifier
-                                .size(28.dp)
-                                .alpha(if (photoEnabled) 1f else 0.4f)
-                                .combinedClickable(
-                                    onClick = { onPhoto() },
-                                    onLongClick = { onPhotoLong?.invoke() },
-                                ),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            IosGlyph(IosIcon.Paperclip, Modifier.size(18.dp), MaterialTheme.colorScheme.onSurface)
-                        }
-                    }
+            Box(
+                Modifier
+                    .size(36.dp)
+                    .alpha(if (enabledMic) 1f else 0.4f)
+                    .clickable(enabled = enabledMic, onClick = onMic),
+                contentAlignment = Alignment.Center,
+            ) {
+                IosGlyph(if (listening) IosIcon.Stop else IosIcon.Mic, Modifier.size(22.dp), MaterialTheme.colorScheme.onSurface)
+            }
+            Box(Modifier.weight(1f).padding(start = 4.dp)) {
+                if (showModel) modelSlot()
+            }
+            if (photoVisible) {
+                Box(
+                    Modifier
+                        .size(36.dp)
+                        .alpha(if (photoEnabled) 1f else 0.4f)
+                        .combinedClickable(
+                            onClick = { onPhoto() },
+                            onLongClick = { onPhotoLong?.invoke() },
+                        ),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    IosGlyph(IosIcon.Paperclip, Modifier.size(20.dp), MaterialTheme.colorScheme.onSurface)
                 }
             }
-        }
-        Box(
-            Modifier
-                .size(32.dp)
-                .clip(RoundedCornerShape(10.dp))
-                .background(if (canSend) AccentBlue else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.35f))
-                .clickable(enabled = canSend, onClick = onSend),
-            contentAlignment = Alignment.Center,
-        ) {
-            IosGlyph(if (sending) IosIcon.Hourglass else IosIcon.ArrowUp, Modifier.size(16.dp), if (canSend) OnAccent else Color.White)
+            Box(
+                Modifier
+                    .padding(start = 4.dp)
+                    .size(36.dp)
+                    .clip(CircleShape)
+                    .background(if (canSend) AccentBlue else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.35f))
+                    .clickable(enabled = canSend, onClick = onSend),
+                contentAlignment = Alignment.Center,
+            ) {
+                IosGlyph(if (sending) IosIcon.Hourglass else IosIcon.ArrowUp, Modifier.size(18.dp), if (canSend) OnAccent else Color.White)
+            }
         }
     }
 }
@@ -473,9 +472,9 @@ private fun ComposerTextField(
 ) {
     val textColor = MaterialTheme.colorScheme.onSurface.toArgb()
     val hintColor = MaterialTheme.colorScheme.onSurfaceVariant.toArgb()
-    val textPx = with(LocalDensity.current) { 14.sp.toPx() }
-    val minPx = with(LocalDensity.current) { 36.dp.roundToPx() }
-    val insetPx = with(LocalDensity.current) { 8.dp.roundToPx() }
+    val textPx = with(LocalDensity.current) { 17.sp.toPx() }
+    val minPx = with(LocalDensity.current) { 56.dp.roundToPx() }
+    val insetPx = with(LocalDensity.current) { 4.dp.roundToPx() }
     val changeRef = rememberUpdatedState(onValueChange)
     val pasteRef = rememberUpdatedState(onPasteImage)
     AndroidView(
@@ -488,15 +487,14 @@ private fun ComposerTextField(
                 setTextSize(TypedValue.COMPLEX_UNIT_PX, textPx)
                 hint = "输入提示词"
                 minimumHeight = minPx
-                setPadding(0, insetPx, 0, insetPx)
-                minLines = 1
+                minLines = 2
                 maxLines = 6
                 isVerticalScrollBarEnabled = false
                 gravity = Gravity.TOP or Gravity.START
                 inputType = InputType.TYPE_CLASS_TEXT or
                     InputType.TYPE_TEXT_FLAG_MULTI_LINE or
                     InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
-                setPadding(0, 0, 0, 0)
+                setPadding(0, insetPx, 0, insetPx)
                 setText(value)
                 onChange = { changeRef.value(it) }
                 onImagePaste = { pasteRef.value?.invoke() == true }
