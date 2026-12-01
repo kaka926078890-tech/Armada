@@ -10,6 +10,10 @@ Armada 按 **面** 发版：扩展、桌面、iOS、Android 可以不同号。RE
 
 ## Unreleased
 
+---
+
+## 2026-12-01 — 扩展 0.4.77 · iOS TF 50 · Android 0.1.16 · 桌面 0.1.0
+
 ### 新增
 
 - 中台、iOS、Android 没另选模型时，芯片用 Cursor 桌面同一条变体文案（`displayNameOutsidePicker`），不再自己拼 Effort 和 Fast。
@@ -17,6 +21,10 @@ Armada 按 **面** 发版：扩展、桌面、iOS、Android 可以不同号。RE
 ### 修复
 
 - 中台详情里点发送后，文字打进 Cursor，窗口会回到前面。注入还没结束时不会抢焦点。
+
+### 操作员注意
+
+扩展装 **0.4.77**。同号 0.4.76 不会被覆盖，也不会上报正在用的模型名，三端都会停在「当前模型」。中台须是含 `REQUIRED_EXTENSION_VERSION=0.4.77` 的包装 hub，覆盖安装后空闲 Reload。桌面仍是 **0.1.0**。iOS 仍是 TestFlight **50**，这一版没有这段芯片文案。Android 仍是 **0.1.16**；已装今天打的 APK 时，扩展 Reload 后会显示模型名。
 
 ---
 
