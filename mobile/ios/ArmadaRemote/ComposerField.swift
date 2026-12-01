@@ -7,8 +7,8 @@ struct ComposerField: UIViewRepresentable {
     @Binding var text: String
     var placeholder: String
     var enabled: Bool
-    var minHeight: CGFloat = 36
-    var maxHeight: CGFloat = 132
+    var minHeight: CGFloat = 22
+    var maxHeight: CGFloat = 120
     var onPasteImage: ((Data) -> Void)? = nil
 
     func makeCoordinator() -> Coord { Coord(text: $text, onPasteImage: onPasteImage) }
@@ -21,7 +21,8 @@ struct ComposerField: UIViewRepresentable {
         view.delegate = context.coordinator
         view.font = .preferredFont(forTextStyle: .body)
         view.backgroundColor = .clear
-        view.textContainerInset = UIEdgeInsets(top: 8, left: 4, bottom: 8, right: 4)
+        view.isScrollEnabled = false
+        view.textContainerInset = UIEdgeInsets(top: 1, left: 0, bottom: 1, right: 0)
         view.textContainer.lineFragmentPadding = 0
         view.adjustsFontForContentSizeCategory = true
         view.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
@@ -35,9 +36,9 @@ struct ComposerField: UIViewRepresentable {
         view.addSubview(view.placeholderLabel)
         view.placeholderLabel.translatesAutoresizingMaskIntoConstraints = false
         NSLayoutConstraint.activate([
-            view.placeholderLabel.topAnchor.constraint(equalTo: view.topAnchor, constant: 8),
-            view.placeholderLabel.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 8),
-            view.placeholderLabel.trailingAnchor.constraint(lessThanOrEqualTo: view.trailingAnchor, constant: -8),
+            view.placeholderLabel.topAnchor.constraint(equalTo: view.topAnchor, constant: 1),
+            view.placeholderLabel.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            view.placeholderLabel.trailingAnchor.constraint(lessThanOrEqualTo: view.trailingAnchor),
         ])
         view.text = text
         view.refreshPlaceholder()
@@ -77,10 +78,19 @@ struct ComposerField: UIViewRepresentable {
 }
 
 final class ComposerTextView: UITextView {
-    var minHeight: CGFloat = 36
-    var maxHeight: CGFloat = 132
+    var minHeight: CGFloat = 22
+    var maxHeight: CGFloat = 120
     let placeholderLabel = UILabel()
     var onPasteImage: ((Data) -> Void)?
+    private var measuredWidth: CGFloat = -1
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        if abs(bounds.width - measuredWidth) > 0.5 {
+            measuredWidth = bounds.width
+            invalidateIntrinsicContentSize()
+        }
+    }
 
     func refreshPlaceholder() {
         placeholderLabel.isHidden = !(text ?? "").isEmpty
@@ -106,9 +116,11 @@ final class ComposerTextView: UITextView {
     }
 
     override var intrinsicContentSize: CGSize {
-        let width = bounds.width > 0 ? bounds.width : UIScreen.main.bounds.width - 88
+        let width = bounds.width > 0 ? bounds.width : UIScreen.main.bounds.width - 48
+        // 可滚动时 sizeThatFits 会回报当前框高，空框就被父级拉成一大块留白。
+        isScrollEnabled = false
         let fitting = sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude))
-        let height = min(max(fitting.height, minHeight), maxHeight)
+        let height = min(max(ceil(fitting.height), minHeight), maxHeight)
         isScrollEnabled = fitting.height > maxHeight + 0.5
         return CGSize(width: UIView.noIntrinsicMetric, height: height)
     }

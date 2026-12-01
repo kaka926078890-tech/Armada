@@ -1019,7 +1019,7 @@ private func nameFor(_ raw: String, mime: String) -> String {
     return mime == "image/png" ? "\(safe).png" : "\(safe).jpg"
 }
 
-/// 豆包 / GPT 底栏：胶囊输入 + 32pt 圆发送。语音是现网能力，收成图标，不抽独立通栏大钮。
+/// 跟 Cursor 输入框：空的时候只有一行字，模型、附件和发送贴在字下面。
 struct ComposerBar: View {
     @Environment(\.hub) private var hub
     @Binding var text: String
@@ -1038,82 +1038,84 @@ struct ComposerBar: View {
     var onModel: (() -> Void)? = nil
 
     var body: some View {
-        HStack(alignment: .bottom, spacing: 8) {
-            Button(action: onMic) {
-                Image(systemName: listening ? "stop.fill" : "mic")
-                    .font(.subheadline.weight(.semibold))
-                    .frame(width: 32, height: 32)
-            }
-            .buttonStyle(.plain)
-            .disabled(sending)
-            VStack(alignment: .leading, spacing: 6) {
-                ComposerField(text: $text, placeholder: "输入提示词", enabled: !listening && !sending, onPasteImage: onPasteImage)
-                    .fixedSize(horizontal: false, vertical: true)
-                if modelLabel != nil || photoVisible {
-                HStack(spacing: 6) {
-                    if let modelLabel, let onModel {
-                        Button(action: onModel) {
-                            HStack(spacing: 4) {
-                                Text(modelLabel)
-                                Image(systemName: "chevron.down")
-                                    .font(.caption2.weight(.semibold))
-                            }
-                            .font(.caption)
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 4)
-                            .background(Color.primary.opacity(0.06), in: Capsule())
+        VStack(alignment: .leading, spacing: 2) {
+            ComposerField(
+                text: $text,
+                placeholder: "输入提示词",
+                enabled: !listening && !sending,
+                minHeight: 22,
+                maxHeight: 120,
+                onPasteImage: onPasteImage
+            )
+            .fixedSize(horizontal: false, vertical: true)
+            HStack(spacing: 2) {
+                Button(action: onMic) {
+                    Image(systemName: listening ? "stop.fill" : "mic")
+                        .font(.subheadline.weight(.semibold))
+                        .frame(width: 28, height: 28)
+                }
+                .buttonStyle(.plain)
+                .disabled(sending)
+                if let modelLabel, let onModel {
+                    Button(action: onModel) {
+                        HStack(spacing: 4) {
+                            Text(modelLabel)
+                            Image(systemName: "chevron.down")
+                                .font(.caption2.weight(.semibold))
+                        }
+                        .font(.caption)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 3)
+                        .background(Color.primary.opacity(0.06), in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("模型")
+                }
+                Spacer(minLength: 0)
+                if photoVisible {
+                    if photoEnabled {
+                        PhotosPicker(selection: $pickerItems, maxSelectionCount: max(0, maxPick), matching: .images) {
+                            Image(systemName: "paperclip")
+                                .font(.subheadline.weight(.semibold))
+                                .frame(width: 28, height: 28)
                         }
                         .buttonStyle(.plain)
-                        .accessibilityLabel("模型")
-                    }
-                    Spacer(minLength: 0)
-                    if photoVisible {
-                        if photoEnabled {
-                            PhotosPicker(selection: $pickerItems, maxSelectionCount: max(0, maxPick), matching: .images) {
-                                Image(systemName: "paperclip")
-                                    .font(.subheadline.weight(.semibold))
-                                    .frame(width: 28, height: 28)
-                            }
-                            .buttonStyle(.plain)
-                            .disabled(sending)
-                            .accessibilityLabel("添加文件")
-                        } else {
-                            Button(action: onPhotoDisabled) {
-                                Image(systemName: "paperclip")
-                                    .font(.subheadline.weight(.semibold))
-                                    .frame(width: 28, height: 28)
-                                    .opacity(0.4)
-                            }
-                            .buttonStyle(.plain)
-                            .accessibilityLabel("添加文件")
+                        .disabled(sending)
+                        .accessibilityLabel("添加文件")
+                    } else {
+                        Button(action: onPhotoDisabled) {
+                            Image(systemName: "paperclip")
+                                .font(.subheadline.weight(.semibold))
+                                .frame(width: 28, height: 28)
+                                .opacity(0.4)
                         }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("添加文件")
                     }
                 }
+                Button(action: onSend) {
+                    Image(systemName: sending ? "hourglass" : "arrow.up")
+                        .font(.caption.weight(.bold))
+                        .foregroundStyle(canSend ? hub.onPrimary : .white)
+                        .frame(width: 28, height: 28)
+                        .background(canSend ? hub.primary : Color.secondary.opacity(0.35), in: Circle())
                 }
+                .buttonStyle(.plain)
+                .disabled(!canSend)
+                .accessibilityLabel(sending ? "发送中" : "发送")
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.horizontal, 8)
-            .padding(.vertical, 6)
-            .frame(minHeight: 36, maxHeight: 160)
-            .background(hub.muted, in: RoundedRectangle(cornerRadius: Hub.radius, style: .continuous))
-            .overlay {
-                RoundedRectangle(cornerRadius: Hub.radius, style: .continuous)
-                    .strokeBorder(hub.border, lineWidth: 1)
-            }
-            Button(action: onSend) {
-                Image(systemName: sending ? "hourglass" : "arrow.up")
-                    .font(.subheadline.weight(.bold))
-                    .foregroundStyle(canSend ? hub.onPrimary : .white)
-                    .frame(width: 32, height: 32)
-                    .background(canSend ? hub.primary : Color.secondary.opacity(0.35), in: RoundedRectangle(cornerRadius: Hub.radius, style: .continuous))
-            }
-            .buttonStyle(.plain)
-            .disabled(!canSend)
-            .accessibilityLabel(sending ? "发送中" : "发送")
         }
-        .padding(.horizontal, 16)
+        .padding(.horizontal, 10)
         .padding(.top, 8)
-        .padding(.bottom, 8)
+        .padding(.bottom, 4)
+        .background(hub.muted, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .strokeBorder(hub.border, lineWidth: 1)
+        }
+        .padding(.horizontal, 12)
+        .padding(.top, 6)
+        .padding(.bottom, 6)
     }
 }
 
