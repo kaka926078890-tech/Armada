@@ -16,8 +16,12 @@ sealed class ImagePrepare {
 fun clipboardImageUri(context: Context): Uri? {
     val clip = (context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager)?.primaryClip
         ?: return null
-    if (clip.itemCount <= 0) return null
-    return clip.getItemAt(0).uri
+    if (!clip.description.hasMimeType("image/*")) return null
+    for (i in 0 until clip.itemCount) {
+        val uri = clip.getItemAt(i).uri ?: continue
+        return uri
+    }
+    return null
 }
 
 fun prepareImageForUpload(context: Context, uri: Uri, fallbackName: String): ImagePrepare {

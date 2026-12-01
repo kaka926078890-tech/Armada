@@ -1,3 +1,5 @@
+@file:OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+
 package app.armada.remote
 
 import android.Manifest
@@ -32,6 +34,8 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -55,6 +59,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material3.Text
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -238,7 +243,6 @@ fun FleetNav(vm: SessionVm, state: UiState) {
                 vm,
                 state,
                 onOpen = { nav.navigate(workspaceNavRoute(it.workspaceId)) },
-                onRefresh = { vm.startLive() },
                 onSettings = { nav.navigate("settings") },
             )
         }
@@ -300,9 +304,12 @@ fun FleetNav(vm: SessionVm, state: UiState) {
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun FleetScreen(vm: SessionVm, state: UiState, onOpen: (WorkspaceDto) -> Unit, onRefresh: () -> Unit, onSettings: () -> Unit) {
+fun FleetScreen(vm: SessionVm, state: UiState, onOpen: (WorkspaceDto) -> Unit, onSettings: () -> Unit) {
     val groups = state.workspaces.groupBy { it.machineId }
+    val scope = rememberCoroutineScope()
+    var refreshing by remember { mutableStateOf(false) }
     val canvas = if (LocalAppTheme.current == "dark") MaterialTheme.colorScheme.background else MaterialTheme.colorScheme.surfaceVariant
     Scaffold(
         containerColor = canvas,
@@ -313,14 +320,37 @@ fun FleetScreen(vm: SessionVm, state: UiState, onOpen: (WorkspaceDto) -> Unit, o
                     leading = NavAction("解绑") { vm.unbind() },
                     trailing = listOf(
                         NavAction("设置", onClick = onSettings),
-                        NavAction("刷新", onClick = onRefresh),
+                        NavAction("刷新", onClick = {
+                            scope.launch {
+                                refreshing = true
+                                try {
+                                    vm.refresh()
+                                } finally {
+                                    refreshing = false
+                                }
+                            }
+                        }),
                     ),
                 )
                 HorizontalDivider(color = MaterialTheme.colorScheme.outline)
             }
         },
     ) { pad ->
-        LazyColumn(Modifier.padding(pad)) {
+        PullToRefreshBox(
+            isRefreshing = refreshing,
+            onRefresh = {
+                scope.launch {
+                    refreshing = true
+                    try {
+                        vm.refresh()
+                    } finally {
+                        refreshing = false
+                    }
+                }
+            },
+            modifier = Modifier.padding(pad),
+        ) {
+        LazyColumn(Modifier.fillMaxSize()) {
             if (state.hubOffline) {
                 item {
                     Text(
@@ -446,6 +476,7 @@ fun FleetScreen(vm: SessionVm, state: UiState, onOpen: (WorkspaceDto) -> Unit, o
                 }
             }
         }
+        }
     }
 }
 
@@ -541,8 +572,10 @@ fun WorkspaceScreen(vm: SessionVm, state: UiState, workspace: WorkspaceDto, onBa
     var showArchived by remember { mutableStateOf(false) }
     var showDispatch by remember { mutableStateOf(false) }
     var query by remember { mutableStateOf("") }
+    var listError by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
-    val sameSlot: (RunDto) -> Boolean = { it.machineId == workspace.machineId && it.workspaceRoot == workspace.workspaceRoot }
+    val live = liveWorkspace(workspace.workspaceId, state.workspaces, workspace) ?: workspace
+    val sameSlot: (RunDto) -> Boolean = { it.machineId == live.machineId && it.workspaceRoot == live.workspaceRoot }
     val openRuns = state.board.runs.filter(sameSlot)
     val hiddenRuns = state.board.hidden.filter(sameSlot)
     val boardRuns = if (showArchived) hiddenRuns else openRuns
@@ -555,14 +588,18 @@ fun WorkspaceScreen(vm: SessionVm, state: UiState, workspace: WorkspaceDto, onBa
     }
     val hiddenN = hiddenRuns.size
     fun archive(run: RunDto, hide: Boolean) {
+        listError = null
         vm.hideLocal(run.runId, hide)
         scope.launch {
             try {
                 val next = if (hide) vm.api().archive(run.runId) else vm.api().unarchive(run.runId)
                 vm.hideLocal(run.runId, hide, next)
+                listError = null
                 vm.refresh()
-            } catch (_: Exception) {
+            } catch (e: Exception) {
                 vm.revertHide(run.runId)
+                val code = (e as? RelayException)?.code
+                listError = if (hide && code == "INVALID_STATE") hideError(code) else e.message
             }
         }
     }
@@ -571,7 +608,7 @@ fun WorkspaceScreen(vm: SessionVm, state: UiState, workspace: WorkspaceDto, onBa
         topBar = {
             Column(Modifier.statusBarsPadding()) {
                 IosNavBar(
-                    title = workspace.label,
+                    title = live.label,
                     leading = NavAction("‹ 舰队", onClick = onBack),
                     trailing = listOf(NavAction("派发") { showDispatch = true }),
                 )
@@ -580,7 +617,7 @@ fun WorkspaceScreen(vm: SessionVm, state: UiState, workspace: WorkspaceDto, onBa
         },
     ) { pad ->
         Column(Modifier.padding(pad).fillMaxSize()) {
-            if (!workspace.canDispatch) {
+            if (!live.canDispatch) {
                 Text(
                     operatorMessage("CDP_NOT_READY"),
                     color = StatusRed,
@@ -654,6 +691,7 @@ fun WorkspaceScreen(vm: SessionVm, state: UiState, workspace: WorkspaceDto, onBa
             )
             LazyColumn(Modifier.weight(1f)) {
                 state.lastError?.let { item { Text(it, color = StatusRed, modifier = Modifier.padding(20.dp), style = MaterialTheme.typography.bodySmall) } }
+                listError?.let { item { Text(it, color = StatusRed, modifier = Modifier.padding(20.dp), style = MaterialTheme.typography.bodySmall) } }
                 if (showArchived) {
                     item {
                         Text(
@@ -819,6 +857,7 @@ fun DispatchSheet(vm: SessionVm, workspace: WorkspaceDto, followupRunId: String?
     var sending by remember { mutableStateOf(false) }
     var listening by remember { mutableStateOf(false) }
     var err by remember { mutableStateOf<String?>(null) }
+    var speechErr by remember { mutableStateOf<String?>(null) }
     var drafts by remember { mutableStateOf(listOf<ImagePrepare.Ok>()) }
     var modelId by remember { mutableStateOf("") }
     var modelMenu by remember { mutableStateOf(false) }
@@ -831,12 +870,15 @@ fun DispatchSheet(vm: SessionVm, workspace: WorkspaceDto, followupRunId: String?
         PromptSpeech(context, emit = {
             prompt = dictationPrompt(it)
             listening = it.listening
-        }, onError = { err = it })
+        }, onError = { speechErr = it })
     }
     DisposableEffect(Unit) { onDispose { speech.release() } }
     LaunchedEffect(Unit) { vm.loadSnippets() }
     val micPerm = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-        if (granted) speech.start(prompt) else err = dictationMessage("MIC_DENIED")
+        if (granted) {
+            speechErr = null
+            speech.start(prompt)
+        } else speechErr = dictationMessage("MIC_DENIED")
     }
     val cap = state.maxAttachments.coerceIn(1, 256)
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(cap)) { uris ->
@@ -864,12 +906,13 @@ fun DispatchSheet(vm: SessionVm, workspace: WorkspaceDto, followupRunId: String?
             is ImagePrepare.Fail -> err = if (got.code == "CONVERT") "无法转换这张图" else operatorMessage(got.code)
         }
     }
+    val live = liveWorkspace(workspace.workspaceId, state.workspaces, workspace) ?: workspace
     val trimmed = prompt.trim()
-    val chatgptTextOnly = workspace.workspaceRoot.startsWith("chatgpt:")
-    val models = if (chatgptTextOnly) emptyList() else workspace.models
+    val chatgptTextOnly = live.workspaceRoot.startsWith("chatgpt:")
+    val models = if (chatgptTextOnly) emptyList() else live.models
     val pickedModel = models.firstOrNull { it.id == modelId }?.id.orEmpty()
     val photoEnabled = !chatgptTextOnly
-    val injectReady = if (followupRunId == null) workspace.canDispatch else workspace.canFollowupInject
+    val injectReady = if (followupRunId == null) live.canDispatch else live.canFollowupInject
     val canSend = injectReady && !sending && !listening && (trimmed.isNotEmpty() || (photoEnabled && drafts.isNotEmpty()))
     fun send() {
         if (listening) {
@@ -900,7 +943,7 @@ fun DispatchSheet(vm: SessionVm, workspace: WorkspaceDto, followupRunId: String?
                 val run = if (followupRunId != null) {
                     vm.api().followup(followupRunId, trimmed, ids, model, modelParams)
                 } else {
-                    vm.api().dispatch(workspace.workspaceId, trimmed, ids, model, modelParams)
+                    vm.api().dispatch(live.workspaceId, trimmed, ids, model, modelParams)
                 }
                 vm.refresh()
                 onSent(run.column)
@@ -911,18 +954,19 @@ fun DispatchSheet(vm: SessionVm, workspace: WorkspaceDto, followupRunId: String?
             }
         }
     }
-    Column(Modifier.fillMaxWidth().navigationBarsPadding().imePadding()) {
+    Column(Modifier.fillMaxSize().navigationBarsPadding().imePadding()) {
         IosNavBar(
             title = if (followupRunId == null) "派发任务" else "续聊",
             leading = NavAction("取消") { speech.release(); onDismiss() },
             trailing = listOf(NavAction(if (sending) "发送中…" else if (followupRunId == null) "派发" else "发送", enabled = canSend, onClick = { send() })),
         )
         HorizontalDivider(color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f))
-        Column(Modifier.verticalScroll(rememberScrollState())) {
+        Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
             if (!injectReady) {
                 GroupedSection { Text(operatorMessage("CDP_NOT_READY"), color = StatusRed, modifier = Modifier.padding(16.dp)) }
             }
             err?.let { GroupedSection { Text(it, color = StatusRed, modifier = Modifier.padding(16.dp)) } }
+            speechErr?.let { GroupedSection { Text(it, color = StatusRed, modifier = Modifier.padding(16.dp)) } }
             if (models.isNotEmpty()) {
                 GroupedSection {
                     Box(Modifier.fillMaxWidth().padding(horizontal = 8.dp)) {
@@ -969,8 +1013,8 @@ fun DispatchSheet(vm: SessionVm, workspace: WorkspaceDto, followupRunId: String?
                     }
                 }
             }
-            GroupedSection(header = if (workspace.machineName.isEmpty()) workspace.label else "${workspace.machineName} · ${workspace.label}") {
-                Text(workspace.workspaceRoot, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(16.dp))
+            GroupedSection(header = if (live.machineName.isEmpty()) live.label else "${live.machineName} · ${live.label}") {
+                Text(live.workspaceRoot, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(16.dp))
                 if (followupRunId != null) {
                     GroupedDivider()
                     Text("在当前对话里继续，不会新开一条任务", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(16.dp))
@@ -981,9 +1025,10 @@ fun DispatchSheet(vm: SessionVm, workspace: WorkspaceDto, followupRunId: String?
                 footer = "语音只写入提示词，不会自动发送。",
             ) {
                 if (state.snippets.isNotEmpty()) {
-                    Row(
-                        Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(16.dp),
+                    FlowRow(
+                        Modifier.fillMaxWidth().padding(16.dp),
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
                         state.snippets.forEach { snippet ->
                             BarButton(snippet.title, compact = true) {
@@ -993,12 +1038,6 @@ fun DispatchSheet(vm: SessionVm, workspace: WorkspaceDto, followupRunId: String?
                     }
                     GroupedDivider()
                 }
-                Text(
-                    if (trimmed.isEmpty() && drafts.isEmpty()) "粘贴或语音后应显示字数" else "${prompt.length} 字",
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    style = MaterialTheme.typography.bodySmall,
-                    modifier = Modifier.padding(16.dp),
-                )
                 if (listening) {
                     GroupedDivider()
                     Text("正在听…说完点停止，改完再派发", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(16.dp))
@@ -1045,13 +1084,23 @@ fun DispatchSheet(vm: SessionVm, workspace: WorkspaceDto, followupRunId: String?
             enabledMic = !sending,
             onMic = {
                 if (listening) speech.stop()
-                else if (context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) speech.start(prompt)
-                else micPerm.launch(Manifest.permission.RECORD_AUDIO)
+                else if (context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+                    speechErr = null
+                    speech.start(prompt)
+                } else micPerm.launch(Manifest.permission.RECORD_AUDIO)
             },
             onSend = { send() },
             photoVisible = blobsAvailable,
-            photoEnabled = photoEnabled && !sending,
-            onPhoto = {
+            photoEnabled = photoEnabled && !sending && canAcceptMoreAttachments(drafts.size, 1, cap),
+            onPasteImage = {
+                if (clipboardImageUri(context) == null) false
+                else {
+                    addClipboard()
+                    true
+                }
+            },
+            onPhoto = photo@{
+                if (sending) return@photo
                 if (chatgptTextOnly) {
                     err = operatorMessage("CHATGPT_TEXT_ONLY")
                 } else if (!canAcceptMoreAttachments(drafts.size, 1, cap)) {
@@ -1061,6 +1110,7 @@ fun DispatchSheet(vm: SessionVm, workspace: WorkspaceDto, followupRunId: String?
                 }
             },
             onPhotoLong = {
+                if (sending) return@ComposerBar
                 if (chatgptTextOnly) err = operatorMessage("CHATGPT_TEXT_ONLY")
                 else addClipboard()
             },
@@ -1075,6 +1125,7 @@ fun RunDetailScreen(vm: SessionVm, state: UiState, runId: String, onBack: () -> 
     var err by remember { mutableStateOf<String?>(null) }
     var showFollow by remember { mutableStateOf(false) }
     var copied by remember { mutableStateOf(false) }
+    var refreshing by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     val ctx = LocalContext.current
     val slot = run?.let { r -> state.workspaces.firstOrNull { it.machineId == r.machineId && it.workspaceRoot == r.workspaceRoot } }
@@ -1190,7 +1241,21 @@ fun RunDetailScreen(vm: SessionVm, state: UiState, runId: String, onBack: () -> 
             }
         },
     ) { pad ->
-        Column(Modifier.padding(pad).padding(16.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        PullToRefreshBox(
+            isRefreshing = refreshing,
+            onRefresh = {
+                scope.launch {
+                    refreshing = true
+                    try {
+                        reloadDetail()
+                    } finally {
+                        refreshing = false
+                    }
+                }
+            },
+            modifier = Modifier.padding(pad).fillMaxSize(),
+        ) {
+        Column(Modifier.fillMaxSize().padding(16.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             val r = run
             if (r == null) CircularProgressIndicator()
             else {
@@ -1250,11 +1315,29 @@ fun RunDetailScreen(vm: SessionVm, state: UiState, runId: String, onBack: () -> 
                 }
                 if (r.isLive || r.showsRetry) {
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        if (r.isLive) BarButton("取消任务", danger = true, compact = true, onClick = { scope.launch { runCatching { vm.api().cancel(runId) }; runCatching { adopt(vm.api().run(runId)) } } })
-                        if (r.showsRetry) BarButton("重试", filled = true, compact = true, enabled = slot?.canDispatch == true, onClick = { scope.launch { runCatching { vm.api().retry(runId) }; vm.refresh(); runCatching { adopt(vm.api().run(runId)) } } })
+                        if (r.isLive) BarButton("取消任务", danger = true, compact = true, onClick = {
+                            scope.launch {
+                                runCatching { vm.api().cancel(runId) }
+                                runCatching { adopt(vm.api().run(runId)) }
+                                vm.refresh()
+                            }
+                        })
+                        if (r.showsRetry) BarButton("重试", filled = true, compact = true, enabled = slot?.canDispatch == true, onClick = {
+                            scope.launch {
+                                try {
+                                    vm.api().retry(runId)
+                                    err = null
+                                    runCatching { adopt(vm.api().run(runId)) }
+                                    vm.refresh()
+                                } catch (e: Exception) {
+                                    err = e.message
+                                }
+                            }
+                        })
                     }
                 }
             }
+        }
         }
     }
     if (showFollow) {
@@ -1587,27 +1670,47 @@ fun MarkdownFrame(text: String, heightDp: Float? = null, onHeight: ((Float) -> U
 fun ChatHistoryScreen(vm: SessionVm, runId: String, onBack: () -> Unit) {
     var turns by remember(runId) { mutableStateOf<List<ChatTurnDto>?>(null) }
     var err by remember(runId) { mutableStateOf<String?>(null) }
+    var refreshing by remember(runId) { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+    suspend fun reload() {
+        try {
+            turns = vm.api().chat(runId)
+            err = null
+        } catch (e: Exception) {
+            err = e.message
+            if (turns == null) turns = emptyList()
+        }
+    }
     LaunchedEffect(runId) {
         err = null
         turns = null
-        try {
-            turns = vm.api().chat(runId)
-        } catch (e: Exception) {
-            err = e.message
-            turns = emptyList()
-        }
+        reload()
     }
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
         topBar = {
             Column(Modifier.statusBarsPadding()) {
-                IosNavBar(title = "对话记录", leading = NavAction("返回") { onBack() })
+                IosNavBar(title = "对话记录", leading = NavAction("关闭") { onBack() })
                 HorizontalDivider(color = MaterialTheme.colorScheme.outline)
             }
         },
     ) { pad ->
+        PullToRefreshBox(
+            isRefreshing = refreshing,
+            onRefresh = {
+                scope.launch {
+                    refreshing = true
+                    try {
+                        reload()
+                    } finally {
+                        refreshing = false
+                    }
+                }
+            },
+            modifier = Modifier.padding(pad).fillMaxSize(),
+        ) {
         Column(
-            Modifier.padding(pad).padding(16.dp).verticalScroll(rememberScrollState()),
+            Modifier.fillMaxSize().padding(16.dp).verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
             err?.let { Text(it, color = StatusRed) }
@@ -1624,6 +1727,7 @@ fun ChatHistoryScreen(vm: SessionVm, runId: String, onBack: () -> Unit) {
             } else {
                 rows.orEmpty().forEach { ChatTurnBubble(it) }
             }
+        }
         }
     }
 }
@@ -1686,7 +1790,7 @@ fun WorkspaceFileScreen(
             if (body == null && err == null) CircularProgressIndicator()
             else if (body != null) {
                 if (markdown) MarkdownFrame(body.text, onWorkspaceFile = onOpenFile)
-                else Text(body.text, style = MaterialTheme.typography.bodyMedium)
+                else Text(body.text, fontFamily = FontFamily.Monospace, fontSize = 13.sp)
             }
         }
     }
@@ -1732,9 +1836,10 @@ fun SettingsScreen(vm: SessionVm, onBack: () -> Unit) {
                 if (state.snippets.isEmpty()) {
                     Text("还没有快捷提示词，请在中台添加", color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(16.dp))
                 } else {
-                    Row(
-                        Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 16.dp),
+                    FlowRow(
+                        Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 16.dp),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         state.snippets.forEach { snippet ->
                             androidx.compose.runtime.key(snippet.id) {

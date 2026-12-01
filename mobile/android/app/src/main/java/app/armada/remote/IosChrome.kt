@@ -51,9 +51,20 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
+import android.text.InputType
+import android.text.TextWatcher
+import android.util.TypedValue
+import android.view.Gravity
+import android.view.inputmethod.BaseInputConnection
+import android.widget.EditText
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
@@ -385,6 +396,7 @@ fun ComposerBar(
     photoEnabled: Boolean = true,
     onPhoto: () -> Unit = {},
     onPhotoLong: (() -> Unit)? = null,
+    onPasteImage: (() -> Boolean)? = null,
 ) {
     Row(
         Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
@@ -421,16 +433,14 @@ fun ComposerBar(
                 .clip(RoundedCornerShape(10.dp))
                 .background(LocalIosFill.current)
                 .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(10.dp))
-                .padding(horizontal = 12.dp, vertical = 8.dp),
+                .padding(horizontal = 12.dp),
         ) {
-            IosTextField(
+            ComposerTextField(
                 value = value,
                 onValueChange = onValueChange,
-                placeholder = "输入提示词",
+                enabled = !listening && !sending,
+                onPasteImage = onPasteImage,
                 modifier = Modifier.fillMaxWidth(),
-                minLines = 1,
-                maxLines = 6,
-                readOnly = listening || sending,
             )
         }
         Box(
@@ -443,6 +453,88 @@ fun ComposerBar(
         ) {
             IosGlyph(if (sending) IosIcon.Hourglass else IosIcon.ArrowUp, Modifier.size(16.dp), if (canSend) OnAccent else Color.White)
         }
+    }
+}
+
+@Composable
+private fun ComposerTextField(
+    value: String,
+    onValueChange: (String) -> Unit,
+    enabled: Boolean,
+    onPasteImage: (() -> Boolean)?,
+    modifier: Modifier = Modifier,
+) {
+    val textColor = MaterialTheme.colorScheme.onSurface.toArgb()
+    val hintColor = MaterialTheme.colorScheme.onSurfaceVariant.toArgb()
+    val textPx = with(LocalDensity.current) { 14.sp.toPx() }
+    val minPx = with(LocalDensity.current) { 36.dp.roundToPx() }
+    val insetPx = with(LocalDensity.current) { 8.dp.roundToPx() }
+    val changeRef = rememberUpdatedState(onValueChange)
+    val pasteRef = rememberUpdatedState(onPasteImage)
+    AndroidView(
+        modifier = modifier,
+        factory = { context ->
+            ComposerEditText(context).apply {
+                setBackgroundColor(android.graphics.Color.TRANSPARENT)
+                setTextColor(textColor)
+                setHintTextColor(hintColor)
+                setTextSize(TypedValue.COMPLEX_UNIT_PX, textPx)
+                hint = "输入提示词"
+                minimumHeight = minPx
+                setPadding(0, insetPx, 0, insetPx)
+                minLines = 1
+                maxLines = 6
+                isVerticalScrollBarEnabled = false
+                gravity = Gravity.TOP or Gravity.START
+                inputType = InputType.TYPE_CLASS_TEXT or
+                    InputType.TYPE_TEXT_FLAG_MULTI_LINE or
+                    InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
+                setPadding(0, 0, 0, 0)
+                setText(value)
+                onChange = { changeRef.value(it) }
+                onImagePaste = { pasteRef.value?.invoke() == true }
+                addTextChangedListener(object : TextWatcher {
+                    override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+                    override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
+                    override fun afterTextChanged(s: android.text.Editable?) {
+                        if (applying) return
+                        onChange(s?.toString().orEmpty())
+                    }
+                })
+            }
+        },
+        update = { view ->
+            view.setTextColor(textColor)
+            view.setHintTextColor(hintColor)
+            view.setTextSize(TypedValue.COMPLEX_UNIT_PX, textPx)
+            view.minimumHeight = minPx
+            view.setPadding(0, insetPx, 0, insetPx)
+            view.onChange = { changeRef.value(it) }
+            view.onImagePaste = { pasteRef.value?.invoke() == true }
+            view.isFocusable = enabled
+            view.isFocusableInTouchMode = enabled
+            view.isCursorVisible = enabled
+            view.isLongClickable = enabled
+            val editing = view.editableText
+            val composing = editing != null && BaseInputConnection.getComposingSpanStart(editing) >= 0
+            if (!composing && view.text?.toString() != value) {
+                view.applying = true
+                view.setText(value)
+                view.setSelection(view.text?.length ?: 0)
+                view.applying = false
+            }
+        },
+    )
+}
+
+private class ComposerEditText(context: android.content.Context) : EditText(context) {
+    var applying = false
+    var onChange: (String) -> Unit = {}
+    var onImagePaste: () -> Boolean = { false }
+
+    override fun onTextContextMenuItem(id: Int): Boolean {
+        if ((id == android.R.id.paste || id == android.R.id.pasteAsPlainText) && onImagePaste()) return true
+        return super.onTextContextMenuItem(id)
     }
 }
 

@@ -85,8 +85,10 @@ class PromptSpeech(
                 if (text.isNotEmpty()) {
                     session = commitSpoken(applySpoken(session, text))
                     emit(session)
+                    main.post { if (listening) stop() }
+                } else {
+                    restart(expected)
                 }
-                restart(expected)
             }
 
             override fun onPartialResults(partialResults: Bundle?) {
