@@ -12,6 +12,18 @@ Armada 按 **面** 发版：扩展、桌面、iOS、Android 可以不同号。RE
 
 ---
 
+## 2026-12-01 — 扩展 0.4.79 · iOS TF 53 · Android 0.1.19 · 桌面 0.1.0
+
+### 修复
+
+- 手机舰队在运行中超过一分钟没有新事件时，卡片写「已无活动」，和中台看板同一规则。
+
+### 操作员注意
+
+装 `Armada-Remote-0.1.19-release.apk`（versionCode 20），盖掉 **0.1.18**。中台须 overlay 到含 `REQUIRED_EXTENSION_VERSION=0.4.79` 的包装 hub，再空闲 Reload 扩展 **0.4.79**。桌面仍是 **0.1.0**。iOS 仍是 TestFlight **53**。
+
+---
+
 ## 2026-12-01 — 扩展 0.4.79 · iOS TF 53 · Android 0.1.18 · 桌面 0.1.0
 
 ### 修复
