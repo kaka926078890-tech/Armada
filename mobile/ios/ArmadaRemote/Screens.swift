@@ -1788,6 +1788,7 @@ struct RunDetailView: View {
             copied = false
             mdHeight = 120
             promptHeight = 40
+            if run == nil { run = streamed }
             session.watchingId = runId
             session.markOpened(runId)
             await reload()
@@ -1984,7 +1985,16 @@ struct ChatHistoryView: View {
             }
         }
         .task { await reload() }
+        .onChange(of: chatWatch) { _, _ in
+            Task { await reload() }
+        }
         .refreshable { await reload() }
+    }
+
+    /// 状态或正文就绪标记变了再拉对话。updatedAt 每次 upsert 都会变，不能拿来触发。
+    private var chatWatch: String {
+        let run = session.runs.first { $0.runId == runId } ?? session.hiddenRuns.first { $0.runId == runId }
+        return "\(run?.status ?? "")|\(run?.reportsBody == true)"
     }
 
     private func reload() async {

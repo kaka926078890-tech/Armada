@@ -504,7 +504,9 @@ func detailShouldReload(local: RunDTO?, streamed: RunDTO) -> Bool {
 
 /// 长连接上的工作区帧不带模型目录。空目录留着上一份。
 func mergeWorkspaceModels(prior: [WorkspaceDTO], incoming: [WorkspaceDTO]) -> [WorkspaceDTO] {
-    let old = Dictionary(uniqueKeysWithValues: prior.map { ($0.workspaceId, $0) })
+    // 重复 id 留最后一份。uniqueKeysWithValues 会直接崩掉整条长连接。
+    var old: [String: WorkspaceDTO] = [:]
+    for item in prior { old[item.workspaceId] = item }
     return incoming.map { next in
         if !next.models.isEmpty { return next }
         guard let kept = old[next.workspaceId]?.models, !kept.isEmpty else { return next }

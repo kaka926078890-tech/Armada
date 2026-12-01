@@ -1698,9 +1698,9 @@ fun ChatHistoryScreen(vm: SessionVm, runId: String, onBack: () -> Unit) {
             if (turns == null) turns = emptyList()
         }
     }
-    LaunchedEffect(runId) {
-        err = null
-        turns = null
+    val ui by vm.state.collectAsState()
+    val watched = ui.board.runs.firstOrNull { it.runId == runId } ?: ui.board.hidden.firstOrNull { it.runId == runId }
+    LaunchedEffect(runId, watched?.status, watched?.hasFinalText) {
         reload()
     }
     Scaffold(
