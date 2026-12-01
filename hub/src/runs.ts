@@ -1531,7 +1531,8 @@ export class RunService {
     const routed = this.resolveInjectWindow(run, { requireCdp: false });
     if (!routed.ok) return { error: routed.error };
     const cdp = this.registry.windowCdpReady(run.machine_id, routed.windowId) === true;
-    const keys = this.registry.windowCommandFollowup(run.machine_id, routed.windowId);
+    const keys = this.registry.windowCommandFollowup(run.machine_id, routed.windowId)
+      || this.registry.windowCommandAnswerAsk(run.machine_id, routed.windowId);
     const blocked = ask.kind === "plan" ? !cdp : !cdp && !keys;
     if (blocked) return { error: "CDP_NOT_READY" };
     const freeform = action === "freeform"

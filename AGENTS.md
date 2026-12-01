@@ -15,8 +15,6 @@
 | `.cursor/rules/armada-quality-gate.mdc` | TS 变更：先跑对应 `bun test` |
 | `.cursor/rules/armada-investigate-code-and-logs.mdc` | 总是：先查代码与日志，不默认用户操作失误 |
 
-父仓 `desk/.cursor/rules/long-term-minimal-fixes.mdc`：共享边界一处修；相邻洞列出询问。
-
 ## 测试
 
 ```bash

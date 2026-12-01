@@ -30,6 +30,8 @@ type Conn = {
   commandSubmit: boolean;
   /** 同一条对话的续聊可以不靠 9222 提交。 */
   commandFollowup: boolean;
+  /** Mac 问询在工作台页面内按键，不靠 9222，也不走系统键盘。 */
+  commandAnswerAsk: boolean;
 };
 
 export function parseCdpReady(v: unknown): boolean | null {
@@ -171,6 +173,7 @@ export class Registry {
       cdpReady: parseCdpReady(msg.cdpReady),
       commandSubmit: msg.commandSubmit === true,
       commandFollowup: msg.commandFollowup === true,
+      commandAnswerAsk: msg.commandAnswerAsk === true,
     });
     this.upsertMachine({
       id: machineId, name: msg.name, os,
@@ -195,6 +198,7 @@ export class Registry {
       if (typeof msg.cdpReady === "boolean") conn.cdpReady = msg.cdpReady;
       if (typeof msg.commandSubmit === "boolean") conn.commandSubmit = msg.commandSubmit;
       if (typeof msg.commandFollowup === "boolean") conn.commandFollowup = msg.commandFollowup;
+      if (typeof msg.commandAnswerAsk === "boolean") conn.commandAnswerAsk = msg.commandAnswerAsk;
     }
     const wsChanged = this.refreshMachineWorkspaces(id);
     const readyChanged = this.machineCdpReady(id) !== prevReady;
@@ -383,6 +387,10 @@ export class Registry {
 
   windowCommandFollowup(machineId: string, windowId: string): boolean {
     return this.conns.get(`${machineId}:${windowId}`)?.commandFollowup === true;
+  }
+
+  windowCommandAnswerAsk(machineId: string, windowId: string): boolean {
+    return this.conns.get(`${machineId}:${windowId}`)?.commandAnswerAsk === true;
   }
 
   commandSubmitWorkspaces(machineId: string): string[] {
