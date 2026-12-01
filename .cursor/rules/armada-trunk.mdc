@@ -11,6 +11,7 @@ alwaysApply: true
 
 - 检出 `master` 后直接改、提交、`git push origin master`。
 - 已有 `feat/*` / `fix/*` 上的未合入改动：**立刻合进 `master` 并推送**，不要继续在该分支上叠功能。
+- 平时只推自己的源 `origin`（`kaka926078890-tech/Armada`）。`finogeeks-armada`（`https://github.com/finogeeks/cursor-armada`）只有开发者明确说推到 finogeeks 时才 `git push finogeeks-armada master`。
 
 ## 禁止
 
@@ -18,6 +19,7 @@ alwaysApply: true
 ❌ git checkout -b feat/… 再开发
 ❌ 为一次修复或功能开独立长期分支
 ❌ 把该合主干的提交只推到 origin/feat/…
+❌ 日常提交推到 `finogeeks-armada`。开发者没点名就不要推这个源
 ```
 
 ```text
