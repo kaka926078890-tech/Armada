@@ -1,3 +1,11 @@
+## 2026-12-02 — 扩展 0.4.81 · iOS TF 53 · Android 0.1.20 · 桌面 0.1.0
+
+- Mac 续聊在调试口不通时，先把 Cursor 拉到前台再按键提交。前台列表为空或 AppleScript -1719 时不再把原始 osascript 错误抛成 FOLLOWUP_FAILED；已绑定的对话仍然不会新开聊天。
+- 续聊被拒绝后，卡片上的 `prompt` 仍是上一句，但 `alert_prompt` 留下没发出去的原文，手机看板搜得到。
+- 已经开始的工具（还没有 postToolUse）视为活动，不再因为 5 分钟没有新事件就标成无活动。只有 beforeSubmitPrompt、工具已结束的静默卡片仍会收成异常。
+
+装扩展 **0.4.81**。同号 0.4.80 不会覆盖。中台须 overlay 到含 `REQUIRED_EXTENSION_VERSION=0.4.81` 的包装 hub，覆盖安装后空闲 Reload。桌面仍是 **0.1.0**。iOS 仍是 TestFlight **53**。Android 仍是 **0.1.20**，这一轮不用升。中转这一轮不用升。
+
 ## 2026-12-01 — 扩展 0.4.80 · Android 0.1.20
 
 - 续聊注入成功后等 Cursor 真正开轮（beforeSubmitPrompt 或 transcript 新用户句）再报 running；超时以 FOLLOWUP_NOT_STARTED 拒绝，避免假 running 和失败后粘滞重试。
@@ -18,9 +26,34 @@ Armada 按 **面** 发版：扩展、桌面、iOS、Android 可以不同号。RE
 
 ## Unreleased
 
+---
+
+## 2026-12-02 — 扩展 0.4.81 · iOS TF 53 · Android 0.1.20 · 桌面 0.1.0
+
+### 修复
+
+- Mac 在调试口不通时续聊，先把 Cursor 拉到前台再粘贴、回车。前台进程列表为空或报 AppleScript -1719 时，不再把原始 osascript 错误抛出去；activate 之后列表仍空就继续发键。已绑定 `conversation_id` 的续聊不会改走 `composer.createNew`。
+- 续聊或重试被拒绝后，卡片 `prompt` 仍回到上一句已提交的内容，但 `alert_prompt` 留下这次没发出去的原文。手机看板的主文案和搜索都能找到这句话。失败事件里的原文和桌面输入框回填不变。
+- 提交之后如果还有未完成的 `preToolUse`（没有对应的 `postToolUse` / `postToolUseFailure`），5 分钟没有新事件也不会标成无活动。只有提交后一直没有思考/工具/回复，或工具已经结束仍长时间无新事件的卡片，才会收成异常。
+
+### 操作员注意
+
+扩展装 **0.4.81**。同号 **0.4.80** 不会被覆盖。中台须是含 `REQUIRED_EXTENSION_VERSION=0.4.81` 的包装 hub，覆盖安装后空闲 Reload。桌面仍是 **0.1.0**。iOS 仍是 TestFlight **53**。Android 仍是 **0.1.20**，不用装新包。中转这一轮不用升。
+
+---
+
+## 2026-12-01 — 扩展 0.4.80 · Android 0.1.20
+
 ### 修复
 
 - 扩展上报给中台的版本改为读取 `extension/package.json`，不再另写一份 `EXTENSION_VERSION`。0.4.80 的包会报 0.4.80。写死的 0.4.79 会让已解包的同号目录一直 Reload。
+- 续聊注入成功后等 Cursor 真正开轮（beforeSubmitPrompt 或 transcript 新用户句）再报 running；超时以 FOLLOWUP_NOT_STARTED 拒绝，避免假 running 和失败后粘滞重试。
+- 多根工作区下按所有 workspace folder 查找并监视 transcript（jsonl 常落在第一个文件夹的 project slug 下）。
+- Android：详情轮询读当前 `streamHealthy`；派发/续聊 POST 成功立刻 `applyStreamRun`；全量刷新并行且不覆盖更新的本地快照；详情续聊不再第二次全量刷新；目标还在跑时不让选图。
+
+### 操作员注意
+
+装 `Armada-Remote-0.1.20-release.apk`（versionCode 21），盖掉 **0.1.19**。扩展须空闲 Reload 到 **0.4.80**（同号不会覆盖）。中台须是含 `REQUIRED_EXTENSION_VERSION=0.4.80` 的包装 hub。不要先装再 Reload 漏掉 vsix 小版本。中转这一轮不用升。
 
 ---
 

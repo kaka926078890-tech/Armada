@@ -51,6 +51,41 @@ const DISPATCH_TIMEOUT_MS = 30_000;
  * 跟 30 秒「续聊根本没开始」分开：那条路把 beforeSubmitPrompt 当成活动。
  */
 export const SILENT_RUNNING_MS = 5 * 60 * 1000;
+
+export type ToolUseEvent = {
+  hook_event_name?: string | null;
+  payload?: string | object | null;
+};
+
+/**
+ * 还有未完成的工具调用：preToolUse 没有对应的 postToolUse / postToolUseFailure。
+ * 进行中的工具视为活动，不因 5 分钟没有新事件就标 NO_ACTIVITY。
+ */
+export function hasOpenToolUse(events: ToolUseEvent[]): boolean {
+  const open = new Set<string>();
+  let anonymous = 0;
+  for (const ev of events) {
+    const hook = ev.hook_event_name ?? "";
+    if (hook !== "preToolUse" && hook !== "postToolUse" && hook !== "postToolUseFailure") continue;
+    let payload: any = ev.payload;
+    if (typeof payload === "string") {
+      try { payload = JSON.parse(payload); } catch { payload = null; }
+    }
+    const id = typeof payload?.bubble_id === "string" && payload.bubble_id.trim()
+      ? payload.bubble_id.trim()
+      : null;
+    if (hook === "preToolUse") {
+      if (id) open.add(id);
+      else anonymous += 1;
+    } else if (id) {
+      open.delete(id);
+    } else if (anonymous > 0) {
+      anonymous -= 1;
+    }
+  }
+  return open.size > 0 || anonymous > 0;
+}
+
 /**
  * 带附件的派发静默上限。大图写剪贴板会堵住扩展宿主，这段时间发不出 run.progress。
  * 芯片等待期间进度仍会把 started_at 续上，所以这不是贴图总时长。
@@ -810,8 +845,8 @@ export class RunService {
           this.setOutboundState(injecting.id, "failed");
           if (failedLive) {
             this.recordFollowupRejection(run.id, msg.reason ?? "REJECTED", prompt);
-            // 发出时已经把最近一句换成这一轮。注入失败就改回上一句，手机上的乐观气泡跟着消失。
-            this.noteAlertPrompt(run.id, run.prompt);
+            // 不落用户句，但卡片仍保留这一句，手机搜索和主文案找得到。
+            if (prompt.trim()) this.noteAlertPrompt(run.id, prompt);
             this.sse.broadcast(run.id, { type: "run.status", runId: run.id, status: run.status });
           }
           if (run.status === "running") this.promoteNextQueued(machineId);
@@ -1296,7 +1331,6 @@ export class RunService {
           `UPDATE runs SET live_generation_id=NULL, retired_generation_ids=?1 WHERE id=?2`,
         ).run(JSON.stringify(retired), row.id);
       }
-      this.noteAlertPrompt(row.id, row.prompt);
       this.recordFollowupRejection(row.id, "FOLLOWUP_NOT_STARTED", row.alert_prompt ?? undefined);
       this.setStatus(row.id, "error", { end_reason: "FOLLOWUP_NOT_STARTED" });
     }
@@ -1331,6 +1365,13 @@ export class RunService {
       ).get(row.id, since) as { ts: number | null } | null;
       const anchor = Math.max(bsp.ts, typeof progress?.ts === "number" ? progress.ts : 0);
       if (now - anchor < SILENT_RUNNING_MS) continue;
+      const tools = this.db.query(
+        `SELECT hook_event_name, payload FROM run_events
+         WHERE run_id=?1 AND ts>=?2
+           AND hook_event_name IN ('preToolUse','postToolUse','postToolUseFailure')
+         ORDER BY seq ASC`,
+      ).all(row.id, since) as { hook_event_name: string; payload: string }[];
+      if (hasOpenToolUse(tools)) continue;
       const retired = appendRetired(parseRetiredIds(row.retired_generation_ids).ids, genOf(row.live_generation_id));
       this.db.query(
         `UPDATE runs SET live_generation_id=NULL, retired_generation_ids=?1 WHERE id=?2`,
@@ -1705,7 +1746,7 @@ export class RunService {
     });
   }
 
-  /** 拒绝没有提交这一轮。卡片进异常，不记一次新的完成。上一轮 prompt 与对话保留。 */
+  /** 拒绝没有提交这一轮。卡片进异常，不记一次新的完成。上一轮 prompt 与对话保留；alert_prompt 留下这次没发出去的句子。 */
   private restoreFollowupAttempt(runId: string, prior: {
     status: string;
     end_reason: string | null;
@@ -1731,7 +1772,9 @@ export class RunService {
       prior.started_at, prior.live_generation_id, JSON.stringify(retired), runId,
     );
     this.blobs?.syncRefsFromRuns();
-    this.noteAlertPrompt(runId, prior.prompt);
+    // prompt 回到上一轮已提交的句子；alert_prompt 留下没发出去的这一句，手机看板还能搜到。
+    if (typeof attemptPrompt === "string" && attemptPrompt.trim()) this.noteAlertPrompt(runId, attemptPrompt);
+    else this.noteAlertPrompt(runId, prior.prompt);
     this.audit("extension", "run.followup.reject", runId, { reason, restored: "error" });
     this.audit("extension", "run.error", runId, { end_reason: endReason });
     this.recordFollowupRejection(runId, reason, attemptPrompt, attemptAttachmentIds);

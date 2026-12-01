@@ -44,6 +44,24 @@ describe("submitFollowupByKeys", () => {
     expect(commands).not.toContain("composer.createNew");
   });
 
+
+  test("focuses the window before opening the same conversation", async () => {
+    const order: string[] = [];
+    const result = await submitFollowupByKeys({
+      focusWindow: async () => { order.push("focus"); },
+      executeCommand: async (command) => { order.push(command); },
+      writeText: async () => { order.push("text"); },
+      writeImage: async () => { throw new Error("no image"); },
+      readFile: () => Buffer.from(""),
+      paste: async () => { order.push("paste"); },
+      enter: async () => { order.push("enter"); },
+      sleep: async () => {},
+      uriFile: (path) => ({ fsPath: path }),
+    }, { conversationId: "cid-1", prompt: "继续" });
+    expect(result).toEqual({ ok: true });
+    expect(order[0]).toBe("focus");
+    expect(order).not.toContain("composer.createNew");
+  });
   test("pins the open composer to the requested model and restores the previous default", async () => {
     const commands: unknown[][] = [];
     const result = await submitFollowupByKeys({

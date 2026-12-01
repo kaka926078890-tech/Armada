@@ -1,15 +1,19 @@
 import { describe, expect, test } from "bun:test";
-import { createMacKeySender, macKeyScript } from "../src/macComposerKeys";
+import { createMacKeySender, macKeyScript, readFrontmostName } from "../src/macComposerKeys";
 
-function harness(front: string[]) {
+function harness(front: Array<string | Error>) {
   const calls: string[][] = [];
   let i = 0;
   const sender = createMacKeySender({
+    sleep: async () => {},
     exec: (args) => {
       calls.push(args);
       const script = args[1] ?? "";
-      if (script.includes("frontmost")) return front[i++] ?? "Cursor";
-      if (script.includes("activate") && front[i] === undefined) throw new Error("osa failed");
+      if (script.includes("frontmost")) {
+        const next = i < front.length ? front[i++] : front.at(-1);
+        if (next instanceof Error) throw next;
+        return next ?? "";
+      }
       return "";
     },
   });
@@ -62,11 +66,41 @@ describe("mac composer keys", () => {
 
   test("an osascript failure is a key send failure", async () => {
     const sender = createMacKeySender({
+      sleep: async () => {},
       exec: (args) => {
         if ((args[1] ?? "").includes("frontmost")) return "Cursor";
         throw new Error("not permitted");
       },
     });
     await expect(sender.paste()).rejects.toThrow("KEY_SEND_FAILED");
+  });
+
+  test("an empty or invalid frontmost list is not thrown as a raw osascript error", () => {
+    expect(readFrontmostName(() => { throw new Error("osascript: -1719"); })).toBeNull();
+    expect(readFrontmostName(() => "")).toBeNull();
+    expect(readFrontmostName(() => "Cursor\n")).toBe("Cursor");
+  });
+
+  test("activates first when frontmost cannot be read, then sends the key", async () => {
+    const missing = new Error("osascript failed: -1719");
+    const { calls, sender } = harness([missing, missing, missing, missing, missing, missing]);
+    await sender.paste();
+    expect(calls[0]?.[1]).toContain("frontmost");
+    expect(calls[1]?.[1]).toContain("activate");
+    expect(calls.at(-1)?.[1]).toBe(macKeyScript("V"));
+    expect(calls.some((c) => c[1] === macKeyScript("V"))).toBe(true);
+  });
+
+  test("a failed activate after an empty frontmost list is FOCUS_LOST, not a raw error", async () => {
+    const sender = createMacKeySender({
+      sleep: async () => {},
+      exec: (args) => {
+        const script = args[1] ?? "";
+        if (script.includes("frontmost")) throw new Error("osascript: -1719");
+        if (script.includes("activate")) throw new Error("osa failed");
+        return "";
+      },
+    });
+    await expect(sender.focusWindow()).rejects.toThrow("FOCUS_LOST");
   });
 });

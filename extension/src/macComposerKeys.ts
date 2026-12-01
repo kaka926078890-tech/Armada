@@ -3,12 +3,16 @@ import type { AskKey } from "./winComposerKeys";
 
 const FRONT = `tell application "System Events" to get name of first application process whose frontmost is true`;
 const ACTIVATE = `tell application "Cursor" to activate`;
+const FRONT_RETRIES = 5;
+const FRONT_RETRY_MS = 50;
 
 export type MacKeyDeps = {
   exec: (args: string[]) => string;
+  sleep?: (ms: number) => Promise<void>;
 };
 
 export type MacKeySender = {
+  focusWindow(): Promise<void>;
   paste(): Promise<void>;
   enter(): Promise<void>;
   key(token: AskKey): Promise<void>;
@@ -28,26 +32,52 @@ function defaultExec(args: string[]): string {
   return execFileSync("osascript", args, { encoding: "utf8", timeout: 8_000 });
 }
 
+function defaultSleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
 /**
- * Mac 上的系统按键。先确认 Cursor 在前台，再发真实按键。
+ * 读当前前台应用。列表为空或 osascript -1719 时返回 null，不把原始错误抛出去。
+ */
+export function readFrontmostName(exec: (args: string[]) => string): string | null {
+  try {
+    const name = exec(["-e", FRONT]).trim();
+    return name || null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Mac 上的系统按键。先把 Cursor 拉到前台，再发真实按键。
  * 续聊是 Command-V 和回车。问询是字母、Tab、Esc、回车。不打开 9222。
+ * 前台列表为空（AppleScript -1719）时，只要刚刚 activate 过就继续发键。
  */
 export function createMacKeySender(over: Partial<MacKeyDeps> = {}): MacKeySender {
   const exec = over.exec ?? defaultExec;
-
-  async function front(): Promise<string> {
-    return exec(["-e", FRONT]).trim();
-  }
+  const sleep = over.sleep ?? defaultSleep;
 
   async function ensure(): Promise<void> {
-    if ((await front()) === "Cursor") return;
-    exec(["-e", ACTIVATE]);
-    if ((await front()) !== "Cursor") throw new Error("FOCUS_LOST");
+    if (readFrontmostName(exec) === "Cursor") return;
+    try {
+      exec(["-e", ACTIVATE]);
+    } catch {
+      throw new Error("FOCUS_LOST");
+    }
+    let last: string | null = null;
+    for (let i = 0; i < FRONT_RETRIES; i++) {
+      await sleep(FRONT_RETRY_MS);
+      last = readFrontmostName(exec);
+      if (last === "Cursor") return;
+    }
+    // activate 之后前台列表仍为空：Cursor 已被要求到前台，继续发键。
+    if (last === null) return;
+    throw new Error("FOCUS_LOST");
   }
 
   async function send(script: string): Promise<void> {
-    await ensure();
     try {
+      await ensure();
       exec(["-e", script]);
     } catch (e) {
       if (e instanceof Error && e.message === "FOCUS_LOST") throw e;
@@ -56,6 +86,7 @@ export function createMacKeySender(over: Partial<MacKeyDeps> = {}): MacKeySender
   }
 
   return {
+    focusWindow: () => ensure(),
     paste: () => send(macKeyScript("V")),
     enter: () => send(macKeyScript("ENTER")),
     key: (token) => send(macKeyScript(token)),

@@ -5,7 +5,7 @@ import { join } from "path";
 import type { ConcurrencyLimits } from "../src/concurrency";
 import { createServer, type HubServer } from "../src/index";
 import { RELOAD_GRACE_MS } from "../src/registry";
-import { SILENT_RUNNING_MS } from "../src/runs";
+import { SILENT_RUNNING_MS, hasOpenToolUse } from "../src/runs";
 
 let hub: HubServer | null = null;
 afterEach(() => { hub?.stop(); hub = null; });
@@ -1066,7 +1066,7 @@ describe("Run dispatch", () => {
     expect(restored.status).toBe("error");
     expect(restored.end_reason).toBe("FOLLOWUP_NOT_STARTED");
     expect(restored.prompt).toBe("a");
-    expect(restored.alert_prompt).toBe("a");
+    expect(restored.alert_prompt).toBe("继续");
     ws.close();
   });
 
@@ -1207,7 +1207,7 @@ describe("Run dispatch", () => {
     ws.close();
   });
 
-  test("failed followup marks the card error and keeps the previous prompt", async () => {
+  test("failed followup marks the card error and keeps the failed sentence visible", async () => {
     const { ws, inbound, api } = await startWithExt({ os: "win32-x64" });
     const r = await api("/api/runs", { method: "POST", body: JSON.stringify({ machineId: "m-1", workspaceRoot: "/ws/a", prompt: "hello" }) });
     const { run } = await r.json() as any;
@@ -1233,7 +1233,7 @@ describe("Run dispatch", () => {
     expect(live.status).toBe("error");
     expect(live.end_reason).toBe("CDP_CALL_TIMEOUT");
     expect(live.prompt).toBe("hello");
-    expect(live.alert_prompt).toBe("hello");
+    expect(live.alert_prompt).toBe("下一轮");
     expect(live.conversation_id).toBe("cid-1");
     const events = (await (await api(`/api/runs/${run.id}/events`)).json()) as any[];
     expect(events.some((e) => e.hook_event_name === "beforeSubmitPrompt" && JSON.parse(e.payload).prompt === "下一轮")).toBe(false);
@@ -1951,6 +1951,7 @@ describe("run retry", () => {
     const failed = (await (await api(`/api/runs/${run.id}`)).json()) as any;
     expect(failed.status).toBe("error");
     expect(failed.prompt).toBe("第一句");
+    expect(failed.alert_prompt).toBe("刚被拒的这一句");
     inbound.length = 0;
     const retry = await api(`/api/runs/${run.id}/retry`, { method: "POST" });
     expect(retry.status).toBe(200);
@@ -2577,6 +2578,83 @@ describe("silent running sweep", () => {
     const after = (await (await api(`/api/runs/${run.id}`)).json()) as any;
     expect(after.status).toBe("running");
     ws.close();
+  });
+
+  test("an unfinished preToolUse is still activity and is not marked NO_ACTIVITY", async () => {
+    const { ws, api } = await startWithExt();
+    const r = await api("/api/runs", { method: "POST", body: JSON.stringify({ machineId: "m-1", workspaceRoot: "/ws/a", prompt: "查" }) });
+    const { run } = await r.json() as any;
+    const t0 = Date.now();
+    ws.send(JSON.stringify({ type: "run.ack", runId: run.id, status: "accepted" }));
+    ws.send(JSON.stringify({ type: "run.bound", runId: run.id, conversationId: "cid-1", promptMatch: true }));
+    ws.send(JSON.stringify({
+      type: "run.event", runId: run.id, source: "hook", hookEventName: "beforeSubmitPrompt",
+      payload: { prompt: "查", conversation_id: "cid-1", generation_id: "gen-live" },
+      ts: t0, seq: 1,
+    }));
+    ws.send(JSON.stringify({
+      type: "run.event", runId: run.id, source: "hook", hookEventName: "preToolUse",
+      payload: { tool_name: "Shell", bubble_id: "tool-1", conversation_id: "cid-1", generation_id: "gen-live" },
+      ts: t0 + 1_000, seq: 2,
+    }));
+    await new Promise((r2) => setTimeout(r2, 120));
+    hub!.runs.sweepTimeouts(t0 + SILENT_RUNNING_MS + 5_000);
+    const after = (await (await api(`/api/runs/${run.id}`)).json()) as any;
+    expect(after.status).toBe("running");
+    expect(after.end_reason).toBeFalsy();
+    ws.close();
+  });
+
+  test("a finished tool then several quiet minutes still becomes unknown", async () => {
+    const { ws, api } = await startWithExt();
+    const r = await api("/api/runs", { method: "POST", body: JSON.stringify({ machineId: "m-1", workspaceRoot: "/ws/a", prompt: "查完" }) });
+    const { run } = await r.json() as any;
+    const t0 = Date.now();
+    ws.send(JSON.stringify({ type: "run.ack", runId: run.id, status: "accepted" }));
+    ws.send(JSON.stringify({ type: "run.bound", runId: run.id, conversationId: "cid-1", promptMatch: true }));
+    ws.send(JSON.stringify({
+      type: "run.event", runId: run.id, source: "hook", hookEventName: "beforeSubmitPrompt",
+      payload: { prompt: "查完", conversation_id: "cid-1", generation_id: "gen-live" },
+      ts: t0, seq: 1,
+    }));
+    ws.send(JSON.stringify({
+      type: "run.event", runId: run.id, source: "hook", hookEventName: "preToolUse",
+      payload: { tool_name: "Shell", bubble_id: "tool-1", conversation_id: "cid-1", generation_id: "gen-live" },
+      ts: t0 + 1_000, seq: 2,
+    }));
+    ws.send(JSON.stringify({
+      type: "run.event", runId: run.id, source: "hook", hookEventName: "postToolUse",
+      payload: { tool_name: "Shell", bubble_id: "tool-1", duration_ms: 20, conversation_id: "cid-1", generation_id: "gen-live" },
+      ts: t0 + 2_000, seq: 3,
+    }));
+    await new Promise((r2) => setTimeout(r2, 120));
+    hub!.runs.sweepTimeouts(t0 + SILENT_RUNNING_MS + 5_000);
+    const after = (await (await api(`/api/runs/${run.id}`)).json()) as any;
+    expect(after.status).toBe("unknown");
+    expect(after.end_reason).toBe("NO_ACTIVITY");
+    ws.close();
+  });
+});
+
+describe("hasOpenToolUse", () => {
+  test("pairs bubble ids and treats unmatched preToolUse as open", () => {
+    expect(hasOpenToolUse([])).toBe(false);
+    expect(hasOpenToolUse([
+      { hook_event_name: "preToolUse", payload: { tool_name: "Shell", bubble_id: "a" } },
+    ])).toBe(true);
+    expect(hasOpenToolUse([
+      { hook_event_name: "preToolUse", payload: JSON.stringify({ tool_name: "Shell", bubble_id: "a" }) },
+      { hook_event_name: "postToolUse", payload: JSON.stringify({ tool_name: "Shell", bubble_id: "a" }) },
+    ])).toBe(false);
+    expect(hasOpenToolUse([
+      { hook_event_name: "preToolUse", payload: { bubble_id: "a" } },
+      { hook_event_name: "preToolUse", payload: { bubble_id: "b" } },
+      { hook_event_name: "postToolUse", payload: { bubble_id: "b" } },
+    ])).toBe(true);
+    expect(hasOpenToolUse([
+      { hook_event_name: "preToolUse", payload: { tool_name: "Shell" } },
+      { hook_event_name: "postToolUseFailure", payload: { tool_name: "Shell" } },
+    ])).toBe(false);
   });
 });
 

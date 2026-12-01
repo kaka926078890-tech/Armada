@@ -410,7 +410,7 @@ export function activate(context: vscode.ExtensionContext): void {
               writeText: (text) => vscode.env.clipboard.writeText(text),
               writeImage: (bytes, mime) => writer.write(bytes, mime),
               readFile: (path) => readFileSync(path),
-              ...(process.platform === "win32" ? { focusWindow: () => keys.focusWindow() } : {}),
+              focusWindow: () => keys.focusWindow(),
               paste: () => keys.paste(),
               enter: () => keys.enter(),
               sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
@@ -443,7 +443,7 @@ export function activate(context: vscode.ExtensionContext): void {
             return await submitAskByKeys({
               executeCommand: (command, ...cmdArgs) => Promise.resolve(vscode.commands.executeCommand(command, ...cmdArgs)),
               writeText: (text) => vscode.env.clipboard.writeText(text),
-              ...(process.platform === "win32" ? { focusWindow: () => keys.focusWindow() } : {}),
+              focusWindow: () => keys.focusWindow(),
               paste: () => keys.paste(),
               key: (token) => keys.key(token),
               sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
