@@ -340,7 +340,6 @@ export function activate(context: vscode.ExtensionContext): void {
   });
 
   const executor = new Executor({
-    globalState: context.globalState,
     cdpLockPath,
     send: (m) => { log(`=> ${JSON.stringify(m)}`); core.enqueue(m); },
     addPending: (run) => {

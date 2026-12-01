@@ -76,10 +76,6 @@ export class CancelWatcher {
 }
 
 export interface ExecutorDeps {
-  globalState: {
-    get<T>(key: string, defaultValue?: T): T | undefined;
-    update(key: string, value: unknown): Thenable<void> | Promise<void>;
-  };
   send: (msg: object) => void;
   sleep?: (ms: number) => Promise<void>;
   now?: () => number;
@@ -291,10 +287,6 @@ export class Executor {
     }
   }
 
-  private authorizedWorkspaces(): string[] {
-    return this.deps.globalState.get<string[]>("armada.authorizedWorkspaces", []) ?? [];
-  }
-
   private acquireInjectLock() {
     return acquireCdpLock({
       lockPath: this.deps.cdpLockPath ?? join(homedir(), ".cursor", "armada", "cdp.lock"),
@@ -343,16 +335,6 @@ export class Executor {
     if (!workspacePathIn(msg.workspaceRoot, folders)) {
       this.deps.send({ type: "run.ack", runId: msg.runId, status: "rejected", reason: "WRONG_WINDOW" });
       return;
-    }
-    if (!workspacePathIn(msg.workspaceRoot, this.authorizedWorkspaces())) {
-      const choice = await vscode.window.showInformationMessage(
-        `Armada 请求向工作区 ${msg.workspaceRoot} 注入任务`, { modal: true }, "允许", "拒绝",
-      );
-      if (choice !== "允许") {
-        this.deps.send({ type: "run.ack", runId: msg.runId, status: "rejected", reason: "NOT_AUTHORIZED" });
-        return;
-      }
-      await this.deps.globalState.update("armada.authorizedWorkspaces", [...this.authorizedWorkspaces(), msg.workspaceRoot]);
     }
     const priorCancel = this.injectCancelled(msg.runId);
     const lock = await this.acquireInjectLock();

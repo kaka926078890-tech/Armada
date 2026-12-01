@@ -7,6 +7,7 @@ const clipboardWrites: string[] = [];
 const commands: string[] = [];
 const commandArgs: unknown[][] = [];
 const spawned: { cmd: string; args: string[] }[] = [];
+const infoPrompts: string[] = [];
 let workspaceFolderPaths = ["/ws/a"];
 
 mock.module("vscode", () => ({
@@ -15,7 +16,12 @@ mock.module("vscode", () => ({
       return workspaceFolderPaths.map((fsPath) => ({ uri: { fsPath } }));
     },
   },
-  window: { showInformationMessage: async () => "允许" },
+  window: {
+    showInformationMessage: async (message: string) => {
+      infoPrompts.push(message);
+      return "拒绝";
+    },
+  },
   commands: { executeCommand: async (cmd: string, ...args: unknown[]) => { commands.push(cmd); commandArgs.push(args); } },
   env: { clipboard: { writeText: async (t: string) => { clipboardWrites.push(t); } } },
   Uri: { file: (p: string) => ({ fsPath: p, scheme: "file" }) },
@@ -31,15 +37,12 @@ function makeExec(over: Partial<ConstructorParameters<typeof Executor>[0]> = {})
   commands.length = 0;
   commandArgs.length = 0;
   spawned.length = 0;
+  infoPrompts.length = 0;
   workspaceFolderPaths = ["/ws/a"];
   const acks: Record<string, unknown>[] = [];
   const lockPath = join(mkdtempSync(join(tmpdir(), "armada-exec-")), "cdp.lock");
   const armadaHome = mkdtempSync(join(tmpdir(), "armada-home-"));
   const ex = new Executor({
-    globalState: {
-      get: (_k, d) => (d !== undefined ? ["/ws/a"] : ["/ws/a"]) as never,
-      update: async () => {},
-    },
     send: (m) => { acks.push(m as Record<string, unknown>); },
     sleep: async () => {},
     cdpLockPath: lockPath,
@@ -286,10 +289,6 @@ describe("Executor image path", () => {
     const root = mkdtempSync(join(tmpdir(), "armada-inbox-run-"));
     const needles: string[][] = [];
     const { ex } = makeExec({
-      globalState: {
-        get: () => [root] as never,
-        update: async () => {},
-      },
       fetchBlob: async () => ({ bytes: Buffer.from("same"), mime: "text/markdown" }),
       autoSubmitFileMentions: async (_ws: string, names: string[]) => {
         needles.push(names);
@@ -359,6 +358,13 @@ describe("Executor image path", () => {
     await ex.startRun({ runId: "r1", workspaceRoot: "/ws/a", prompt: "第一行\n第二行" });
     const textBeats = acks.filter((m) => m.type === "run.progress" && m.phase === "text");
     expect(textBeats).toHaveLength(2);
+    expect(acks.at(-1)).toEqual({ type: "run.ack", runId: "r1", status: "accepted" });
+  });
+
+  test("an open workspace is injected without an allow dialog", async () => {
+    const { ex, acks } = makeExec({ autoSubmit: async () => true });
+    await ex.startRun({ runId: "r1", workspaceRoot: "/ws/a", prompt: "hello" });
+    expect(infoPrompts).toEqual([]);
     expect(acks.at(-1)).toEqual({ type: "run.ack", runId: "r1", status: "accepted" });
   });
 
@@ -645,7 +651,6 @@ describe("Executor dirty composer", () => {
     const root = mkdtempSync(join(tmpdir(), "armada-ws-"));
     let seen: { prompt: string; path?: string } | undefined;
     const { ex, acks } = makeExec({
-      globalState: { get: () => [root] as never, update: async () => {} },
       probeCdp: async () => ({ ok: false, reason: "CDP_UNREACHABLE" }),
       fetchBlob: async () => ({ bytes: Buffer.from("png"), mime: "image/png" }),
       commandSubmit: async (prompt, opts) => {
@@ -997,7 +1002,6 @@ describe("CancelWatcher injection identity", () => {
       imagePaste: true,
       fetchBlob: async () => ({ bytes: Buffer.from("x"), mime: "image/jpeg" }),
       autoSubmitImages: (ws, prompt, steps, auto) => paster(ws, prompt, steps, async () => {}, auto),
-      globalState: { get: () => [root] as never, update: async () => {} },
     });
     const previousFolders = workspaceFolderPaths.slice();
     workspaceFolderPaths = [root];
