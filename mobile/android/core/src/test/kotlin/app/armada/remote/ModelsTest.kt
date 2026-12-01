@@ -20,6 +20,15 @@ class ModelsTest {
     )
 
     @Test
+    fun reloadNoticeHidesJsonNull() {
+        assertEquals(null, visibleReloadNotice(null))
+        assertEquals(null, visibleReloadNotice(""))
+        assertEquals(null, visibleReloadNotice("  "))
+        assertEquals(null, visibleReloadNotice("null"))
+        assertEquals("扩展包还没有", visibleReloadNotice(" 扩展包还没有 "))
+    }
+
+    @Test
     fun columnsMatchIos() {
         assertEquals(BoardColumn.Waiting, BoardColumn.column("queued"))
         assertEquals(BoardColumn.Running, BoardColumn.column("running"))

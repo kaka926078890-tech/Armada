@@ -204,7 +204,7 @@ describe("App UI density is one scale", () => {
     const nav = android.slice(android.indexOf("fun IosNavBar"), android.indexOf("fun GroupedSection"));
     expect(client).toContain("withContext(Dispatchers.IO)");
     expect(client).toMatch(/private suspend fun send\(/);
-    expect(nav).toContain("weight(1f)");
+    expect(nav).toContain("sideCap");
     expect(nav).toContain("TextOverflow.Ellipsis");
     expect(nav).not.toContain("padding(horizontal = 72.dp)");
     expect(workspace).toContain("NavAction(\"派发\"");

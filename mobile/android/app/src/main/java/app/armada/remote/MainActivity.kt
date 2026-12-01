@@ -327,12 +327,12 @@ fun FleetScreen(vm: SessionVm, state: UiState, onOpen: (WorkspaceDto) -> Unit, o
                     )
                 }
             }
-            state.cursorReload?.notice?.takeIf { it.isNotBlank() }?.let { notice ->
+            visibleReloadNotice(state.cursorReload?.notice)?.let { notice ->
                 item {
                     Text(
                         notice,
                         modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
-                        color = MaterialTheme.colorScheme.tertiary,
+                        color = LocalIosPalette.current.orange,
                     )
                 }
             }

@@ -46,6 +46,7 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -168,53 +169,41 @@ fun IosNavBar(
     largeTitle: Boolean = false,
 ) {
     Column(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.background)) {
-        Row(
-            Modifier
-                .fillMaxWidth()
-                .height(46.dp)
-                .padding(horizontal = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
-                if (leading != null) {
+        Layout(
+            modifier = Modifier.fillMaxWidth().height(46.dp).padding(horizontal = 8.dp),
+            content = {
+                Box(contentAlignment = Alignment.CenterStart) {
+                    if (leading != null) NavBarLabel(leading)
+                }
+                if (!largeTitle) {
                     Text(
-                        leading.title,
-                        color = if (leading.enabled) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f),
-                        modifier = Modifier
-                            .clickable(enabled = leading.enabled, onClick = leading.onClick)
-                            .padding(horizontal = 8.dp, vertical = 10.dp),
+                        title,
+                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold, fontSize = 16.sp),
                         maxLines = 1,
+                        softWrap = false,
                         overflow = TextOverflow.Ellipsis,
+                        textAlign = TextAlign.Center,
                     )
+                } else {
+                    Spacer(Modifier.size(0.dp))
                 }
-            }
-            if (!largeTitle) {
-                Text(
-                    title,
-                    modifier = Modifier.weight(1.6f),
-                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold, fontSize = 16.sp),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    textAlign = TextAlign.Center,
-                )
-            } else {
-                Spacer(Modifier.weight(0.2f))
-            }
-            Row(
-                Modifier.weight(1f),
-                horizontalArrangement = Arrangement.End,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                trailing.forEach { action ->
-                    Text(
-                        action.title,
-                        color = if (action.enabled) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f),
-                        modifier = Modifier
-                            .clickable(enabled = action.enabled, onClick = action.onClick)
-                            .padding(horizontal = 8.dp, vertical = 10.dp),
-                        maxLines = 1,
-                    )
+                Row(horizontalArrangement = Arrangement.End, verticalAlignment = Alignment.CenterVertically) {
+                    trailing.forEach { NavBarLabel(it) }
                 }
+            },
+        ) { measurables, constraints ->
+            val height = constraints.maxHeight
+            val loose = constraints.copy(minWidth = 0, minHeight = 0, maxHeight = height)
+            val titleFloor = constraints.maxWidth / 4
+            val sideCap = ((constraints.maxWidth - titleFloor) / 2).coerceAtLeast(0)
+            val leadingPlaceable = measurables[0].measure(loose.copy(maxWidth = sideCap))
+            val trailingPlaceable = measurables[2].measure(loose.copy(maxWidth = sideCap))
+            val side = maxOf(leadingPlaceable.width, trailingPlaceable.width)
+            val titlePlaceable = measurables[1].measure(loose.copy(maxWidth = (constraints.maxWidth - side * 2).coerceAtLeast(0)))
+            layout(constraints.maxWidth, height) {
+                leadingPlaceable.placeRelative(0, (height - leadingPlaceable.height) / 2)
+                trailingPlaceable.placeRelative(constraints.maxWidth - trailingPlaceable.width, (height - trailingPlaceable.height) / 2)
+                titlePlaceable.placeRelative((constraints.maxWidth - titlePlaceable.width) / 2, (height - titlePlaceable.height) / 2)
             }
         }
         if (largeTitle) {
@@ -229,6 +218,20 @@ fun IosNavBar(
             )
         }
     }
+}
+
+@Composable
+private fun NavBarLabel(action: NavAction) {
+    Text(
+        action.title,
+        color = if (action.enabled) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f),
+        modifier = Modifier
+            .clickable(enabled = action.enabled, onClick = action.onClick)
+            .padding(horizontal = 8.dp, vertical = 10.dp),
+        maxLines = 1,
+        softWrap = false,
+        overflow = TextOverflow.Ellipsis,
+    )
 }
 
 @Composable

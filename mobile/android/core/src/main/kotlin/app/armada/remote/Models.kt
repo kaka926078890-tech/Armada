@@ -27,6 +27,13 @@ data class CursorReloadDto(
     val notice: String? = null,
 )
 
+/** 中台没有提示时这个字段是 JSON null。org.json 会把它读成字符串 "null"。 */
+fun visibleReloadNotice(notice: String?): String? {
+    val text = notice?.trim().orEmpty()
+    if (text.isEmpty() || text == "null") return null
+    return text
+}
+
 data class PromptSnippet(
     val id: String,
     val title: String,
