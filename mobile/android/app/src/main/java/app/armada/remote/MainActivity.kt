@@ -63,7 +63,6 @@ import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material3.Text
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.Switch
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
@@ -862,7 +861,7 @@ fun DispatchSheet(vm: SessionVm, workspace: WorkspaceDto, followupRunId: String?
     var modelId by remember { mutableStateOf("") }
     var modelMenu by remember { mutableStateOf(false) }
     var paramValues by remember { mutableStateOf(mapOf<String, String>()) }
-    var openParam by remember { mutableStateOf<String?>(null) }
+    var modelPanel by remember { mutableStateOf("root") }
     var blobsAvailable by remember { mutableStateOf(true) }
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
@@ -967,52 +966,6 @@ fun DispatchSheet(vm: SessionVm, workspace: WorkspaceDto, followupRunId: String?
             }
             err?.let { GroupedSection { Text(it, color = StatusRed, modifier = Modifier.padding(16.dp)) } }
             speechErr?.let { GroupedSection { Text(it, color = StatusRed, modifier = Modifier.padding(16.dp)) } }
-            if (models.isNotEmpty()) {
-                GroupedSection {
-                    Box(Modifier.fillMaxWidth().padding(horizontal = 8.dp)) {
-                        TextButton(onClick = { modelMenu = true }) {
-                            Text(models.firstOrNull { it.id == pickedModel }?.label ?: "当前模型")
-                        }
-                        DropdownMenu(expanded = modelMenu, onDismissRequest = { modelMenu = false }) {
-                            DropdownMenuItem(text = { Text("当前模型") }, onClick = { modelId = ""; paramValues = emptyMap(); modelMenu = false })
-                            models.forEach { item ->
-                                DropdownMenuItem(text = { Text(item.label) }, onClick = { modelId = item.id; paramValues = emptyMap(); modelMenu = false })
-                            }
-                        }
-                    }
-                    models.firstOrNull { it.id == pickedModel }?.params?.forEach { param ->
-                        GroupedDivider()
-                        val value = paramValues[param.id] ?: param.defaultValue
-                        if (param.kind == "toggle") {
-                            Row(
-                                Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
-                            ) {
-                                Text(param.label)
-                                Switch(
-                                    checked = value == "true",
-                                    onCheckedChange = { paramValues = paramValues + (param.id to if (it) "true" else "false") },
-                                )
-                            }
-                        } else {
-                            Box(Modifier.fillMaxWidth().padding(horizontal = 8.dp)) {
-                                TextButton(onClick = { openParam = param.id }) {
-                                    Text("${param.label}  ${param.options.firstOrNull { it.value == value }?.label ?: value}")
-                                }
-                                DropdownMenu(expanded = openParam == param.id, onDismissRequest = { openParam = null }) {
-                                    param.options.forEach { option ->
-                                        DropdownMenuItem(text = { Text(option.label) }, onClick = {
-                                            paramValues = paramValues + (param.id to option.value)
-                                            openParam = null
-                                        })
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
             GroupedSection(header = if (live.machineName.isEmpty()) live.label else "${live.machineName} · ${live.label}") {
                 Text(live.workspaceRoot, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(16.dp))
                 if (followupRunId != null) {
@@ -1113,6 +1066,58 @@ fun DispatchSheet(vm: SessionVm, workspace: WorkspaceDto, followupRunId: String?
                 if (sending) return@ComposerBar
                 if (chatgptTextOnly) err = operatorMessage("CHATGPT_TEXT_ONLY")
                 else addClipboard()
+            },
+            showModel = models.isNotEmpty(),
+            modelSlot = {
+                if (models.isNotEmpty()) {
+                    val picked = models.firstOrNull { it.id == pickedModel }
+                    Box {
+                        TextButton(onClick = { modelPanel = "root"; modelMenu = true }) {
+                            Text(modelChipLabel(models, pickedModel, paramValues))
+                        }
+                        DropdownMenu(expanded = modelMenu, onDismissRequest = { modelMenu = false; modelPanel = "root" }) {
+                            if (modelPanel == "root") {
+                                picked?.params?.forEach { param ->
+                                    val value = paramValues[param.id] ?: param.defaultValue
+                                    if (param.kind == "toggle") {
+                                        DropdownMenuItem(
+                                            text = { Text(param.label) },
+                                            trailingIcon = {
+                                                Text(if (value == "true") "开" else "关")
+                                            },
+                                            onClick = { paramValues = paramValues + (param.id to if (value == "true") "false" else "true") },
+                                        )
+                                    } else {
+                                        val shown = param.options.firstOrNull { it.value == value }?.label ?: value
+                                        DropdownMenuItem(
+                                            text = { Text("${param.label}    $shown") },
+                                            onClick = { modelPanel = param.id },
+                                        )
+                                    }
+                                }
+                                DropdownMenuItem(
+                                    text = { Text("Model    ${picked?.label ?: "当前模型"}") },
+                                    onClick = { modelPanel = "model" },
+                                )
+                            } else if (modelPanel == "model") {
+                                DropdownMenuItem(text = { Text("返回") }, onClick = { modelPanel = "root" })
+                                DropdownMenuItem(text = { Text("当前模型") }, onClick = { modelId = ""; paramValues = emptyMap(); modelPanel = "root" })
+                                models.forEach { item ->
+                                    DropdownMenuItem(text = { Text(item.label) }, onClick = { modelId = item.id; paramValues = emptyMap(); modelPanel = "root" })
+                                }
+                            } else {
+                                val param = picked?.params?.firstOrNull { it.id == modelPanel }
+                                DropdownMenuItem(text = { Text("返回") }, onClick = { modelPanel = "root" })
+                                param?.options?.forEach { option ->
+                                    DropdownMenuItem(text = { Text(option.label) }, onClick = {
+                                        paramValues = paramValues + (param.id to option.value)
+                                        modelPanel = "root"
+                                    })
+                                }
+                            }
+                        }
+                    }
+                }
             },
         )
     }

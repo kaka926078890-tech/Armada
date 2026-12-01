@@ -24,6 +24,23 @@ data class CursorModelDto(
     val params: List<CursorModelParam> = emptyList(),
 )
 
+private val modelEffortIds = setOf("reasoning_effort", "effort", "reasoning")
+
+fun modelChipLabel(models: List<CursorModelDto>, modelId: String, values: Map<String, String>): String {
+    val model = models.firstOrNull { it.id == modelId } ?: return "当前模型"
+    val parts = mutableListOf(model.label)
+    for (param in model.params) {
+        if (param.id !in modelEffortIds) continue
+        val value = values[param.id] ?: param.defaultValue
+        param.options.firstOrNull { it.value == value }?.label?.let { parts += it }
+    }
+    val fast = model.params.firstOrNull { it.id == "fast" }
+    if (fast != null && (values[fast.id] ?: fast.defaultValue) == "true") {
+        parts += fast.options.firstOrNull { it.value == "true" }?.label ?: "Fast"
+    }
+    return parts.joinToString(" ")
+}
+
 data class WorkspaceDto(
     val workspaceId: String,
     val machineId: String,

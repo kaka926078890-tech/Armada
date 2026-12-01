@@ -66,6 +66,16 @@ function rowClass(extra = "") {
   return `flex h-9 w-full items-center justify-between gap-3 rounded-md px-2 text-left text-[13px] hover:bg-muted ${extra}`;
 }
 
+let menuActedAt = 0;
+function press(event: { preventDefault: () => void; stopPropagation: () => void }, run: () => void) {
+  event.preventDefault();
+  event.stopPropagation();
+  const now = Date.now();
+  if (now - menuActedAt < 350) return;
+  menuActedAt = now;
+  run();
+}
+
 export function ModelChoice({
   models,
   modelId,
@@ -132,7 +142,8 @@ export function ModelChoice({
       ref={menuRef}
       role="menu"
       aria-label="模型"
-      className="fixed z-[70] w-60 rounded-xl border border-border bg-popover p-1 text-popover-foreground shadow-lg"
+      data-model-menu=""
+      className="pointer-events-auto fixed z-[80] w-60 rounded-xl border border-border bg-popover p-1 text-popover-foreground shadow-lg"
       style={box.above
         ? { left: box.left, top: box.top, transform: "translateY(-100%)" }
         : { left: box.left, top: box.top }}
@@ -147,14 +158,15 @@ export function ModelChoice({
                 role="switch"
                 aria-label={param.label}
                 aria-checked={paramValue(param) === "true"}
-                onClick={() => onValue(param.id, paramValue(param) === "true" ? "false" : "true")}
+                onPointerDown={(event) => press(event, () => onValue(param.id, paramValue(param) === "true" ? "false" : "true"))}
+                onClick={(event) => press(event, () => onValue(param.id, paramValue(param) === "true" ? "false" : "true"))}
                 className={`relative h-5 w-9 shrink-0 rounded-full transition-colors ${paramValue(param) === "true" ? "bg-foreground" : "bg-muted-foreground/30"}`}
               >
                 <span className={`absolute top-0.5 size-4 rounded-full bg-background shadow ${paramValue(param) === "true" ? "left-4" : "left-0.5"}`} />
               </button>
             </div>
           ) : (
-            <button key={param.id} type="button" className={rowClass()} onClick={() => setPanel(param.id)}>
+            <button key={param.id} type="button" className={rowClass()} onPointerDown={(event) => press(event, () => setPanel(param.id))} onClick={(event) => press(event, () => setPanel(param.id))}>
               <span>{param.label}</span>
               <span className="flex items-center gap-1 text-muted-foreground">
                 {paramLabel(param)}
@@ -163,7 +175,7 @@ export function ModelChoice({
             </button>
           ))}
           {params.length > 0 && <div className="my-1 h-px bg-border" />}
-          <button type="button" className={rowClass()} onClick={() => setPanel("model")}>
+          <button type="button" className={rowClass()} onPointerDown={(event) => press(event, () => setPanel("model"))} onClick={(event) => press(event, () => setPanel("model"))}>
             <span>Model</span>
             <span className="flex items-center gap-1 text-muted-foreground">
               {model?.label ?? "当前模型"}
@@ -229,11 +241,11 @@ function OptionList({
 }) {
   return (
     <div className="max-h-64 overflow-y-auto">
-      <button type="button" className={rowClass("text-muted-foreground")} onClick={onBack}>
+      <button type="button" className={rowClass("text-muted-foreground")} onPointerDown={(event) => press(event, onBack)} onClick={(event) => press(event, onBack)}>
         <span className="flex items-center gap-1"><span className="rotate-180"><Chevron /></span>{title}</span>
       </button>
       {options.map((option) => (
-        <button key={option.value || "current"} type="button" className={rowClass()} onClick={() => onPick(option.value)}>
+        <button key={option.value || "current"} type="button" className={rowClass()} onPointerDown={(event) => press(event, () => onPick(option.value))} onClick={(event) => press(event, () => onPick(option.value))}>
           <span className="truncate">{option.label}</span>
           {option.value === selected ? <Check /> : <span className="size-3.5" />}
         </button>

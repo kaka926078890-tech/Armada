@@ -170,7 +170,7 @@ data class NavAction(val title: String, val enabled: Boolean = true, val onClick
 
 data class SwipeAction(val label: String, val color: Color, val onClick: () -> Unit)
 
-enum class IosIcon { Mic, Stop, ArrowUp, Copy, Unread, Eye, EyeSlash, Check, Hourglass, Photo }
+enum class IosIcon { Mic, Stop, ArrowUp, Copy, Unread, Eye, EyeSlash, Check, Hourglass, Photo, Paperclip }
 
 @Composable
 fun IosNavBar(
@@ -397,6 +397,8 @@ fun ComposerBar(
     onPhoto: () -> Unit = {},
     onPhotoLong: (() -> Unit)? = null,
     onPasteImage: (() -> Boolean)? = null,
+    showModel: Boolean = false,
+    modelSlot: @Composable () -> Unit = {},
 ) {
     Row(
         Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
@@ -412,28 +414,14 @@ fun ComposerBar(
         ) {
             IosGlyph(if (listening) IosIcon.Stop else IosIcon.Mic, Modifier.size(22.dp), MaterialTheme.colorScheme.onSurface)
         }
-        if (photoVisible) {
-            Box(
-                Modifier
-                    .size(32.dp)
-                    .alpha(if (photoEnabled) 1f else 0.4f)
-                    .combinedClickable(
-                        onClick = { if (photoEnabled) onPhoto() else onPhoto() },
-                        onLongClick = { onPhotoLong?.invoke() },
-                    ),
-                contentAlignment = Alignment.Center,
-            ) {
-                IosGlyph(IosIcon.Photo, Modifier.size(22.dp), MaterialTheme.colorScheme.onSurface)
-            }
-        }
-        Box(
+        Column(
             Modifier
                 .weight(1f)
-                .heightIn(min = 36.dp, max = 144.dp)
+                .heightIn(min = 36.dp, max = 180.dp)
                 .clip(RoundedCornerShape(10.dp))
                 .background(LocalIosFill.current)
                 .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(10.dp))
-                .padding(horizontal = 12.dp),
+                .padding(horizontal = 8.dp, vertical = 6.dp),
         ) {
             ComposerTextField(
                 value = value,
@@ -442,6 +430,25 @@ fun ComposerBar(
                 onPasteImage = onPasteImage,
                 modifier = Modifier.fillMaxWidth(),
             )
+            if (showModel || photoVisible) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Box(Modifier.weight(1f)) { if (showModel) modelSlot() }
+                    if (photoVisible) {
+                        Box(
+                            Modifier
+                                .size(28.dp)
+                                .alpha(if (photoEnabled) 1f else 0.4f)
+                                .combinedClickable(
+                                    onClick = { onPhoto() },
+                                    onLongClick = { onPhotoLong?.invoke() },
+                                ),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            IosGlyph(IosIcon.Paperclip, Modifier.size(18.dp), MaterialTheme.colorScheme.onSurface)
+                        }
+                    }
+                }
+            }
         }
         Box(
             Modifier
@@ -751,6 +758,18 @@ fun IosGlyph(icon: IosIcon, modifier: Modifier = Modifier, tint: Color = Color.U
                     lineTo(w * 0.78f, h * 0.28f)
                 }
                 drawPath(path, c, style = stroke)
+            }
+            IosIcon.Paperclip -> {
+                val clip = Path().apply {
+                    moveTo(w * 0.62f, h * 0.28f)
+                    cubicTo(w * 0.78f, h * 0.28f, w * 0.86f, h * 0.42f, w * 0.78f, h * 0.58f)
+                    lineTo(w * 0.42f, h * 0.86f)
+                    cubicTo(w * 0.28f, h * 0.98f, w * 0.12f, h * 0.86f, w * 0.16f, h * 0.70f)
+                    lineTo(w * 0.52f, h * 0.34f)
+                    cubicTo(w * 0.60f, h * 0.24f, w * 0.74f, h * 0.30f, w * 0.70f, h * 0.42f)
+                    lineTo(w * 0.40f, h * 0.72f)
+                }
+                drawPath(clip, c, style = stroke)
             }
             IosIcon.Photo -> {
                 drawRoundRect(

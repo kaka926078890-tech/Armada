@@ -772,7 +772,7 @@ export default function RunDetail({
               }}
               rows={3}
               placeholder={run.pending_ask ? (run.pending_ask.kind === "plan" ? "请先点上方 Build…" : "请先回答上方选择题…") : "接着说。Enter 发送，Shift+Enter 换行"}
-              className="followup-input min-w-0 w-full min-h-[4.5rem] max-h-48 resize-y border-0 bg-transparent shadow-none focus-visible:border-transparent focus-visible:ring-0"
+              className="composer-input followup-input min-w-0 w-full min-h-[4.5rem] max-h-48 overflow-x-hidden overflow-y-auto resize-none border-0 bg-transparent shadow-none focus-visible:border-transparent focus-visible:ring-0"
             />
             <div className="flex items-center justify-between gap-2 px-2 pb-2">
               <ModelChoice

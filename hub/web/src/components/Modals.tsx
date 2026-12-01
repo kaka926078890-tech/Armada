@@ -108,7 +108,15 @@ export function DispatchModal({
 
   return (
     <Dialog open onOpenChange={(open) => { if (!open) onClose(); }}>
-      <DialogContent className="sm:max-w-[32rem] min-w-0 gap-3 max-h-[min(90dvh,calc(100vh-2rem))] overflow-x-hidden overflow-y-auto" showCloseButton={false} onClick={(e) => e.stopPropagation()}>
+      <DialogContent className="sm:max-w-[32rem] min-w-0 gap-3 max-h-[min(90dvh,calc(100vh-2rem))] overflow-x-hidden overflow-y-auto" showCloseButton={false} onClick={(e) => e.stopPropagation()}
+        onPointerDownOutside={(event) => {
+          const target = event.detail.originalEvent.target;
+          if (target instanceof Element && target.closest("[data-model-menu]")) event.preventDefault();
+        }}
+        onInteractOutside={(event) => {
+          const target = event.detail.originalEvent.target;
+          if (target instanceof Element && target.closest("[data-model-menu]")) event.preventDefault();
+        }}>
         <DialogHeader>
           <DialogTitle className={UI_TYPE}>派发任务</DialogTitle>
         </DialogHeader>
@@ -165,7 +173,7 @@ export function DispatchModal({
           )}
           <Textarea ref={promptRef} defaultValue="" onChange={(e) => setPrompt(e.target.value)} rows={8}
             placeholder={DISPATCH_SEND_PLACEHOLDER}
-            className="w-full min-h-[8rem] max-h-[min(12rem,40vh)] overflow-y-auto resize-y field-sizing-fixed border-0 bg-transparent shadow-none focus-visible:border-transparent focus-visible:ring-0"
+            className="composer-input w-full min-h-[8rem] max-h-[min(12rem,40vh)] overflow-x-hidden overflow-y-auto resize-none field-sizing-fixed border-0 bg-transparent shadow-none focus-visible:border-transparent focus-visible:ring-0"
             style={{ fieldSizing: "fixed" }}
             onBlur={(e) => {
               const el = e.currentTarget;

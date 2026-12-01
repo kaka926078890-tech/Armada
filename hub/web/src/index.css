@@ -160,6 +160,16 @@ html[data-theme="light"] {
   width: 0;
   height: 0;
 }
+.composer-input {
+  overflow-x: hidden;
+  resize: none;
+  scrollbar-width: none;
+}
+.composer-input::-webkit-scrollbar {
+  display: none;
+  width: 0;
+  height: 0;
+}
 .followup-input {
   field-sizing: fixed;
   min-width: 0;

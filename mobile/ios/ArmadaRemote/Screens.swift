@@ -1034,6 +1034,8 @@ struct ComposerBar: View {
     var onPhotoDisabled: () -> Void
     var onSend: () -> Void
     var onPasteImage: ((Data) -> Void)? = nil
+    var modelLabel: String? = nil
+    var onModel: (() -> Void)? = nil
 
     var body: some View {
         HStack(alignment: .bottom, spacing: 8) {
@@ -1044,34 +1046,60 @@ struct ComposerBar: View {
             }
             .buttonStyle(.plain)
             .disabled(sending)
-            if photoVisible {
-                if photoEnabled {
-                    PhotosPicker(selection: $pickerItems, maxSelectionCount: max(0, maxPick), matching: .images) {
-                        Image(systemName: "photo")
-                            .font(.subheadline.weight(.semibold))
-                            .frame(width: 32, height: 32)
+            VStack(alignment: .leading, spacing: 6) {
+                ComposerField(text: $text, placeholder: "输入提示词", enabled: !listening && !sending, onPasteImage: onPasteImage)
+                    .fixedSize(horizontal: false, vertical: true)
+                if modelLabel != nil || photoVisible {
+                HStack(spacing: 6) {
+                    if let modelLabel, let onModel {
+                        Button(action: onModel) {
+                            HStack(spacing: 4) {
+                                Text(modelLabel)
+                                Image(systemName: "chevron.down")
+                                    .font(.caption2.weight(.semibold))
+                            }
+                            .font(.caption)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 4)
+                            .background(Color.primary.opacity(0.06), in: Capsule())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("模型")
                     }
-                    .buttonStyle(.plain)
-                    .disabled(sending)
-                } else {
-                    Button(action: onPhotoDisabled) {
-                        Image(systemName: "photo")
-                            .font(.subheadline.weight(.semibold))
-                            .frame(width: 32, height: 32)
-                            .opacity(0.4)
+                    Spacer(minLength: 0)
+                    if photoVisible {
+                        if photoEnabled {
+                            PhotosPicker(selection: $pickerItems, maxSelectionCount: max(0, maxPick), matching: .images) {
+                                Image(systemName: "paperclip")
+                                    .font(.subheadline.weight(.semibold))
+                                    .frame(width: 28, height: 28)
+                            }
+                            .buttonStyle(.plain)
+                            .disabled(sending)
+                            .accessibilityLabel("添加文件")
+                        } else {
+                            Button(action: onPhotoDisabled) {
+                                Image(systemName: "paperclip")
+                                    .font(.subheadline.weight(.semibold))
+                                    .frame(width: 28, height: 28)
+                                    .opacity(0.4)
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("添加文件")
+                        }
                     }
-                    .buttonStyle(.plain)
+                }
                 }
             }
-            ComposerField(text: $text, placeholder: "输入提示词", enabled: !listening && !sending, onPasteImage: onPasteImage)
-                .padding(.horizontal, 8)
-                .frame(minHeight: 36, maxHeight: 132)
-                .fixedSize(horizontal: false, vertical: true)
-                .background(hub.muted, in: RoundedRectangle(cornerRadius: Hub.radius, style: .continuous))
-                .overlay {
-                    RoundedRectangle(cornerRadius: Hub.radius, style: .continuous)
-                        .strokeBorder(hub.border, lineWidth: 1)
-                }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 6)
+            .frame(minHeight: 36, maxHeight: 160)
+            .background(hub.muted, in: RoundedRectangle(cornerRadius: Hub.radius, style: .continuous))
+            .overlay {
+                RoundedRectangle(cornerRadius: Hub.radius, style: .continuous)
+                    .strokeBorder(hub.border, lineWidth: 1)
+            }
             Button(action: onSend) {
                 Image(systemName: sending ? "hourglass" : "arrow.up")
                     .font(.subheadline.weight(.bold))
@@ -1089,6 +1117,127 @@ struct ComposerBar: View {
     }
 }
 
+private let modelEffortIds: Set<String> = ["reasoning_effort", "effort", "reasoning"]
+
+func modelChipLabel(models: [CursorModelDTO], modelId: String, values: [String: String]) -> String {
+    guard let model = models.first(where: { $0.id == modelId }) else { return "当前模型" }
+    var parts = [model.label]
+    for param in model.params where modelEffortIds.contains(param.id) {
+        let value = values[param.id] ?? param.defaultValue
+        if let label = param.options.first(where: { $0.value == value })?.label {
+            parts.append(label)
+        }
+    }
+    if let fast = model.params.first(where: { $0.id == "fast" }) {
+        let value = values[fast.id] ?? fast.defaultValue
+        if value == "true" {
+            parts.append(fast.options.first(where: { $0.value == "true" })?.label ?? "Fast")
+        }
+    }
+    return parts.joined(separator: " ")
+}
+
+struct CursorModelMenu: View {
+    let models: [CursorModelDTO]
+    @Binding var modelId: String
+    @Binding var paramValues: [String: String]
+    @State private var panel = "root"
+
+    private var model: CursorModelDTO? { models.first { $0.id == modelId } }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            if panel == "root" {
+                if let model {
+                    ForEach(model.params) { param in
+                        if param.kind == "toggle" {
+                            Toggle(param.label, isOn: Binding(
+                                get: { (paramValues[param.id] ?? param.defaultValue) == "true" },
+                                set: { paramValues[param.id] = $0 ? "true" : "false" }
+                            ))
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 8)
+                        } else {
+                            menuRow(param.label, value: optionLabel(param)) { panel = param.id }
+                        }
+                    }
+                    if !model.params.isEmpty { Divider() }
+                }
+                menuRow("Model", value: model?.label ?? "当前模型") { panel = "model" }
+            } else if panel == "model" {
+                backRow("Model")
+                menuChoice("当前模型", selected: modelId.isEmpty) {
+                    modelId = ""
+                    paramValues = [:]
+                    panel = "root"
+                }
+                ForEach(models) { item in
+                    menuChoice(item.label, selected: item.id == modelId) {
+                        modelId = item.id
+                        paramValues = [:]
+                        panel = "root"
+                    }
+                }
+            } else if let param = model?.params.first(where: { $0.id == panel }) {
+                backRow(param.label)
+                ForEach(param.options, id: \.value) { option in
+                    menuChoice(option.label, selected: (paramValues[param.id] ?? param.defaultValue) == option.value) {
+                        paramValues[param.id] = option.value
+                        panel = "root"
+                    }
+                }
+            }
+        }
+        .frame(minWidth: 240)
+        .padding(.vertical, 4)
+    }
+
+    private func optionLabel(_ param: CursorModelParam) -> String {
+        let value = paramValues[param.id] ?? param.defaultValue
+        return param.options.first { $0.value == value }?.label ?? value
+    }
+
+    private func menuRow(_ title: String, value: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack {
+                Text(title).foregroundStyle(.primary)
+                Spacer()
+                Text(value).foregroundStyle(.secondary)
+                Image(systemName: "chevron.right").font(.caption2).foregroundStyle(.tertiary)
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func backRow(_ title: String) -> some View {
+        Button { panel = "root" } label: {
+            HStack(spacing: 6) {
+                Image(systemName: "chevron.left").font(.caption2)
+                Text(title)
+            }
+            .foregroundStyle(.secondary)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func menuChoice(_ title: String, selected: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack {
+                Text(title).foregroundStyle(.primary)
+                Spacer()
+                if selected { Image(systemName: "checkmark").font(.caption.weight(.semibold)) }
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
+        }
+        .buttonStyle(.plain)
+    }
+}
+
 struct DispatchSheet: View {
     @EnvironmentObject var session: Session
     let workspace: WorkspaceDTO
@@ -1103,6 +1252,7 @@ struct DispatchSheet: View {
     @State private var pickerItems: [PhotosPickerItem] = []
     @State private var modelId = ""
     @State private var paramValues: [String: String] = [:]
+    @State private var showModelMenu = false
     @Environment(\.dismiss) private var dismiss
 
     private var live: WorkspaceDTO {
@@ -1116,6 +1266,7 @@ struct DispatchSheet: View {
     private var chatgptTextOnly: Bool { live.workspaceRoot.hasPrefix("chatgpt:") }
     private var models: [CursorModelDTO] { chatgptTextOnly ? [] : live.models }
     private var pickedModel: String { models.contains { $0.id == modelId } ? modelId : "" }
+    private var modelChipText: String { modelChipLabel(models: models, modelId: pickedModel, values: paramValues) }
     private var pickedModelParams: [[String: String]]? {
         guard let model = models.first(where: { $0.id == pickedModel }), !model.params.isEmpty else { return nil }
         return model.params.map { ["id": $0.id, "value": paramValues[$0.id] ?? $0.defaultValue] }
@@ -1146,36 +1297,6 @@ struct DispatchSheet: View {
                 if let speechErr = speech.error {
                     Section {
                         Text(speechErr).foregroundStyle(.red)
-                    }
-                }
-                if !models.isEmpty {
-                    Section {
-                        Picker("模型", selection: $modelId) {
-                            Text("当前模型").tag("")
-                            ForEach(models) { item in
-                                Text(item.label).tag(item.id)
-                            }
-                        }
-                        .onChange(of: modelId) { _, _ in paramValues = [:] }
-                        if let model = models.first(where: { $0.id == pickedModel }) {
-                            ForEach(model.params) { param in
-                                if param.kind == "toggle" {
-                                    Toggle(param.label, isOn: Binding(
-                                        get: { (paramValues[param.id] ?? param.defaultValue) == "true" },
-                                        set: { paramValues[param.id] = $0 ? "true" : "false" }
-                                    ))
-                                } else {
-                                    Picker(param.label, selection: Binding(
-                                        get: { paramValues[param.id] ?? param.defaultValue },
-                                        set: { paramValues[param.id] = $0 }
-                                    )) {
-                                        ForEach(param.options, id: \.value) { option in
-                                            Text(option.label).tag(option.value)
-                                        }
-                                    }
-                                }
-                            }
-                        }
                     }
                 }
                 Section(live.machineName.isEmpty ? live.label : "\(live.machineName) · \(live.label)") {
@@ -1248,9 +1369,19 @@ struct DispatchSheet: View {
                             }
                         },
                         onSend: { Task { await send() } },
-                        onPasteImage: { data in addDraft(data, name: "paste") }
+                        onPasteImage: { data in addDraft(data, name: "paste") },
+                        modelLabel: models.isEmpty ? nil : modelChipText,
+                        onModel: { showModelMenu = true }
                     )
                     .background(.bar)
+                    .popover(isPresented: $showModelMenu, arrowEdge: .top) {
+                        CursorModelMenu(
+                            models: models,
+                            modelId: $modelId,
+                            paramValues: $paramValues
+                        )
+                        .presentationCompactAdaptation(.popover)
+                    }
                 }
             }
             .navigationTitle(followupRunId == nil ? "派发任务" : "续聊")
