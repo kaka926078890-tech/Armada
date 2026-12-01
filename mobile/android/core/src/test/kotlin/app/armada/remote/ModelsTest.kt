@@ -255,6 +255,20 @@ class ModelsTest {
         assertFalse(detailShouldReload(run("completed", finalText = "旧"), run("running", finalText = null)))
         assertFalse(detailShouldReload(run("completed", finalText = "旧"), run("completed", finalText = "旧")))
         assertFalse(detailShouldReload(null, run("completed", finalText = "新")))
+        assertTrue(detailShouldReload(run("completed"), run("completed").copy(hasFinalText = true)))
+        assertFalse(detailShouldReload(run("completed", finalText = "正文").copy(hasFinalText = true), run("completed").copy(hasFinalText = true)))
+    }
+
+    @Test
+    fun streamWorkspaceKeepsCatalogWhenFrameOmitsIt() {
+        val catalog = listOf(CursorModelDto("grok-4.7", "Grok 4.7", emptyList()))
+        val prior = WorkspaceDto("w", "m", "/p", "p", models = catalog, currentModel = "grok-4.7")
+        val incoming = prior.copy(models = emptyList(), currentModel = "grok-4.6")
+        val merged = mergeWorkspaceModels(listOf(prior), listOf(incoming))
+        assertEquals(catalog, merged.single().models)
+        assertEquals("grok-4.6", merged.single().currentModel)
+        val replaced = mergeWorkspaceModels(listOf(prior), listOf(incoming.copy(models = listOf(CursorModelDto("a", "A", emptyList())))))
+        assertEquals("a", replaced.single().models.single().id)
     }
 
     @Test

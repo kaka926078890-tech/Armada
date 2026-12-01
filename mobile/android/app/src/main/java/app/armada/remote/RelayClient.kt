@@ -461,6 +461,7 @@ fun parseRun(o: JSONObject) = RunDto(
     attachments = o.optJSONArray("attachments")?.let { arr ->
         buildList { for (i in 0 until arr.length()) add(parseAttachment(arr.getJSONObject(i))) }
     } ?: emptyList(),
+    hasFinalText = if (o.has("hasFinalText")) o.optBoolean("hasFinalText") else !o.optNullableString("finalText").isNullOrEmpty(),
 )
 
 private fun parseAttachment(o: JSONObject) = RunAttachmentDto(

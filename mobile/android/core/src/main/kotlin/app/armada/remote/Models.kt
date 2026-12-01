@@ -333,6 +333,8 @@ data class RunDto(
     val chatgptThreadId: String? = null,
     val attachments: List<RunAttachmentDto> = emptyList(),
     val alertPrompt: String? = null,
+    /** 长连接不带正文。为 true 时详情再拉一次全文。 */
+    val hasFinalText: Boolean = false,
 ) {
     val isLive: Boolean
         get() = status in setOf("created", "queued", "dispatched", "binding", "running")
@@ -428,10 +430,24 @@ fun keepListBodies(incoming: List<RunDto>, prior: List<RunDto>): List<RunDto> {
     return incoming.map { r -> coalesceFinalText(r, old[r.runId]) }
 }
 
-/** 详情在「由忙入闲」时强制 GET /:id；SSE 空正文不能当终态全文。 */
+/** 由忙入闲，或正文从无到有，详情再 GET /:id。SSE 不带正文。 */
 fun detailShouldReload(local: RunDto?, streamed: RunDto): Boolean {
     if (local == null || local.runId != streamed.runId) return false
-    return local.isLive && !streamed.isLive
+    if (local.isLive && !streamed.isLive) return true
+    return streamed.hasFinalText && !local.hasFinalText
+}
+
+/** 长连接上的工作区帧不带模型目录。空目录留着上一份，避免芯片退回原始 id。 */
+fun mergeWorkspaceModels(prior: List<WorkspaceDto>, incoming: List<WorkspaceDto>): List<WorkspaceDto> {
+    if (prior.isEmpty()) return incoming
+    val old = prior.associateBy { it.workspaceId }
+    return incoming.map { next ->
+        if (next.models.isNotEmpty()) next
+        else {
+            val kept = old[next.workspaceId]?.models
+            if (kept.isNullOrEmpty()) next else next.copy(models = kept)
+        }
+    }
 }
 
 fun unreadBasis(run: RunDto): Long = run.readBasis ?: run.activityTs

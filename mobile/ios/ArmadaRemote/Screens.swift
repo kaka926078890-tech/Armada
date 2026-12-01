@@ -1400,8 +1400,13 @@ struct DispatchSheet: View {
                         },
                         onSend: { Task { await send() } },
                         onPasteImage: { data in addDraft(data, name: "paste") },
-                        modelLabel: models.isEmpty ? nil : modelChipText,
-                        onModel: { showModelMenu = true }
+                        modelLabel: (models.isEmpty && (live.currentModel ?? "").isEmpty) ? nil : modelChipText,
+                        onModel: {
+                            if models.isEmpty {
+                                Task { await session.refresh() }
+                            }
+                            showModelMenu = true
+                        }
                     )
                     .background(.bar)
                     .popover(isPresented: $showModelMenu, arrowEdge: .top) {

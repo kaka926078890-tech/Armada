@@ -352,7 +352,10 @@ class SessionVm(app: Application) : AndroidViewModel(app) {
         when (frame.optString("type")) {
             "workspaces" -> {
                 val arr = frame.optJSONArray("workspaces") ?: return
-                val list = buildList { for (i in 0 until arr.length()) add(parseWorkspace(arr.getJSONObject(i))) }
+                val list = mergeWorkspaceModels(
+                    _state.value.workspaces,
+                    buildList { for (i in 0 until arr.length()) add(parseWorkspace(arr.getJSONObject(i))) },
+                )
                 val reload = frame.optJSONObject("cursorReload")?.let(::parseCursorReload)
                 val cap = frame.optInt("maxAttachments", -1)
                 _state.value = _state.value.copy(

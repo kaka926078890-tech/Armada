@@ -243,7 +243,14 @@ struct RunDTO: Decodable, Identifiable, Hashable {
     var conversationId: String?
     var chatgptThreadId: String?
     var attachments: [RunAttachment]?
+    /// 长连接不带正文。为 true 时详情再拉一次全文。缺省时用 finalText 是否非空来判断。
+    var hasFinalText: Bool?
     var id: String { runId }
+
+    var reportsBody: Bool {
+        if let hasFinalText { return hasFinalText }
+        return !(finalText ?? "").isEmpty
+    }
 
     var isLive: Bool {
         ["created", "queued", "dispatched", "binding", "running"].contains(status)
@@ -488,10 +495,23 @@ func shouldUpdateBadge(current: Int, next: Int) -> Bool {
     current != next
 }
 
-/// 由忙入闲时详情强制 GET /:id。与 Android `detailShouldReload` 对齐。
+/// 由忙入闲，或正文从无到有，详情再 GET /:id。与 Android `detailShouldReload` 对齐。
 func detailShouldReload(local: RunDTO?, streamed: RunDTO) -> Bool {
     guard let local, local.runId == streamed.runId else { return false }
-    return local.isLive && !streamed.isLive
+    if local.isLive && !streamed.isLive { return true }
+    return streamed.reportsBody && !local.reportsBody
+}
+
+/// 长连接上的工作区帧不带模型目录。空目录留着上一份。
+func mergeWorkspaceModels(prior: [WorkspaceDTO], incoming: [WorkspaceDTO]) -> [WorkspaceDTO] {
+    let old = Dictionary(uniqueKeysWithValues: prior.map { ($0.workspaceId, $0) })
+    return incoming.map { next in
+        if !next.models.isEmpty { return next }
+        guard let kept = old[next.workspaceId]?.models, !kept.isEmpty else { return next }
+        var copy = next
+        copy.models = kept
+        return copy
+    }
 }
 
 enum BoardColumn: String, CaseIterable, Identifiable {

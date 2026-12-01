@@ -1066,9 +1066,9 @@ fun DispatchSheet(vm: SessionVm, workspace: WorkspaceDto, followupRunId: String?
                 if (chatgptTextOnly) err = operatorMessage("CHATGPT_TEXT_ONLY")
                 else addClipboard()
             },
-            showModel = models.isNotEmpty(),
+            showModel = models.isNotEmpty() || !live.currentModel.isNullOrBlank(),
             modelSlot = {
-                if (models.isNotEmpty()) {
+                if (models.isNotEmpty() || !live.currentModel.isNullOrBlank()) {
                     val picked = models.firstOrNull { it.id == pickedModel }
                     Box {
                         Text(
@@ -1080,7 +1080,11 @@ fun DispatchSheet(vm: SessionVm, workspace: WorkspaceDto, followupRunId: String?
                             modifier = Modifier
                                 .clip(RoundedCornerShape(50))
                                 .background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f))
-                                .clickable { modelPanel = "root"; modelMenu = true }
+                                .clickable {
+                                    modelPanel = "root"
+                                    modelMenu = true
+                                    if (models.isEmpty()) scope.launch { vm.refresh() }
+                                }
                                 .padding(horizontal = 12.dp, vertical = 6.dp),
                         )
                         DropdownMenu(expanded = modelMenu, onDismissRequest = { modelMenu = false; modelPanel = "root" }) {

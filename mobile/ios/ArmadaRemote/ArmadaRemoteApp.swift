@@ -438,7 +438,8 @@ final class Session: ObservableObject {
     private func applyStreamFrame(_ frame: StreamFrame) {
         if frame.type == "workspaces", let list = frame.workspaces, let offline = frame.hubOffline {
             if hubOffline != offline { hubOffline = offline }
-            if workspaces != list { workspaces = list }
+            let merged = mergeWorkspaceModels(prior: workspaces, incoming: list)
+            if workspaces != merged { workspaces = merged }
             if let reload = frame.cursorReload, cursorReload != reload { cursorReload = reload }
             if let cap = frame.maxAttachments, (1...256).contains(cap), maxAttachments != cap { maxAttachments = cap }
             if optionalChanged(lastError, nil) { lastError = nil }
