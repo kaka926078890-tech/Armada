@@ -1662,7 +1662,7 @@ struct RunDetailView: View {
                     if slot?.canDispatch == false, run.displayError != "CDP_NOT_READY" {
                         Text(RelayAPIError.operatorMessage("CDP_NOT_READY")).foregroundStyle(hub.destructive)
                     }
-                    DetailReplyBlock(text: run.finalText, isLive: run.isLive, height: $mdHeight, onWorkspaceFile: { filePath = $0 })
+                    DetailReplyBlock(text: detailVisibleReply(isLive: run.isLive, finalText: run.finalText), isLive: run.isLive, height: $mdHeight, onWorkspaceFile: { filePath = $0 })
                     Button("查看对话记录") { showChat = true }
                         .font(.system(size: 13, weight: .medium))
                         .foregroundStyle(hub.mutedForeground)
@@ -1956,7 +1956,7 @@ struct ChatHistoryView: View {
                 Text(err).foregroundStyle(hub.destructive).padding()
             } else if !loaded {
                 ProgressView()
-            } else if turns.isEmpty {
+            } else if shownTurns.isEmpty {
                 Text("还没有对话")
                     .font(.system(size: 13))
                     .foregroundStyle(hub.mutedForeground)
@@ -1965,7 +1965,7 @@ struct ChatHistoryView: View {
             } else {
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 16) {
-                        ForEach(Array(turns.enumerated()), id: \.offset) { _, turn in
+                        ForEach(Array(shownTurns.enumerated()), id: \.offset) { _, turn in
                             ChatTurnBubble(turn: turn)
                         }
                     }
@@ -1991,10 +1991,19 @@ struct ChatHistoryView: View {
         .refreshable { await reload() }
     }
 
-    /// 状态或正文就绪标记变了再拉对话。updatedAt 每次 upsert 都会变，不能拿来触发。
+    /// 状态、正文就绪或最近一句变了再拉对话。updatedAt 每次 upsert 都会变，不能拿来触发。
     private var chatWatch: String {
-        let run = session.runs.first { $0.runId == runId } ?? session.hiddenRuns.first { $0.runId == runId }
-        return "\(run?.status ?? "")|\(run?.reportsBody == true)"
+        let run = watchedRun
+        return "\(run?.status ?? "")|\(run?.reportsBody == true)|\(run?.alertPrompt ?? "")"
+    }
+
+    private var watchedRun: RunDTO? {
+        session.runs.first { $0.runId == runId } ?? session.hiddenRuns.first { $0.runId == runId }
+    }
+
+    /// 刚发出、还没落进记录的那句。记录追上以后不再重复。
+    private var shownTurns: [ChatTurnDTO] {
+        chatTurnsWithPending(turns, pending: watchedRun?.latestPromptBody ?? "")
     }
 
     private func reload() async {

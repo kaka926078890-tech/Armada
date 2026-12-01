@@ -430,6 +430,18 @@ fun keepListBodies(incoming: List<RunDto>, prior: List<RunDto>): List<RunDto> {
     return incoming.map { r -> coalesceFinalText(r, old[r.runId]) }
 }
 
+/** 运行中的正文仍是上一轮。这一轮的答复要等结束后再显示。 */
+fun detailVisibleReply(isLive: Boolean, finalText: String?): String? = if (isLive) null else finalText
+
+/** 对话记录还没落库时，先把刚发出的那句补到末尾。落库后的最后一句相同就不再补。 */
+fun chatTurnsWithPending(turns: List<ChatTurnDto>, pending: String): List<ChatTurnDto> {
+    val text = pending.trim()
+    if (text.isEmpty()) return turns
+    val lastUser = turns.lastOrNull { it.role == "user" }?.text?.trim().orEmpty()
+    if (lastUser == text) return turns
+    return turns + ChatTurnDto("user", text)
+}
+
 /** 由忙入闲，或正文从无到有，详情再 GET /:id。SSE 不带正文。 */
 fun detailShouldReload(local: RunDto?, streamed: RunDto): Boolean {
     if (local == null || local.runId != streamed.runId) return false

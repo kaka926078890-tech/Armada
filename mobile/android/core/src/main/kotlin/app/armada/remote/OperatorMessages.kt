@@ -26,6 +26,7 @@ fun operatorMessage(code: String): String = when (code) {
     "ATTACHMENT_NOT_FOUND" -> "图片还没传到中台，请重试"
     "IMAGE_PASTE_DISABLED" -> "被控机关了贴图"
     "IMAGE_PASTE_FAILED" -> "图片没贴进 Cursor，请重试"
+    "FOLLOWUP_NOT_STARTED" -> "续聊没有发出去。Cursor 没有开始这一轮，上一轮答复还在。"
     "NO_ROUTE" -> "当前中转还不支持发图"
     "SNIPPET_INVALID" -> "标题和提示词都不能为空，且不要超长"
     "SNIPPET_LIMIT" -> "最多 30 条快捷提示词"

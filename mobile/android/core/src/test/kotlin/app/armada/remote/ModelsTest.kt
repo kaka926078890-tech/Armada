@@ -249,6 +249,17 @@ class ModelsTest {
     }
 
     @Test
+    fun followupShowsTheNewSentenceBeforeTheReply() {
+        assertEquals(null, detailVisibleReply(true, "上一轮答复"))
+        assertEquals("这一轮答复", detailVisibleReply(false, "这一轮答复"))
+        val pending = chatTurnsWithPending(listOf(ChatTurnDto("user", "上一句"), ChatTurnDto("assistant", "上一轮答复")), "这一句")
+        assertEquals("这一句", pending.last().text)
+        assertEquals(3, pending.size)
+        val settled = chatTurnsWithPending(pending, "这一句")
+        assertEquals(3, settled.size)
+    }
+
+    @Test
     fun detailShouldReloadWhenLiveBecomesTerminal() {
         assertTrue(detailShouldReload(run("running", finalText = "旧"), run("completed", finalText = "新")))
         assertTrue(detailShouldReload(run("running", finalText = "旧"), run("completed", finalText = null)))

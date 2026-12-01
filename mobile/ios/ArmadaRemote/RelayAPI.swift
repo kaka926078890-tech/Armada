@@ -495,6 +495,21 @@ func shouldUpdateBadge(current: Int, next: Int) -> Bool {
     current != next
 }
 
+/// 运行中的正文仍是上一轮。这一轮的答复要等结束后再显示。与 Android `detailVisibleReply` 对齐。
+func detailVisibleReply(isLive: Bool, finalText: String?) -> String? {
+    isLive ? nil : finalText
+}
+
+/// 对话记录还没落库时，先把刚发出的那句补到末尾。与 Android `chatTurnsWithPending` 对齐。
+func chatTurnsWithPending(_ turns: [ChatTurnDTO], pending: String) -> [ChatTurnDTO] {
+    let text = pending.trimmingCharacters(in: .whitespacesAndNewlines)
+    if text.isEmpty { return turns }
+    let lastUser = turns.last { $0.role == "user" }?.text
+        .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+    if lastUser == text { return turns }
+    return turns + [ChatTurnDTO(role: "user", text: text)]
+}
+
 /// 由忙入闲，或正文从无到有，详情再 GET /:id。与 Android `detailShouldReload` 对齐。
 func detailShouldReload(local: RunDTO?, streamed: RunDTO) -> Bool {
     guard let local, local.runId == streamed.runId else { return false }
@@ -650,6 +665,7 @@ enum RelayAPIError: LocalizedError {
         case "ATTACHMENT_NOT_FOUND": return "图片还没传到中台，请重试"
         case "IMAGE_PASTE_DISABLED": return "被控机关了贴图"
         case "IMAGE_PASTE_FAILED": return "图片没贴进 Cursor，请重试"
+        case "FOLLOWUP_NOT_STARTED": return "续聊没有发出去。Cursor 没有开始这一轮，上一轮答复还在。"
         case "NO_ROUTE": return "当前中转还不支持发图"
         case "SNIPPET_INVALID": return "标题和提示词都不能为空，且不要超长"
         case "SNIPPET_LIMIT": return "最多 30 条快捷提示词"

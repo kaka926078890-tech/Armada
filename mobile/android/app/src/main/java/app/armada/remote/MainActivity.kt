@@ -1304,7 +1304,7 @@ fun RunDetailScreen(vm: SessionVm, state: UiState, runId: String, onBack: () -> 
                 if (r.latestPromptBody.isNotBlank()) DetailPromptCard("最近", r.latestPromptBody)
                 r.displayError?.let { Text(operatorMessage(it), color = StatusRed) }
                 if (slot?.canDispatch == false && r.displayError != "CDP_NOT_READY") Text(operatorMessage("CDP_NOT_READY"), color = StatusRed)
-                DetailReplyBlock(r.finalText, r.isLive, onOpenFile)
+                DetailReplyBlock(detailVisibleReply(r.isLive, r.finalText), r.isLive, onOpenFile)
                 Text(
                     "查看对话记录",
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -1700,7 +1700,7 @@ fun ChatHistoryScreen(vm: SessionVm, runId: String, onBack: () -> Unit) {
     }
     val ui by vm.state.collectAsState()
     val watched = ui.board.runs.firstOrNull { it.runId == runId } ?: ui.board.hidden.firstOrNull { it.runId == runId }
-    LaunchedEffect(runId, watched?.status, watched?.hasFinalText) {
+    LaunchedEffect(runId, watched?.status, watched?.hasFinalText, watched?.alertPrompt) {
         reload()
     }
     Scaffold(
@@ -1731,7 +1731,7 @@ fun ChatHistoryScreen(vm: SessionVm, runId: String, onBack: () -> Unit) {
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
             err?.let { Text(it, color = StatusRed) }
-            val rows = turns
+            val rows = turns?.let { chatTurnsWithPending(it, watched?.latestPromptBody.orEmpty()) }
             if (rows == null && err == null) CircularProgressIndicator()
             else if (rows.isNullOrEmpty() && err == null) {
                 Text(

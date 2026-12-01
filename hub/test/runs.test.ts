@@ -1028,6 +1028,7 @@ describe("Run dispatch", () => {
     expect(again.id).toBe(run.id);
     expect(again.status).toBe("dispatched");
     expect(again.ended_at).toBeNull();
+    expect(again.alert_prompt).toBe("继续");
     await new Promise((r2) => setTimeout(r2, 100));
     expect(inbound.find((m) => m.type === "run.followup")).toMatchObject({
       runId: run.id, conversationId: "cid-1", workspaceRoot: "/ws/a", prompt: "继续",
@@ -1041,6 +1042,53 @@ describe("Run dispatch", () => {
     expect(committed.prompt).toBe("继续");
     const after = (await (await api(`/api/runs/${run.id}/events`)).json()) as any[];
     expect(after.some((e) => e.hook_event_name === "beforeSubmitPrompt" && JSON.parse(e.payload).prompt === "继续")).toBe(true);
+    ws.close();
+  });
+
+  test("followup bound without a new turn is restored after 30s of silence", async () => {
+    const { ws, api } = await startWithExt({ extensionVersion: "0.4.0" });
+    const r = await api("/api/runs", { method: "POST", body: JSON.stringify({ machineId: "m-1", workspaceRoot: "/ws/a", prompt: "a" }) });
+    const { run } = await r.json() as any;
+    ws.send(JSON.stringify({ type: "run.ack", runId: run.id, status: "accepted" }));
+    ws.send(JSON.stringify({ type: "run.bound", runId: run.id, conversationId: "cid-1", transcriptPath: null, promptMatch: true }));
+    ws.send(JSON.stringify({ type: "run.event", runId: run.id, source: "hook", hookEventName: "stop", payload: { status: "completed" }, ts: Date.now(), seq: 1 }));
+    await new Promise((r2) => setTimeout(r2, 150));
+    const f = await api(`/api/runs/${run.id}/followup`, { method: "POST", body: JSON.stringify({ prompt: "继续" }) });
+    expect(f.status).toBe(200);
+    ws.send(JSON.stringify({ type: "run.bound", runId: run.id, conversationId: "cid-1", transcriptPath: null, promptMatch: true }));
+    ws.send(JSON.stringify({ type: "run.ack", runId: run.id, status: "accepted" }));
+    await new Promise((r2) => setTimeout(r2, 80));
+    const live = (await (await api(`/api/runs/${run.id}`)).json()) as any;
+    expect(live.status).toBe("running");
+    hub!.runs.sweepTimeouts(Date.now() + 31_000);
+    const restored = (await (await api(`/api/runs/${run.id}`)).json()) as any;
+    expect(restored.status).toBe("error");
+    expect(restored.end_reason).toBe("FOLLOWUP_NOT_STARTED");
+    expect(restored.prompt).toBe("a");
+    expect(restored.alert_prompt).toBe("a");
+    ws.close();
+  });
+
+  test("followup that already submitted is not restored by the silence sweep", async () => {
+    const { ws, api } = await startWithExt({ extensionVersion: "0.4.0" });
+    const r = await api("/api/runs", { method: "POST", body: JSON.stringify({ machineId: "m-1", workspaceRoot: "/ws/a", prompt: "a" }) });
+    const { run } = await r.json() as any;
+    ws.send(JSON.stringify({ type: "run.ack", runId: run.id, status: "accepted" }));
+    ws.send(JSON.stringify({ type: "run.bound", runId: run.id, conversationId: "cid-1", transcriptPath: null, promptMatch: true }));
+    ws.send(JSON.stringify({ type: "run.event", runId: run.id, source: "hook", hookEventName: "stop", payload: { status: "completed" }, ts: Date.now(), seq: 1 }));
+    await new Promise((r2) => setTimeout(r2, 150));
+    const f = await api(`/api/runs/${run.id}/followup`, { method: "POST", body: JSON.stringify({ prompt: "继续" }) });
+    expect(f.status).toBe(200);
+    ws.send(JSON.stringify({ type: "run.bound", runId: run.id, conversationId: "cid-1", transcriptPath: null, promptMatch: true }));
+    await new Promise((r2) => setTimeout(r2, 40));
+    ws.send(JSON.stringify({
+      type: "run.event", runId: run.id, source: "hook", hookEventName: "beforeSubmitPrompt",
+      payload: { prompt: "继续" }, ts: Date.now(), seq: 2,
+    }));
+    await new Promise((r2) => setTimeout(r2, 80));
+    hub!.runs.sweepTimeouts(Date.now() + 31_000);
+    const still = (await (await api(`/api/runs/${run.id}`)).json()) as any;
+    expect(still.status).toBe("running");
     ws.close();
   });
 
@@ -1184,6 +1232,7 @@ describe("Run dispatch", () => {
     expect(live.status).toBe("error");
     expect(live.end_reason).toBe("CDP_CALL_TIMEOUT");
     expect(live.prompt).toBe("hello");
+    expect(live.alert_prompt).toBe("hello");
     expect(live.conversation_id).toBe("cid-1");
     const events = (await (await api(`/api/runs/${run.id}/events`)).json()) as any[];
     expect(events.some((e) => e.hook_event_name === "beforeSubmitPrompt" && JSON.parse(e.payload).prompt === "下一轮")).toBe(false);

@@ -63,6 +63,7 @@ function followupRejectText(reason: string): string {
   if (reason === "MENTION_CLICK:AMBIGUOUS") return "续聊没有发出去。文件菜单对上了不止一条，这一轮没有提交。";
   if (reason.startsWith("MENTION_CLICK")) return "续聊没有发出去。文件没有挂上，这一轮没有提交。";
   if (reason === "CDP_CALL_TIMEOUT" || reason === "CDP_NOT_READY") return "续聊没有发出去。注入没有完成，这一轮没有提交。";
+  if (reason === "FOLLOWUP_NOT_STARTED") return "续聊没有发出去。Cursor 没有开始这一轮，没有提交。";
   if (reason === "WORKSPACE_NOT_OPEN") return "续聊没有发出去。工作区窗口不在，这一轮没有提交。";
   return `续聊没有发出去。这一轮没有提交（${reason}）。`;
 }
@@ -802,7 +803,12 @@ export class RunService {
           const failedLive = run.status === "running" && msg.status !== "accepted";
           const prompt = failedLive ? this.outboundPrompt(injecting.id) : "";
           this.setOutboundState(injecting.id, "failed");
-          if (failedLive) this.recordFollowupRejection(run.id, msg.reason ?? "REJECTED", prompt);
+          if (failedLive) {
+            this.recordFollowupRejection(run.id, msg.reason ?? "REJECTED", prompt);
+            // 发出时已经把最近一句换成这一轮。注入失败就改回上一句，手机上的乐观气泡跟着消失。
+            this.noteAlertPrompt(run.id, run.prompt);
+            this.sse.broadcast(run.id, { type: "run.status", runId: run.id, status: run.status });
+          }
           if (run.status === "running") this.promoteNextQueued(machineId);
           return;
         }
@@ -1221,6 +1227,7 @@ export class RunService {
       this.maybeReplayDeferredStop(r.id, { ignoreOpenChildren: snap.reason === "BG_DRAIN" });
     }
     this.replayCursorSessionEndStops();
+    this.sweepUnstartedFollowups(now);
     for (const machineId of this.sweepOrphanRunning()) machines.add(machineId);
     for (const machineId of machines) this.promoteNextQueued(machineId);
   }
@@ -1237,6 +1244,55 @@ export class RunService {
       if (workspacePathIn(row.workspace_root, open)) continue;
       if (this.registry.reloadGap(row.machine_id, row.workspace_root, now) !== "expired") continue;
       this.failHeld(row, "WORKSPACE_NOT_OPEN");
+    }
+  }
+
+  /**
+   * 续聊的 run.bound 先于真实提交把卡片打成 running，ack 随后被挡住。
+   * 30 秒内没有新的提交或生成事件，说明 Cursor 没开始这一轮，收回上一轮。
+   */
+  private sweepUnstartedFollowups(now: number): void {
+    const rows = this.db.query(
+      `SELECT id, prompt, alert_prompt, started_at, live_generation_id, retired_generation_ids
+       FROM runs WHERE status='running'`,
+    ).all() as {
+      id: string; prompt: string; alert_prompt: string | null; started_at: number | null;
+      live_generation_id: string | null; retired_generation_ids: string | null;
+    }[];
+    for (const row of rows) {
+      const started = row.started_at ?? 0;
+      if (!started || now - started < DISPATCH_TIMEOUT_MS) continue;
+      const since = started - 2_000;
+      const activity = this.db.query(
+        `SELECT 1 AS n FROM run_events
+         WHERE run_id=?1 AND ts>=?2
+           AND (hook_event_name IN ('beforeSubmitPrompt','afterAgentThought','afterAgentResponse','preToolUse','postToolUse')
+                OR source='transcript')
+         LIMIT 1`,
+      ).get(row.id, since) as { n: number } | null;
+      if (activity) {
+        this.followupRestore.delete(row.id);
+        this.pendingFollowupPrompt.delete(row.id);
+        continue;
+      }
+      const prior = this.followupRestore.get(row.id);
+      const pending = this.pendingFollowupPrompt.get(row.id);
+      this.followupRestore.delete(row.id);
+      this.pendingFollowupPrompt.delete(row.id);
+      if (prior) {
+        this.restoreFollowupAttempt(row.id, prior, "FOLLOWUP_NOT_STARTED", pending?.prompt ?? row.alert_prompt ?? undefined);
+        continue;
+      }
+      const attemptGen = genOf(row.live_generation_id);
+      if (attemptGen) {
+        const retired = appendRetired(parseRetiredIds(row.retired_generation_ids).ids, attemptGen);
+        this.db.query(
+          `UPDATE runs SET live_generation_id=NULL, retired_generation_ids=?1 WHERE id=?2`,
+        ).run(JSON.stringify(retired), row.id);
+      }
+      this.noteAlertPrompt(row.id, row.prompt);
+      this.recordFollowupRejection(row.id, "FOLLOWUP_NOT_STARTED", row.alert_prompt ?? undefined);
+      this.setStatus(row.id, "error", { end_reason: "FOLLOWUP_NOT_STARTED" });
     }
   }
 
@@ -1629,6 +1685,7 @@ export class RunService {
       prior.started_at, prior.live_generation_id, JSON.stringify(retired), runId,
     );
     this.blobs?.syncRefsFromRuns();
+    this.noteAlertPrompt(runId, prior.prompt);
     this.audit("extension", "run.followup.reject", runId, { reason, restored: "error" });
     this.audit("extension", "run.error", runId, { end_reason: endReason });
     this.recordFollowupRejection(runId, reason, attemptPrompt, attemptAttachmentIds);
@@ -1803,6 +1860,7 @@ export class RunService {
        VALUES (?1,?2,?3,?4,?5,'held',?6,?7,?8,?9)`,
     ).run(id, run.id, prompt, JSON.stringify(attachmentIds), expected_mode, Date.now(), seq, chosen?.id ?? null, paramsColumn(chosen?.params));
     this.blobs?.syncRefsFromRuns();
+    this.noteAlertPrompt(run.id, prompt);
     this.broadcastOutbound(run.id, { id, state: "held", expected_mode, prompt });
     this.audit("hub", "run.followup.held", run.id, { outboundId: id, prompt: prompt.slice(0, 80) });
     return { run: this.get(run.id) };
@@ -1819,6 +1877,8 @@ export class RunService {
       live_generation_id: run.live_generation_id ?? null,
       retired_generation_ids: run.retired_generation_ids ?? null,
     });
+    // 先记下这一句再改状态。状态快照和接口返回都会带上它，手机不用等注入成功或本轮结束。
+    this.noteAlertPrompt(run.id, prompt);
     this.setStatus(run.id, "dispatched", {
       ended_at: null, end_reason: null, started_at: Date.now(), window_id: windowId,
     });
@@ -1897,6 +1957,7 @@ export class RunService {
        VALUES (?1,?2,?3,?4,?5,'injecting',?6,?7,?8)`,
     ).run(id, run.id, prompt, JSON.stringify(attachmentIds), expected_mode, now, chosen?.id ?? null, paramsColumn(chosen?.params));
     this.blobs?.syncRefsFromRuns();
+    this.noteAlertPrompt(run.id, prompt);
     this.broadcastOutbound(run.id, { id, state: "injecting", expected_mode, prompt });
     this.sendFollowup(run, ready.windowId!, prompt, attachmentIds, null, true, chosen);
     this.audit("hub", "run.followup.live", run.id, { outboundId: id, expected_mode, prompt: prompt.slice(0, 80) });
