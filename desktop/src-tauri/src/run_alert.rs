@@ -13,14 +13,18 @@ struct RunAlertClicked {
     workspace_root: String,
 }
 
-fn emit_clicked(run_id: &str, machine_id: &str, workspace_root: &str) {
-    let Some(handle) = APP_HANDLE.get() else {
-        return;
-    };
+fn raise_main(handle: &AppHandle) {
     if let Some(window) = handle.get_webview_window("main") {
         let _ = window.show();
         let _ = window.set_focus();
     }
+}
+
+fn emit_clicked(run_id: &str, machine_id: &str, workspace_root: &str) {
+    let Some(handle) = APP_HANDLE.get() else {
+        return;
+    };
+    raise_main(handle);
     let _ = handle.emit(
         "run-alert-clicked",
         RunAlertClicked {
@@ -29,6 +33,12 @@ fn emit_clicked(run_id: &str, machine_id: &str, workspace_root: &str) {
             workspace_root: workspace_root.to_string(),
         },
     );
+}
+
+/// 续聊注入结束后把中台从 Cursor 后面调回来。
+#[tauri::command]
+pub fn raise_main_window(app: AppHandle) {
+    raise_main(&app);
 }
 
 #[tauri::command]

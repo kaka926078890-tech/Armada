@@ -10,9 +10,10 @@ import { attachmentPickMessage, mergeAttachmentFiles, parseRunAttachmentIds, upl
 import { AttachFilesButton, AttachmentList } from "./ConsoleFilePicker";
 import { HubImageRow } from "./ImageThumb";
 import { endFollowupSend, isFollowupSendEnter, tryBeginFollowupSend } from "../followupSend";
-import { rejectedFollowupDraft, settleFollowupComposer } from "../followupDraft";
+import { rejectedFollowupDraft, settleFollowupComposer, shouldRestoreHubWindow } from "../followupDraft";
 import { FOLLOWUP_TRANSPORT_MISS, followupLandedAfterTransportError, isFollowupTransportError } from "../followupTransport";
 import { queueComposerCaretRestore, releaseFieldForTextSelection, shouldRefocusComposerAfterSend, shouldRestoreComposerFocus, takeSelectablePointerBlur } from "../composerFocus";
+import { requestDesktop } from "../desktopBridge";
 import { WIDTH_KEY, type PromptSnippet } from "../uiPrefs";
 import { appendSnippetBody } from "../promptSnippets";
 import { ModelChoice, selectedModelParams } from "./ModelChoice";
@@ -147,6 +148,7 @@ export default function RunDetail({
   const sentPromptRef = useRef("");
   const outboundAfterRef = useRef(0);
   const sawDispatchedRef = useRef(false);
+  const restoreHubRef = useRef(false);
   const appliedRejectSeq = useRef(0);
   const seqRef = useRef(0);
   const tailReady = useRef(false);
@@ -444,7 +446,10 @@ export default function RunDetail({
   }, [events, runId]);
 
   useEffect(() => {
-    if (!awaitingInject || draftRunId !== runId) return;
+    if (!awaitingInject || draftRunId !== runId) {
+      restoreHubRef.current = false;
+      return;
+    }
     if (events.some((ev) => ev.run_id !== runId)) return;
     const next = settleFollowupComposer({
       awaiting: true,
@@ -457,6 +462,10 @@ export default function RunDetail({
       outbound: (run?.outbound ?? []).filter((row) => row.created_at > outboundAfterRef.current),
     });
     sawDispatchedRef.current = next.sawDispatched;
+    if (shouldRestoreHubWindow(true, next.awaiting) && !restoreHubRef.current) {
+      restoreHubRef.current = true;
+      requestDesktop("raise");
+    }
     if (!next.awaiting) setAwaitingInject(false);
     if (next.draft !== followup) setFollowup(next.draft);
     if (next.clearFiles) setFollowupFiles([]);

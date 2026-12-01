@@ -95,3 +95,8 @@ export function settleFollowupComposer(input: {
   if (sawDispatched && (input.status === "dispatched" || input.status === "queued")) return release;
   return { awaiting: true, sawDispatched, draft: input.draft, clearFiles: false };
 }
+
+/** 这一轮注入已经结束（收下或被拒）。中台这时可以回到前台。注入过程中 Cursor 还占着焦点。 */
+export function shouldRestoreHubWindow(awaiting: boolean, stillAwaiting: boolean): boolean {
+  return awaiting && !stillAwaiting;
+}

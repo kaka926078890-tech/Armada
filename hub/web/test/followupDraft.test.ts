@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { rejectedFollowupDraft, settleFollowupComposer, type FollowupDraftEvent } from "../src/followupDraft";
+import { rejectedFollowupDraft, settleFollowupComposer, shouldRestoreHubWindow, type FollowupDraftEvent } from "../src/followupDraft";
 
 function ev(partial: Partial<FollowupDraftEvent> & { seq: number; payload: string }): FollowupDraftEvent {
   return { hook_event_name: null, ...partial };
@@ -13,6 +13,14 @@ const rejected = (seq: number, prompt = "看 sha abc123") => ev({
     reason: "MENTION_CLICK:AMBIGUOUS",
     prompt,
   }),
+});
+
+describe("shouldRestoreHubWindow", () => {
+  test("waits until the inject settles, then brings the hub forward once", () => {
+    expect(shouldRestoreHubWindow(true, true)).toBe(false);
+    expect(shouldRestoreHubWindow(true, false)).toBe(true);
+    expect(shouldRestoreHubWindow(false, false)).toBe(false);
+  });
 });
 
 describe("rejectedFollowupDraft", () => {

@@ -62,6 +62,7 @@ describe("parseDesktopBoardRequest", () => {
     expect(parseDesktopBoardRequest({ source: "armada-desktop", type: "get-share-link" })).toEqual({ type: "get-share-link" });
     expect(parseDesktopBoardRequest({ source: "armada-desktop", type: "leave-fleet" })).toEqual({ type: "leave-fleet" });
     expect(parseDesktopBoardRequest({ source: "armada-desktop", type: "need-token" })).toEqual({ type: "need-token" });
+    expect(parseDesktopBoardRequest({ source: "armada-desktop", type: "raise" })).toEqual({ type: "raise" });
     expect(parseDesktopBoardRequest({ source: "armada-desktop", type: "theme", theme: "light" })).toEqual({ type: "theme", theme: "light" });
     expect(parseDesktopBoardRequest({ source: "armada-desktop", type: "theme", theme: "sepia" })).toBeNull();
     expect(parseDesktopBoardRequest({ source: "armada-desktop", type: "font-scale", scale: 1.25 })).toEqual({ type: "font-scale", scale: 1.25 });

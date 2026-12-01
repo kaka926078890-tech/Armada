@@ -36,6 +36,7 @@ pub fn run() {
             cursor::open_workspace,
             cursor::pick_workspace,
             run_alert::show_run_alert,
+            run_alert::raise_main_window,
             titlebar::hub_ui_theme,
             titlebar::hub_ui_zoom,
             titlebar::set_titlebar_theme

@@ -1,7 +1,7 @@
 export const DESKTOP_BOARD_SOURCE = "armada-desktop";
 export const DESKTOP_HOST_SOURCE = "armada-desktop-host";
 
-export type DesktopBoardCommand = "open-workspace" | "repair-cdp" | "get-share-link" | "leave-fleet" | "need-token";
+export type DesktopBoardCommand = "open-workspace" | "repair-cdp" | "get-share-link" | "leave-fleet" | "need-token" | "raise";
 
 export type DesktopRunAlert = {
   runId: string;

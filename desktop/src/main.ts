@@ -631,6 +631,10 @@ window.addEventListener("DOMContentLoaded", () => {
       onNeedToken();
       return;
     }
+    if (req.type === "raise") {
+      void invoke("raise_main_window").catch((err) => console.error("raise_main_window", err));
+      return;
+    }
     if (req.type === "open-workspace" || req.type === "repair-cdp") {
       void openWorkspaceFromBoard();
       return;
