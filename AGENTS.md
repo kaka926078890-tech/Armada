@@ -1,5 +1,7 @@
 # AGENTS.md
 
+公开仓库：`finogeeks/cursor-armada`。产品名、扩展名和协议名仍是 Armada。
+
 只写助手 **该做什么 / 不该做什么**。设计理由见 `docs/` 与父仓 `desk/docs/superpowers/specs/`。
 
 ## Cursor rules（本仓权威）
