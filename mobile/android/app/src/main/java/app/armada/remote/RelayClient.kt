@@ -82,7 +82,7 @@ class RelayClient(base: String, private val token: String) {
     suspend fun run(id: String): RunDto = parseRun(JSONObject(get("/mobile/runs/$id")))
 
     suspend fun workspaceFile(runId: String, path: String): WorkspaceFileDto {
-        val q = java.net.URLEncoder.encode(path, Charsets.UTF_8).replace("+", "%20")
+        val q = java.net.URLEncoder.encode(path, "UTF-8").replace("+", "%20")
         val o = JSONObject(get("/mobile/runs/$runId/file?path=$q"))
         return WorkspaceFileDto(
             path = o.optString("path"),

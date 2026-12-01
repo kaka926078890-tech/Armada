@@ -57,8 +57,10 @@ object Invite {
         return raw.split("&").mapNotNull { part ->
             val i = part.indexOf("=")
             if (i <= 0) null
-            else java.net.URLDecoder.decode(part.substring(0, i), Charsets.UTF_8) to
-                java.net.URLDecoder.decode(part.substring(i + 1), Charsets.UTF_8)
+            else decodeQuery(part.substring(0, i)) to decodeQuery(part.substring(i + 1))
         }.toMap()
     }
+
+    // Charset overloads of URLDecoder/URLEncoder arrived in API 33. minSdk is 26.
+    private fun decodeQuery(value: String): String = java.net.URLDecoder.decode(value, "UTF-8")
 }

@@ -42,6 +42,14 @@ class InviteTest {
     }
 
     @Test
+    fun parsesPercentEncodedHttpsRelay() {
+        val uri = "armada-relay://op?relay=https%3A%2F%2Farmada.finogeeks.club&fleet=fleet-b1643e75283d&token=${"a".repeat(64)}"
+        val ok = assertIs<InviteParse.Ok>(Invite.parse(uri))
+        assertEquals("https://armada.finogeeks.club", ok.invite.relay)
+        assertEquals("fleet-b1643e75283d", ok.invite.fleet)
+    }
+
+    @Test
     fun rejectsWrongScheme() {
         assertEquals(InviteParse.Err("invalid"), Invite.parse("armada://join?hub=1.2.3.4:7380&token=ab"))
     }

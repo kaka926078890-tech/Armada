@@ -2,7 +2,6 @@ package app.armada.remote
 
 import java.net.URLDecoder
 import java.net.URLEncoder
-import java.nio.charset.StandardCharsets
 
 object WorkspaceFile {
     const val SCHEME = "armada-file"
@@ -52,10 +51,10 @@ object WorkspaceFile {
     }
 
     private fun encode(s: String): String =
-        URLEncoder.encode(s, StandardCharsets.UTF_8).replace("+", "%20")
+        URLEncoder.encode(s, "UTF-8").replace("+", "%20")
 
     private fun decode(s: String): String = try {
-        URLDecoder.decode(s, StandardCharsets.UTF_8)
+        URLDecoder.decode(s, "UTF-8")
     } catch (_: Exception) {
         s
     }

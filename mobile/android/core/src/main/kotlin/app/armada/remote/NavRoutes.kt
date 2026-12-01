@@ -15,7 +15,7 @@ fun encodeNavArg(value: String): String {
     return sb.toString()
 }
 
-fun decodeNavArg(value: String): String = java.net.URLDecoder.decode(value, Charsets.UTF_8)
+fun decodeNavArg(value: String): String = java.net.URLDecoder.decode(value, "UTF-8")
 
 fun workspaceNavRoute(id: String): String = "ws?id=${encodeNavArg(id)}"
 
