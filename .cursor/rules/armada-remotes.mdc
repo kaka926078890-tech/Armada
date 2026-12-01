@@ -1,32 +1,31 @@
 ---
-description: Keep origin and finogeeks-armada on one master history
+description: Personal origin and finogeeks stay different; publish only what the developer names
 alwaysApply: true
 ---
 
 # Armada 两个源
 
-日常主干是自己的 `origin`（`kaka926078890-tech/Armada`）。公开仓库是 `finogeeks-armada`（`https://github.com/finogeeks/cursor-armada`）。两边都是 **`master`**。
+`origin`（`kaka926078890-tech/Armada`）是自己的仓。`finogeeks-armada`（`https://github.com/finogeeks/cursor-armada`）是公司仓。两边都叫 `master`，内容可以不同。开发者决定哪一段功能进公司仓，也决定公司仓的哪一段进自己的仓。
 
-两条 `master` 必须是同一条历史。对方多出来的提交不进本地，下一次推过去就不是快进：README 版本表和公开仓库地址会打架，图标和文档会只留在一边。
+不要把两个 `master` 合成一条历史。整支 merge 会把公司仓的 README、clone 地址写进自己的仓，也会在下次推送时把这边的版本说明写进公司仓。
 
 ## 必须
 
-- 改完推 **`git push origin master`**。没听到「推到 finogeeks」就不推 `finogeeks-armada`。
-- 从 finogeeks 拿更新：`git fetch finogeeks-armada`，再把 `finogeeks-armada/master` **合并**进本地 `master`。冲突时两边都留下：版本号用本地表，公开仓库地址和 clone 说明用 finogeeks 那份，图标用 finogeeks 那份。
-- 开发者点名推 finogeeks 之前：先 fetch。`finogeeks-armada/master` 必须已是本地 `master` 的祖先，然后 `git push finogeeks-armada master`。不是祖先就先合并，再推。
+- 自己的改动只 `git push origin master`。
+- 公司仓有更新时先 `git fetch finogeeks-armada`，向开发者列出多出来的提交和文件。只取开发者点名的文件或提交。
+- 开发者点名推到公司仓时：在 `finogeeks-armada/master` 之上只放点名的那部分，再 `git push finogeeks-armada master`。README、AGENTS、发版说明这些仓自己的文件，没点名就不带。
 
 ## 禁止
 
 ```text
-❌ git push --force origin master
-❌ git push --force finogeeks-armada master
-❌ 只 cherry-pick 对方提交（同一改动两个哈希，下次合并必冲突）
-❌ 只拷几个文件过来，把对方提交留在历史外面
-❌ 推 finogeeks 之前不 fetch
-❌ 用一边的 README 整文件盖掉另一边
+❌ git merge finogeeks-armada/master 进自己的 master
+❌ git push finogeeks-armada master 把整个自己的 master 推过去
+❌ git push --force 任一边的 master
+❌ 用公司仓的 README / AGENTS 覆盖自己的
+❌ 没点名就把图标、文档、版本表一起带走
 ```
 
 ```text
-✅ fetch 两边 → 合并进本地 master → git push origin master
-✅ 点名之后：对方 master 已在本地历史里 → git push finogeeks-armada master
+✅ 自己的仓：改完 git push origin master
+✅ 公司仓：fetch 之后只应用点名的路径，从 finogeeks-armada/master 推回去
 ```

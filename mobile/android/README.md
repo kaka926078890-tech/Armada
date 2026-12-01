@@ -1,7 +1,5 @@
 # Armada Remote（Android）
 
-本目录属于公开仓库 [cursor-armada](https://github.com/finogeeks/cursor-armada)。应用名仍是 Armada Remote。
-
 落地默认：**Kotlin + Jetpack Compose**，功能对齐现网 iOS（`mobile/ios/ArmadaRemote`）。规格不锁技术栈。
 
 ## 构建

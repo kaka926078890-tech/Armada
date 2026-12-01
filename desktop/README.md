@@ -1,6 +1,6 @@
-# cursor-armada desktop (Tauri 2)
+# Armada desktop (Tauri 2)
 
-本目录是公开仓库 [cursor-armada](https://github.com/finogeeks/cursor-armada) 的桌面壳。安装后的应用名仍是 Armada.app。产品说明、创建/加入舰队、看板功能见仓库根目录 [README.md](../README.md)。
+产品说明、创建/加入舰队、看板功能见仓库根目录 [README.md](../README.md)。
 
 两种入口，同一份看板：
 

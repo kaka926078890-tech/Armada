@@ -1,8 +1,6 @@
-# cursor-armada
+# Armada
 
 局域网 Cursor **舰队指挥台**：一台中台调度多台被控 Cursor 窗口的派发、监控与取消。任务在被控机真实 IDE 对话里跑，用该机自己的 Cursor 登录态，不是绕过 IDE 打模型 API。
-
-公开仓库是 [finogeeks/cursor-armada](https://github.com/finogeeks/cursor-armada)。桌面应用、扩展和协议仍用现有名字：Armada.app、armada-agent、`armada://`。
 
 日常用法走 **桌面应用**（创建/加入舰队、代装扩展、CDP 打开工作区）。开发联调仍可用浏览器打开看板。不在局域网时，可自建 **中转**，用 iOS / Android App 遥控同一套中台（中台 `7380` 不暴露到公网）。
 
@@ -340,8 +338,8 @@ npx vsce package --no-dependencies    # 没有 vsce：npm i -g @vscode/vsce
 可以 **clone 本仓**，不必拷零散文件。Clone 之后 **不要启动 hub**。已装桌面应用并成功加入时，可跳过本节。
 
 ```bash
-git clone https://github.com/finogeeks/cursor-armada.git
-cd cursor-armada
+git clone https://github.com/kaka926078890-tech/Armada.git
+cd Armada
 ```
 
 ### macOS
@@ -390,7 +388,7 @@ chmod +x scripts/armada-cursor.sh
 
 | 要带上 Windows 的 | 从哪来 | 说明 |
 | --- | --- | --- |
-| 本仓库 | `git clone` 本仓，或把整个 `cursor-armada` 文件夹拷过去 | 用来跑 `hooks\install.ps1` 和启动器 |
+| 本仓库 | `git clone` 本仓，或把整个 `Armada` 文件夹拷过去 | 用来跑 `hooks\install.ps1` 和启动器 |
 | `armada-agent-0.4.78.vsix` | 中台 `extension\armada-agent-0.4.78.vsix`，或 Windows 自己 `npm install && npx tsup && npx --yes @vscode/vsce package --no-dependencies`（当前 **0.4.78**，能力下限 ≥ 0.4.19） | 0.4.11 Reload 会把 `ext_seq` 重数到已占用号段，hub 丢掉 `stop`。0.4.16 续聊 fromEnd 会清掉 hub 签发的 `generation_id`。**0.4.17 只在 Windows 合成 stop**；**0.4.18 起全平台合成**。请不要用更旧的 vsix。 |
 | 中台 IP + token | 中台 `ipconfig getifaddr en0` 和 `~/.armada/token` | token 不要换行；不要在 Windows 上新生成 |
 
@@ -441,7 +439,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File hooks\install.ps1
 2. 用启动器打开**要派发的工作区**（路径必须是 Windows 绝对路径，例如 `C:\Users\me\proj`，不要 `~\proj`）：
 
 ```powershell
-cd <你的 cursor-armada 仓库根目录>
+cd <你的 Armada 仓库根目录>
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts\armada-cursor.ps1 C:\绝对路径\你的工作区
 ```
 

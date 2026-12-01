@@ -11,7 +11,7 @@ alwaysApply: true
 
 - 检出 `master` 后直接改、提交、`git push origin master`。
 - 已有 `feat/*` / `fix/*` 上的未合入改动：**立刻合进 `master` 并推送**，不要继续在该分支上叠功能。
-- 平时只推自己的源 `origin`（`kaka926078890-tech/Armada`）。`finogeeks-armada` 只有开发者明确说推到 finogeeks 时才推。两个源怎么合并才不会丢提交，见 `armada-remotes`。
+- 平时只推自己的源 `origin`（`kaka926078890-tech/Armada`）。公司仓 `finogeeks-armada` 的内容和自己的仓可以不同。哪一段要推过去、哪一段要拿回来，只按开发者点名的做。见 `armada-remotes`。
 
 ## 禁止
 
