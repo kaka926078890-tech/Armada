@@ -195,7 +195,7 @@ final class Session: ObservableObject {
         } catch {
             guard bound, seq == snippetsSeq else { return }
             snippets = previous
-            lastError = error.localizedDescription
+            if let message = shownFailure(error) { lastError = message }
             throw error
         }
     }
@@ -314,7 +314,7 @@ final class Session: ObservableObject {
             }
         } catch {
             guard seq == refreshSeq else { return }
-            lastError = error.localizedDescription
+            if let message = shownFailure(error) { lastError = message }
         }
     }
 

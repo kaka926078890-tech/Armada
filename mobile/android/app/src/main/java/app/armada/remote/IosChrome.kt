@@ -472,7 +472,7 @@ private fun ComposerTextField(
 ) {
     val textColor = MaterialTheme.colorScheme.onSurface.toArgb()
     val hintColor = MaterialTheme.colorScheme.onSurfaceVariant.toArgb()
-    val textPx = with(LocalDensity.current) { 17.sp.toPx() }
+    val textPx = with(LocalDensity.current) { 15.sp.toPx() }
     val minPx = with(LocalDensity.current) { 56.dp.roundToPx() }
     val insetPx = with(LocalDensity.current) { 4.dp.roundToPx() }
     val changeRef = rememberUpdatedState(onValueChange)

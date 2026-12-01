@@ -597,7 +597,7 @@ fun WorkspaceScreen(vm: SessionVm, state: UiState, workspace: WorkspaceDto, onBa
             } catch (e: Exception) {
                 vm.revertHide(run.runId)
                 val code = (e as? RelayException)?.code
-                listError = if (hide && code == "INVALID_STATE") hideError(code) else e.message
+                listError = if (hide && code == "INVALID_STATE") hideError(code) else e.uiMessage()
             }
         }
     }
@@ -946,7 +946,7 @@ fun DispatchSheet(vm: SessionVm, workspace: WorkspaceDto, followupRunId: String?
                 vm.refresh()
                 onSent(run.column)
             } catch (e: Exception) {
-                err = e.message
+                err = e.uiMessage()
             } finally {
                 sending = false
             }
@@ -1074,7 +1074,7 @@ fun DispatchSheet(vm: SessionVm, workspace: WorkspaceDto, followupRunId: String?
                         Text(
                             modelChipLabel(models, pickedModel, paramValues, live.currentModel, live.currentValueMap),
                             color = MaterialTheme.colorScheme.onSurface,
-                            style = MaterialTheme.typography.bodyMedium,
+                            fontSize = 13.sp,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier
@@ -1085,7 +1085,7 @@ fun DispatchSheet(vm: SessionVm, workspace: WorkspaceDto, followupRunId: String?
                                     modelMenu = true
                                     if (models.isEmpty()) scope.launch { vm.refresh() }
                                 }
-                                .padding(horizontal = 12.dp, vertical = 6.dp),
+                                .padding(horizontal = 10.dp, vertical = 4.dp),
                         )
                         DropdownMenu(expanded = modelMenu, onDismissRequest = { modelMenu = false; modelPanel = "root" }) {
                             if (modelPanel == "root") {
@@ -1162,7 +1162,7 @@ fun RunDetailScreen(vm: SessionVm, state: UiState, runId: String, onBack: () -> 
             vm.markOpened(runId)
             err = null
         } catch (e: Exception) {
-            err = e.message
+            err = e.uiMessage()
         }
     }
     suspend fun reloadDetail() {
@@ -1248,6 +1248,7 @@ fun RunDetailScreen(vm: SessionVm, state: UiState, runId: String, onBack: () -> 
                                 vm.refresh()
                             } catch (e: Exception) {
                                 vm.revertHide(runId)
+                                if (e is kotlinx.coroutines.CancellationException) throw e
                                 err = hideError((e as? RelayException)?.code ?: "")
                             }
                         }
@@ -1347,7 +1348,7 @@ fun RunDetailScreen(vm: SessionVm, state: UiState, runId: String, onBack: () -> 
                                     runCatching { adopt(vm.api().run(runId)) }
                                     vm.refresh()
                                 } catch (e: Exception) {
-                                    err = e.message
+                                    err = e.uiMessage()
                                 }
                             }
                         })
@@ -1462,7 +1463,7 @@ fun AskBlock(vm: SessionVm, runId: String, ask: PendingAskDto, onDone: suspend (
                             vm.api().answer(runId, body)
                             onDone()
                         } catch (e: Exception) {
-                            err = e.message
+                            err = e.uiMessage()
                             busy = null
                         }
                     }
@@ -1533,7 +1534,7 @@ fun AskBlock(vm: SessionVm, runId: String, ask: PendingAskDto, onDone: suspend (
                                 vm.api().answer(runId, JSONObject().put("request_id", ask.requestId).put("action", "skip"))
                                 onDone()
                             } catch (e: Exception) {
-                                err = e.message
+                                err = e.uiMessage()
                             }
                             busy = null
                         }
@@ -1576,7 +1577,7 @@ fun AskBlock(vm: SessionVm, runId: String, ask: PendingAskDto, onDone: suspend (
                                 vm.api().answer(runId, body)
                                 onDone()
                             } catch (e: Exception) {
-                                err = e.message
+                                err = e.uiMessage()
                             }
                             busy = null
                         }
@@ -1694,7 +1695,7 @@ fun ChatHistoryScreen(vm: SessionVm, runId: String, onBack: () -> Unit) {
             turns = vm.api().chat(runId)
             err = null
         } catch (e: Exception) {
-            err = e.message
+            err = e.uiMessage()
             if (turns == null) turns = emptyList()
         }
     }
@@ -1787,7 +1788,7 @@ fun WorkspaceFileScreen(
         try {
             file = vm.api().workspaceFile(runId, path)
         } catch (e: Exception) {
-            err = e.message
+            err = e.uiMessage()
         }
     }
     val title = file?.name ?: path.substringAfterLast('/').substringAfterLast('\\')
@@ -1929,7 +1930,7 @@ fun SnippetEditSheet(
                             busy = false
                             onDismiss()
                         } catch (e: Exception) {
-                            rowError = e.message
+                            rowError = e.uiMessage()
                             busy = false
                         }
                     }
@@ -1943,6 +1944,11 @@ fun SnippetEditSheet(
             }
         }
     }
+}
+
+private fun Exception.uiMessage(): String? {
+    if (this is kotlinx.coroutines.CancellationException) throw this
+    return message
 }
 
 fun taskStatusLine(run: RunDto): String = when {

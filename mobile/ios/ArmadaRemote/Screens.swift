@@ -112,6 +112,17 @@ enum AppRoute: Hashable {
     case settings
 }
 
+func isCancelledRequest(_ error: Error) -> Bool {
+    if error is CancellationError { return true }
+    if let url = error as? URLError, url.code == .cancelled { return true }
+    return false
+}
+
+func shownFailure(_ error: Error) -> String? {
+    if isCancelledRequest(error) { return nil }
+    return error.localizedDescription
+}
+
 func hideError(_ error: Error) -> String {
     if let e = error as? RelayAPIError, case .http(_, let code) = e, code == "INVALID_STATE" {
         return "运行中不能隐藏"
@@ -899,7 +910,7 @@ struct WorkspaceHome: View {
             await session.refresh()
         } catch {
             session.revertLocalArchive(runId)
-            session.lastError = hideError(error)
+            if !isCancelledRequest(error) { session.lastError = hideError(error) }
         }
     }
 
@@ -911,7 +922,7 @@ struct WorkspaceHome: View {
             await session.refresh()
         } catch {
             session.revertLocalArchive(runId)
-            session.lastError = error.localizedDescription
+            if let message = shownFailure(error) { session.lastError = message }
         }
     }
 }
@@ -1524,7 +1535,7 @@ struct DispatchSheet: View {
                 blobsAvailable = false
                 drafts = []
             }
-            err = error.localizedDescription
+            if let message = shownFailure(error) { err = message }
         }
     }
 }
@@ -1728,7 +1739,7 @@ struct RunDetailView: View {
                                             await reload()
                                             await session.refresh()
                                         } catch {
-                                            err = error.localizedDescription
+                                            if let message = shownFailure(error) { err = message }
                                         }
                                     }
                                 }
@@ -1881,7 +1892,7 @@ struct RunDetailView: View {
                 dismiss()
             } catch {
                 session.revertLocalArchive(runId)
-                err = hideError(error)
+                if !isCancelledRequest(error) { err = hideError(error) }
             }
         }
     }
@@ -1897,7 +1908,7 @@ struct RunDetailView: View {
                 await session.refresh()
             } catch {
                 session.revertLocalArchive(runId)
-                err = error.localizedDescription
+                if let message = shownFailure(error) { err = message }
             }
         }
     }
@@ -1909,7 +1920,7 @@ struct RunDetailView: View {
             session.markOpened(runId)
             err = nil
         } catch {
-            err = error.localizedDescription
+            if let message = shownFailure(error) { err = message }
         }
     }
 
@@ -2012,7 +2023,7 @@ struct ChatHistoryView: View {
             err = nil
             loaded = true
         } catch {
-            err = error.localizedDescription
+            if let message = shownFailure(error) { err = message }
             loaded = true
         }
     }
@@ -2066,7 +2077,7 @@ struct WorkspaceFileView: View {
             do {
                 file = try await session.api().workspaceFile(runId: runId, path: path)
             } catch {
-                err = error.localizedDescription
+                if let message = shownFailure(error) { err = message }
             }
         }
         .navigationDestination(isPresented: Binding(
@@ -2265,7 +2276,7 @@ struct AskView: View {
             await onDone()
             busyAction = nil
         } catch {
-            err = error.localizedDescription
+            if let message = shownFailure(error) { err = message }
             busyAction = nil
         }
     }
@@ -2296,7 +2307,7 @@ struct AskView: View {
             await onDone()
             busyAction = nil
         } catch {
-            err = error.localizedDescription
+            if let message = shownFailure(error) { err = message }
             busyAction = nil
         }
     }
@@ -2402,7 +2413,7 @@ struct SnippetEditSheet: View {
         do {
             try await operation()
         } catch {
-            rowError = error.localizedDescription
+            if let message = shownFailure(error) { rowError = message }
         }
     }
 }
