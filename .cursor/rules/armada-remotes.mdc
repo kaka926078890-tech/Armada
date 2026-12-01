@@ -1,0 +1,32 @@
+---
+description: Keep origin and finogeeks-armada on one master history
+alwaysApply: true
+---
+
+# Armada 两个源
+
+日常主干是自己的 `origin`（`kaka926078890-tech/Armada`）。公开仓库是 `finogeeks-armada`（`https://github.com/finogeeks/cursor-armada`）。两边都是 **`master`**。
+
+两条 `master` 必须是同一条历史。对方多出来的提交不进本地，下一次推过去就不是快进：README 版本表和公开仓库地址会打架，图标和文档会只留在一边。
+
+## 必须
+
+- 改完推 **`git push origin master`**。没听到「推到 finogeeks」就不推 `finogeeks-armada`。
+- 从 finogeeks 拿更新：`git fetch finogeeks-armada`，再把 `finogeeks-armada/master` **合并**进本地 `master`。冲突时两边都留下：版本号用本地表，公开仓库地址和 clone 说明用 finogeeks 那份，图标用 finogeeks 那份。
+- 开发者点名推 finogeeks 之前：先 fetch。`finogeeks-armada/master` 必须已是本地 `master` 的祖先，然后 `git push finogeeks-armada master`。不是祖先就先合并，再推。
+
+## 禁止
+
+```text
+❌ git push --force origin master
+❌ git push --force finogeeks-armada master
+❌ 只 cherry-pick 对方提交（同一改动两个哈希，下次合并必冲突）
+❌ 只拷几个文件过来，把对方提交留在历史外面
+❌ 推 finogeeks 之前不 fetch
+❌ 用一边的 README 整文件盖掉另一边
+```
+
+```text
+✅ fetch 两边 → 合并进本地 master → git push origin master
+✅ 点名之后：对方 master 已在本地历史里 → git push finogeeks-armada master
+```
