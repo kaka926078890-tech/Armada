@@ -18,6 +18,10 @@ Armada 按 **面** 发版：扩展、桌面、iOS、Android 可以不同号。RE
 
 ## Unreleased
 
+### 修复
+
+- 扩展上报给中台的版本改为读取 `extension/package.json`，不再另写一份 `EXTENSION_VERSION`。0.4.80 的包会报 0.4.80。写死的 0.4.79 会让已解包的同号目录一直 Reload。
+
 ---
 
 ## 2026-12-01 — 扩展 0.4.79 · iOS TF 53 · Android 0.1.19 · 桌面 0.1.0
