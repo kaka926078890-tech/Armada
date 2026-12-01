@@ -7,8 +7,8 @@ struct ComposerField: UIViewRepresentable {
     @Binding var text: String
     var placeholder: String
     var enabled: Bool
-    var minHeight: CGFloat = 22
-    var maxHeight: CGFloat = 120
+    var minHeight: CGFloat = 56
+    var maxHeight: CGFloat = 160
     var onPasteImage: ((Data) -> Void)? = nil
 
     func makeCoordinator() -> Coord { Coord(text: $text, onPasteImage: onPasteImage) }
@@ -22,7 +22,7 @@ struct ComposerField: UIViewRepresentable {
         view.font = .preferredFont(forTextStyle: .body)
         view.backgroundColor = .clear
         view.isScrollEnabled = false
-        view.textContainerInset = UIEdgeInsets(top: 1, left: 0, bottom: 1, right: 0)
+        view.textContainerInset = UIEdgeInsets(top: 4, left: 0, bottom: 4, right: 0)
         view.textContainer.lineFragmentPadding = 0
         view.adjustsFontForContentSizeCategory = true
         view.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
@@ -36,7 +36,7 @@ struct ComposerField: UIViewRepresentable {
         view.addSubview(view.placeholderLabel)
         view.placeholderLabel.translatesAutoresizingMaskIntoConstraints = false
         NSLayoutConstraint.activate([
-            view.placeholderLabel.topAnchor.constraint(equalTo: view.topAnchor, constant: 1),
+            view.placeholderLabel.topAnchor.constraint(equalTo: view.topAnchor, constant: 4),
             view.placeholderLabel.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             view.placeholderLabel.trailingAnchor.constraint(lessThanOrEqualTo: view.trailingAnchor),
         ])
@@ -78,8 +78,8 @@ struct ComposerField: UIViewRepresentable {
 }
 
 final class ComposerTextView: UITextView {
-    var minHeight: CGFloat = 22
-    var maxHeight: CGFloat = 120
+    var minHeight: CGFloat = 56
+    var maxHeight: CGFloat = 160
     let placeholderLabel = UILabel()
     var onPasteImage: ((Data) -> Void)?
     private var measuredWidth: CGFloat = -1
