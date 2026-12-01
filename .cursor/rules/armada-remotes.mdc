@@ -1,31 +1,45 @@
 ---
-description: Personal origin and finogeeks stay different; publish only what the developer names
+description: Functional changes may cross Armada remotes; each repo keeps its own docs
 alwaysApply: true
 ---
 
 # Armada 两个源
 
-`origin`（`kaka926078890-tech/Armada`）是自己的仓。`finogeeks-armada`（`https://github.com/finogeeks/cursor-armada`）是公司仓。两边都叫 `master`，内容可以不同。开发者决定哪一段功能进公司仓，也决定公司仓的哪一段进自己的仓。
+`origin`（`kaka926078890-tech/Armada`）是自己的仓。`finogeeks-armada`（`https://github.com/finogeeks/cursor-armada`）是公司仓。两边都叫 `master`。
 
-不要把两个 `master` 合成一条历史。整支 merge 会把公司仓的 README、clone 地址写进自己的仓，也会在下次推送时把这边的版本说明写进公司仓。
+功能代码、测试和资源可以从公司仓拿进来。自己仓的说明不要被公司仓改掉，公司仓的说明也不要被这边改掉。
+
+## 说明留在各自仓
+
+这些路径只描述「这个仓库是谁、怎么 clone、这次对外怎么发版」。同步功能时跳过，两个方向都一样：
+
+- `README.md`
+- `AGENTS.md`
+- `CHANGELOG.md`
+- `desktop/README.md`
+- `mobile/**/README.md`
+- `.cursor/rules/**`
+- 版本号：`extension/package.json` 的 `version`、iOS `CURRENT_PROJECT_VERSION`、Android `versionName` / `versionCode`、桌面 `version`
+
+开发者点名某一份说明或某一次发版时，才动上面这些文件。
 
 ## 必须
 
 - 自己的改动只 `git push origin master`。
-- 公司仓有更新时先 `git fetch finogeeks-armada`，向开发者列出多出来的提交和文件。只取开发者点名的文件或提交。
-- 开发者点名推到公司仓时：在 `finogeeks-armada/master` 之上只放点名的那部分，再 `git push finogeeks-armada master`。README、AGENTS、发版说明这些仓自己的文件，没点名就不带。
+- 从公司仓拿更新：`git fetch finogeeks-armada`，只把功能差异应用到自己的 `master`。说明和版本号保持自己仓里的原文。
+- 开发者点名把某项功能推到公司仓：在 `finogeeks-armada/master` 上只放这项功能的代码和资源，再 `git push finogeeks-armada master`。不带自己仓的说明和版本号。
 
 ## 禁止
 
 ```text
-❌ git merge finogeeks-armada/master 进自己的 master
+❌ git merge finogeeks-armada/master
 ❌ git push finogeeks-armada master 把整个自己的 master 推过去
 ❌ git push --force 任一边的 master
-❌ 用公司仓的 README / AGENTS 覆盖自己的
-❌ 没点名就把图标、文档、版本表一起带走
+❌ 用任一边的 README、AGENTS、CHANGELOG 覆盖另一边
+❌ 功能提交里夹着说明文件时，把说明一并带走
 ```
 
 ```text
-✅ 自己的仓：改完 git push origin master
-✅ 公司仓：fetch 之后只应用点名的路径，从 finogeeks-armada/master 推回去
+✅ 功能差异进自己的 master，说明文件不动
+✅ 点名的功能：只把代码和资源推上 finogeeks-armada/master
 ```
