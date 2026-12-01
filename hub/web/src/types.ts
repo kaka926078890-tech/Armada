@@ -17,7 +17,17 @@ export interface Machine {
       options: { value: string; label: string }[];
       defaultValue: string;
     }[];
+    variants?: {
+      parameterValues: { id: string; value: string }[];
+      label: string;
+      isMaxMode: boolean;
+      isDefaultNonMax: boolean;
+      isDefaultMax: boolean;
+    }[];
   }[];
+  /** Composer 正在用的模型。扩展还没报时没有。 */
+  current_model?: string | null;
+  current_model_params?: { id: string; value: string }[];
   chatgpt_workspaces?: { root: string; label: string; ready: boolean }[];
   chatgpt_port?: "absent" | "down" | "ready";
 }

@@ -203,6 +203,8 @@ export function DispatchModal({
             <ModelChoice
               models={models}
               modelId={pickedModel}
+              currentModel={selectedMachine?.current_model}
+              currentModelParams={selectedMachine?.current_model_params}
               values={paramValues}
               onModel={(id) => { setModelId(id); setParamValues({}); }}
               onValue={(id, value) => setParamValues((cur) => ({ ...cur, [id]: value }))}

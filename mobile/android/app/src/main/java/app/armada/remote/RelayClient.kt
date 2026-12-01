@@ -336,7 +336,16 @@ fun parseWorkspace(o: JSONObject) = WorkspaceDto(
     commandSubmit = o.optBoolean("commandSubmit"),
     commandFollowup = o.optBoolean("commandFollowup"),
     models = parseCursorModels(o.optJSONArray("models")),
-)
+                    currentModel = o.optString("currentModel").trim().takeUnless { it.isEmpty() || it == "null" },
+                    currentModelParams = o.optJSONArray("currentModelParams")?.let { arr ->
+                        (0 until arr.length()).mapNotNull { i ->
+                            val item = arr.optJSONObject(i) ?: return@mapNotNull null
+                            val id = item.optString("id").trim()
+                            val value = item.optString("value")
+                            if (id.isEmpty() || value == "null") null else CursorModelParamValue(id, value)
+                        }
+                    }.orEmpty(),
+                )
 
 private fun modelParamsJson(params: List<CursorModelParamValue>): JSONArray {
     val arr = JSONArray()
@@ -352,7 +361,27 @@ private fun parseCursorModels(raw: JSONArray?): List<CursorModelDto> {
             val id = item.optString("id")
             if (id.isBlank()) continue
             val label = item.optString("label").ifBlank { id }
-            add(CursorModelDto(id, label, parseCursorModelParams(item.optJSONArray("params"))))
+            add(CursorModelDto(id, label, parseCursorModelParams(item.optJSONArray("params")), parseCursorModelVariants(item.optJSONArray("variants"))))
+        }
+    }
+}
+
+private fun parseCursorModelVariants(raw: JSONArray?): List<CursorModelVariant> {
+    if (raw == null) return emptyList()
+    return buildList {
+        for (i in 0 until raw.length()) {
+            val item = raw.optJSONObject(i) ?: continue
+            val label = item.optString("label").trim()
+            if (label.isEmpty()) continue
+            val params = item.optJSONArray("parameterValues")?.let { arr ->
+                (0 until arr.length()).mapNotNull { n ->
+                    val param = arr.optJSONObject(n) ?: return@mapNotNull null
+                    val id = param.optString("id").trim()
+                    val value = param.optString("value")
+                    if (id.isEmpty() || value.isEmpty() || value == "null") null else CursorModelParamValue(id, value)
+                }
+            }.orEmpty()
+            add(CursorModelVariant(params, label, item.optBoolean("isMaxMode"), item.optBoolean("isDefaultNonMax"), item.optBoolean("isDefaultMax")))
         }
     }
 }

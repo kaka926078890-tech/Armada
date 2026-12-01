@@ -1119,8 +1119,16 @@ struct ComposerBar: View {
 
 private let modelEffortIds: Set<String> = ["reasoning_effort", "effort", "reasoning"]
 
-func modelChipLabel(models: [CursorModelDTO], modelId: String, values: [String: String]) -> String {
-    guard let model = models.first(where: { $0.id == modelId }) else { return "当前模型" }
+func currentModelTitle(models: [CursorModelDTO], currentId: String?, values: [String: String] = [:]) -> String {
+    let id = currentId?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+    guard !id.isEmpty else { return "当前模型" }
+    guard models.contains(where: { $0.id == id }) else { return id }
+    return modelChipLabel(models: models, modelId: id, values: values)
+}
+
+func modelChipLabel(models: [CursorModelDTO], modelId: String, values: [String: String], currentId: String? = nil, currentValues: [String: String] = [:]) -> String {
+    guard let model = models.first(where: { $0.id == modelId }) else { return currentModelTitle(models: models, currentId: currentId, values: currentValues) }
+    if !model.variants.isEmpty { return composerTriggerLabel(model: model, values: values) }
     var parts = [model.label]
     for param in model.params where modelEffortIds.contains(param.id) {
         let value = values[param.id] ?? param.defaultValue
@@ -1137,13 +1145,35 @@ func modelChipLabel(models: [CursorModelDTO], modelId: String, values: [String: 
     return parts.joined(separator: " ")
 }
 
+private func sameTriggerParams(_ variant: [CursorModelParamValue], _ given: [CursorModelParamValue]) -> Bool {
+    variant.count == given.count && variant.allSatisfy { item in given.contains { $0.id == item.id && $0.value == item.value } }
+}
+
+func composerTriggerLabel(model: CursorModelDTO, values: [String: String]) -> String {
+    let listed = values.compactMap { key, value -> CursorModelParamValue? in
+        key.isEmpty || value.isEmpty ? nil : CursorModelParamValue(id: key, value: value)
+    }
+    let parameters = model.variants.contains(where: { sameTriggerParams($0.parameterValues, listed) })
+        ? listed
+        : model.params.map { CursorModelParamValue(id: $0.id, value: values[$0.id] ?? $0.defaultValue) }
+    let variant = model.variants.first { sameTriggerParams($0.parameterValues, parameters) }
+        ?? model.variants.first { $0.isDefaultNonMax }
+        ?? model.variants.first { !$0.isMaxMode }
+        ?? model.variants.first
+    if let label = variant?.label, !label.isEmpty { return label }
+    return model.label.isEmpty ? model.id : model.label
+}
+
 struct CursorModelMenu: View {
     let models: [CursorModelDTO]
+    var currentModel: String? = nil
+    var currentValues: [String: String] = [:]
     @Binding var modelId: String
     @Binding var paramValues: [String: String]
     @State private var panel = "root"
 
     private var model: CursorModelDTO? { models.first { $0.id == modelId } }
+    private var using: String { currentModelTitle(models: models, currentId: currentModel, values: currentValues) }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -1163,10 +1193,10 @@ struct CursorModelMenu: View {
                     }
                     if !model.params.isEmpty { Divider() }
                 }
-                menuRow("Model", value: model?.label ?? "当前模型") { panel = "model" }
+                menuRow("Model", value: model?.label ?? using) { panel = "model" }
             } else if panel == "model" {
                 backRow("Model")
-                menuChoice("当前模型", selected: modelId.isEmpty) {
+                menuChoice(using, selected: modelId.isEmpty) {
                     modelId = ""
                     paramValues = [:]
                     panel = "root"
@@ -1266,7 +1296,7 @@ struct DispatchSheet: View {
     private var chatgptTextOnly: Bool { live.workspaceRoot.hasPrefix("chatgpt:") }
     private var models: [CursorModelDTO] { chatgptTextOnly ? [] : live.models }
     private var pickedModel: String { models.contains { $0.id == modelId } ? modelId : "" }
-    private var modelChipText: String { modelChipLabel(models: models, modelId: pickedModel, values: paramValues) }
+    private var modelChipText: String { modelChipLabel(models: models, modelId: pickedModel, values: paramValues, currentId: live.currentModel, currentValues: live.currentValueMap) }
     private var pickedModelParams: [[String: String]]? {
         guard let model = models.first(where: { $0.id == pickedModel }), !model.params.isEmpty else { return nil }
         return model.params.map { ["id": $0.id, "value": paramValues[$0.id] ?? $0.defaultValue] }
@@ -1377,6 +1407,8 @@ struct DispatchSheet: View {
                     .popover(isPresented: $showModelMenu, arrowEdge: .top) {
                         CursorModelMenu(
                             models: models,
+                            currentModel: live.currentModel,
+                            currentValues: live.currentValueMap,
                             modelId: $modelId,
                             paramValues: $paramValues
                         )

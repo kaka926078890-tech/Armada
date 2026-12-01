@@ -1,5 +1,6 @@
 import { homedir } from "os";
 import { join } from "path";
+import { plainCursorDisplayName, type TriggerVariant } from "./modelTriggerLabel";
 
 /** Cursor 目录里的模型标识。`default` 是 Auto。 */
 export const MODEL_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
@@ -19,7 +20,9 @@ export type CursorModelParam = {
 
 export type CursorModelParamValue = { id: string; value: string };
 
-export type CursorModelChoice = { id: string; label: string; params: CursorModelParam[] };
+export type CursorModelVariant = TriggerVariant;
+
+export type CursorModelChoice = { id: string; label: string; params: CursorModelParam[]; variants?: CursorModelVariant[] };
 
 const PARAM_ORDER = ["fast", "context"];
 
@@ -63,7 +66,10 @@ function paramFromDefinition(raw: unknown, variants: unknown): CursorModelParam 
   if (!options.length || (!toggle && !typed.enumParameter)) return null;
   const list = Array.isArray(variants) ? variants : [];
   const preferred = list.find((item) => !!item && typeof item === "object" && (item as { isDefaultNonMaxConfig?: unknown }).isDefaultNonMaxConfig === true) ?? list[0];
-  const stored = preferred && typeof preferred === "object" ? (preferred as { parameters?: unknown }).parameters : undefined;
+  const stored = preferred && typeof preferred === "object"
+    ? (preferred as { parameters?: unknown; parameterValues?: unknown }).parameters
+      ?? (preferred as { parameterValues?: unknown }).parameterValues
+    : undefined;
   const hit = Array.isArray(stored)
     ? stored.find((item) => !!item && typeof item === "object" && (item as { id?: unknown }).id === id)
     : undefined;
@@ -92,6 +98,64 @@ function paramsFromCatalogItem(raw: unknown): CursorModelParam[] {
     const bi = PARAM_ORDER.indexOf(b.id);
     return (ai === -1 ? PARAM_ORDER.length : ai) - (bi === -1 ? PARAM_ORDER.length : bi);
   });
+}
+
+function variantFromRecord(raw: unknown, plain: boolean): CursorModelVariant | null {
+  if (!raw || typeof raw !== "object") return null;
+  const rec = raw as {
+    parameterValues?: unknown;
+    parameters?: unknown;
+    displayNameOutsidePicker?: unknown;
+    displayName?: unknown;
+    label?: unknown;
+    isMaxMode?: unknown;
+    isDefaultNonMaxConfig?: unknown;
+    isDefaultMaxConfig?: unknown;
+    isDefaultNonMax?: unknown;
+    isDefaultMax?: unknown;
+  };
+  const params = parseModelParamValues(rec.parameterValues ?? rec.parameters);
+  if (!params) return null;
+  const source = typeof rec.displayNameOutsidePicker === "string"
+    ? rec.displayNameOutsidePicker
+    : typeof rec.displayName === "string"
+      ? rec.displayName
+      : typeof rec.label === "string" ? rec.label : "";
+  const label = (plain ? plainCursorDisplayName(source) : source.trim()).slice(0, 120);
+  if (!label) return null;
+  return {
+    parameterValues: params,
+    label,
+    isMaxMode: rec.isMaxMode === true,
+    isDefaultNonMax: rec.isDefaultNonMaxConfig === true || rec.isDefaultNonMax === true,
+    isDefaultMax: rec.isDefaultMaxConfig === true || rec.isDefaultMax === true,
+  };
+}
+
+function variantsFromCatalogItem(raw: unknown): CursorModelVariant[] {
+  if (!raw || typeof raw !== "object") return [];
+  const list = (raw as { variants?: unknown }).variants;
+  if (!Array.isArray(list)) return [];
+  const out: CursorModelVariant[] = [];
+  for (const item of list) {
+    const variant = variantFromRecord(item, true);
+    if (!variant) continue;
+    out.push(variant);
+    if (out.length >= 32) break;
+  }
+  return out;
+}
+
+function parseReportedVariants(raw: unknown): CursorModelVariant[] {
+  if (!Array.isArray(raw)) return [];
+  const out: CursorModelVariant[] = [];
+  for (const item of raw) {
+    const variant = variantFromRecord(item, true);
+    if (!variant) continue;
+    out.push(variant);
+    if (out.length >= 32) break;
+  }
+  return out;
 }
 
 function parseOneParam(raw: unknown): CursorModelParam | null {
@@ -134,6 +198,7 @@ export function parseModelChoices(raw: unknown): CursorModelChoice[] {
     if (!id || seen.has(id)) continue;
     seen.add(id);
     const label = typeof rec.label === "string" && rec.label.trim() ? rec.label.trim().slice(0, 80) : id;
+    const variants = parseReportedVariants((rec as { variants?: unknown }).variants);
     const params: CursorModelParam[] = [];
     const paramIds = new Set<string>();
     if (Array.isArray(rec.params)) {
@@ -145,7 +210,7 @@ export function parseModelChoices(raw: unknown): CursorModelChoice[] {
         if (params.length >= 8) break;
       }
     }
-    out.push({ id, label, params });
+    out.push({ id, label, params, ...(variants.length ? { variants } : {}) });
     if (out.length >= 80) break;
   }
   return out;
@@ -233,19 +298,46 @@ export function selectableModels(storage: unknown): CursorModelChoice[] {
     if (m.isLongContextOnly === true || m.onlySupportsCmdK === true) continue;
     if (m.defaultOn !== true && !enabled.includes(id)) continue;
     seen.add(id);
-    const label = typeof m.clientDisplayName === "string" && m.clientDisplayName.trim()
-      ? m.clientDisplayName.trim()
-      : id;
-    out.push({ id, label, params: paramsFromCatalogItem(item) });
+    const named = m as { clientDisplayName?: unknown; inputboxShortModelName?: unknown };
+    const shortName = typeof named.inputboxShortModelName === "string" ? named.inputboxShortModelName.trim() : "";
+    const clientName = typeof named.clientDisplayName === "string" ? named.clientDisplayName.trim() : "";
+    const label = shortName || clientName || id;
+    const variants = variantsFromCatalogItem(item);
+    out.push({ id, label, params: paramsFromCatalogItem(item), ...(variants.length ? { variants } : {}) });
   }
   return out;
 }
 
-export function composerSurfaceModel(storage: unknown): string | null {
+function composerConfig(storage: unknown): { modelName?: unknown; selectedModels?: unknown } | null {
   if (!storage || typeof storage !== "object") return null;
-  const composer = (storage as { aiSettings?: { modelConfig?: { composer?: { modelName?: unknown } } } })
+  const composer = (storage as { aiSettings?: { modelConfig?: { composer?: { modelName?: unknown; selectedModels?: unknown } } } })
     .aiSettings?.modelConfig?.composer;
-  return cursorModelId(composer?.modelName);
+  return composer && typeof composer === "object" ? composer : null;
+}
+
+export function composerSurfaceModel(storage: unknown): string | null {
+  return cursorModelId(composerConfig(storage)?.modelName);
+}
+
+/** Composer 芯片正在用的模型和参数。参数跟 Cursor 弹层里选中的那一组。 */
+export function composerSurfaceSelection(storage: unknown): { id: string; params: CursorModelParamValue[] } | null {
+  const id = composerSurfaceModel(storage);
+  if (!id) return null;
+  const selected = composerConfig(storage)?.selectedModels;
+  const list = Array.isArray(selected) ? selected : [];
+  const hit = list.find((item) => !!item && typeof item === "object" && cursorModelId((item as { modelId?: unknown }).modelId) === id) ?? list[0];
+  const raw = hit && typeof hit === "object" ? (hit as { parameters?: unknown }).parameters : undefined;
+  return { id, params: composerParamValues(raw) };
+}
+
+function composerParamValues(raw: unknown): CursorModelParamValue[] {
+  if (!Array.isArray(raw)) return [];
+  const normalized = raw.map((item) => {
+    if (!item || typeof item !== "object" || typeof (item as { value?: unknown }).value !== "boolean") return item;
+    const value = (item as { value: boolean }).value;
+    return { ...(item as object), value: value ? "true" : "false" };
+  });
+  return parseModelParamValues(normalized) ?? [];
 }
 
 export function cursorStateDbPath(
@@ -288,7 +380,9 @@ export function readCursorUserStorage(dbPath: string): unknown | null {
 export function readCursorModelCatalog(dbPath = cursorStateDbPath()): {
   models: CursorModelChoice[];
   current: string | null;
+  currentParams: CursorModelParamValue[];
 } {
   const storage = readCursorUserStorage(dbPath);
-  return { models: selectableModels(storage), current: composerSurfaceModel(storage) };
+  const selection = composerSurfaceSelection(storage);
+  return { models: selectableModels(storage), current: selection?.id ?? null, currentParams: selection?.params ?? [] };
 }

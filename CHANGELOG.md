@@ -10,6 +10,14 @@ Armada 按 **面** 发版：扩展、桌面、iOS、Android 可以不同号。RE
 
 ## Unreleased
 
+### 新增
+
+- 中台、iOS、Android 没另选模型时，芯片用 Cursor 桌面同一条变体文案（`displayNameOutsidePicker`），不再自己拼 Effort 和 Fast。
+
+### 修复
+
+- 中台详情里点发送后，文字打进 Cursor，窗口会回到前面。注入还没结束时不会抢焦点。
+
 ---
 
 ## 2026-12-01 — 扩展 0.4.76 · iOS TF 50 · Android 0.1.16 · 桌面 0.1.0

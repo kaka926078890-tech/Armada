@@ -1,11 +1,30 @@
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
+import { composerTriggerLabel, parametersForTrigger } from "../../../../extension/src/modelTriggerLabel";
 import type { Machine } from "../types";
 
 export type ModelOption = NonNullable<Machine["models"]>[number];
 type ModelParam = NonNullable<ModelOption["params"]>[number];
 
 const EFFORT_IDS = new Set(["reasoning_effort", "effort", "reasoning"]);
+
+function paramRecord(params?: { id: string; value: string }[] | null): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const param of params ?? []) out[param.id] = param.value;
+  return out;
+}
+
+/** 没选模型时跟 Cursor 芯片一样：模型名，加上 Effort，Fast 打开时再带 Fast。不知道时仍是「当前模型」。 */
+export function currentModelTitle(
+  models: ModelOption[],
+  currentId?: string | null,
+  values: Record<string, string> = {},
+): string {
+  const id = currentId?.trim() ?? "";
+  if (!id) return "当前模型";
+  if (!models.some((item) => item.id === id)) return id;
+  return modelChipLabel(models, id, values);
+}
 
 export function selectedModelParams(
   models: ModelOption[],
@@ -20,10 +39,17 @@ export function selectedModelParams(
   }));
 }
 
-/** 芯片文案跟 Cursor 一样：模型名，加上 Effort，Fast 打开时再带 Fast。Context 不写进芯片。 */
-export function modelChipLabel(models: ModelOption[], modelId: string, values: Record<string, string>): string {
+/** 芯片文案跟 Cursor 的 ModelPickerTrigger 一样：用变体的 displayNameOutsidePicker。没有变体时才拼 Effort 和 Fast。 */
+export function modelChipLabel(
+  models: ModelOption[],
+  modelId: string,
+  values: Record<string, string>,
+  currentId?: string | null,
+  currentValues: Record<string, string> = {},
+): string {
   const model = models.find((item) => item.id === modelId);
-  if (!model) return "当前模型";
+  if (!model) return currentModelTitle(models, currentId, currentValues);
+  if (model.variants?.length) return composerTriggerLabel(model, parametersForTrigger(model, values));
   const parts = [model.label];
   for (const param of model.params ?? []) {
     if (!EFFORT_IDS.has(param.id)) continue;
@@ -80,12 +106,16 @@ export function ModelChoice({
   models,
   modelId,
   values,
+  currentModel,
+  currentModelParams,
   onModel,
   onValue,
 }: {
   models: ModelOption[];
   modelId: string;
   values: Record<string, string>;
+  currentModel?: string | null;
+  currentModelParams?: { id: string; value: string }[] | null;
   onModel: (id: string) => void;
   onValue: (id: string, value: string) => void;
 }) {
@@ -134,6 +164,7 @@ export function ModelChoice({
     setOpen(true);
   };
 
+  const using = currentModelTitle(models, currentModel, paramRecord(currentModelParams));
   const paramValue = (param: ModelParam) => values[param.id] ?? param.defaultValue;
   const paramLabel = (param: ModelParam) => param.options.find((option) => option.value === paramValue(param))?.label ?? paramValue(param);
 
@@ -178,7 +209,7 @@ export function ModelChoice({
           <button type="button" className={rowClass()} onPointerDown={(event) => press(event, () => setPanel("model"))} onClick={(event) => press(event, () => setPanel("model"))}>
             <span>Model</span>
             <span className="flex items-center gap-1 text-muted-foreground">
-              {model?.label ?? "当前模型"}
+              {model?.label ?? using}
               <Chevron />
             </span>
           </button>
@@ -187,7 +218,7 @@ export function ModelChoice({
         <OptionList
           title={panel === "model" ? "Model" : params.find((param) => param.id === panel)?.label ?? "选项"}
           options={panel === "model"
-            ? [{ value: "", label: "当前模型" }, ...models.map((item) => ({ value: item.id, label: item.label }))]
+            ? [{ value: "", label: using }, ...models.map((item) => ({ value: item.id, label: item.label }))]
             : (params.find((param) => param.id === panel)?.options ?? [])}
           selected={panel === "model" ? modelId : (params.find((param) => param.id === panel) ? paramValue(params.find((param) => param.id === panel)!) : "")}
           onBack={() => setPanel("root")}
@@ -218,7 +249,7 @@ export function ModelChoice({
         aria-label="模型"
         onClick={toggle}
       >
-        <span className="truncate">{modelChipLabel(models, modelId, values)}</span>
+        <span className="truncate">{modelChipLabel(models, modelId, values, currentModel, paramRecord(currentModelParams))}</span>
         <ChevronDown />
       </button>
       {menu}

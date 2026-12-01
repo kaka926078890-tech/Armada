@@ -121,6 +121,28 @@ describe("Registry", () => {
     expect(JSON.parse(reg.getMachine("m-1")!.open_workspaces)).toEqual(["/ws/a", "/ws/b"]);
   });
 
+  test("heartbeat stores the composer model and clears it", () => {
+    const { reg } = setup();
+    const ws = fakeWs();
+    register(reg, ws);
+    let n = 0;
+    reg.onMachinesChanged = () => { n += 1; };
+    reg.onHeartbeat(ws, { openWorkspaces: ["/ws/a"], currentModel: "grok-4.7", currentModelParams: [{ id: "reasoning_effort", value: "low" }, { id: "fast", value: "true" }] });
+    expect(n).toBe(1);
+    expect(reg.listMachines()[0]?.current_model).toBe("grok-4.7");
+    expect(reg.listMachines()[0]?.current_model_params).toEqual([{ id: "reasoning_effort", value: "low" }, { id: "fast", value: "true" }]);
+    reg.onHeartbeat(ws, { openWorkspaces: ["/ws/a"] });
+    expect(reg.listMachines()[0]?.current_model).toBe("grok-4.7");
+    expect(reg.listMachines()[0]?.current_model_params).toEqual([{ id: "reasoning_effort", value: "low" }, { id: "fast", value: "true" }]);
+    reg.onHeartbeat(ws, { openWorkspaces: ["/ws/a"], currentModel: "grok-4.7", currentModelParams: [{ id: "reasoning_effort", value: "high" }] });
+    expect(n).toBe(2);
+    reg.onHeartbeat(ws, { openWorkspaces: ["/ws/a"], currentModel: null });
+    expect(reg.listMachines()[0]?.current_model).toBeNull();
+    expect(reg.listMachines()[0]?.current_model_params).toEqual([]);
+    reg.onHeartbeat(ws, { openWorkspaces: ["/ws/a"], currentModel: "../x" });
+    expect(reg.listMachines()[0]?.current_model).toBeNull();
+  });
+
   test("heartbeat stores queueMessageDefaultBehavior", () => {
     const { reg } = setup();
     const ws = fakeWs();

@@ -13,15 +13,49 @@ struct CursorModelParam: Decodable, Hashable, Identifiable {
     var defaultValue: String
 }
 
+struct CursorModelParamValue: Decodable, Hashable {
+    var id: String
+    var value: String
+}
+
+struct CursorModelVariant: Decodable, Hashable {
+    var parameterValues: [CursorModelParamValue]
+    var label: String
+    var isMaxMode: Bool
+    var isDefaultNonMax: Bool
+    var isDefaultMax: Bool
+
+    init(parameterValues: [CursorModelParamValue], label: String, isMaxMode: Bool = false, isDefaultNonMax: Bool = false, isDefaultMax: Bool = false) {
+        self.parameterValues = parameterValues
+        self.label = label
+        self.isMaxMode = isMaxMode
+        self.isDefaultNonMax = isDefaultNonMax
+        self.isDefaultMax = isDefaultMax
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        parameterValues = try c.decodeIfPresent([CursorModelParamValue].self, forKey: .parameterValues) ?? []
+        label = try c.decodeIfPresent(String.self, forKey: .label) ?? ""
+        isMaxMode = try c.decodeIfPresent(Bool.self, forKey: .isMaxMode) ?? false
+        isDefaultNonMax = try c.decodeIfPresent(Bool.self, forKey: .isDefaultNonMax) ?? false
+        isDefaultMax = try c.decodeIfPresent(Bool.self, forKey: .isDefaultMax) ?? false
+    }
+
+    private enum CodingKeys: String, CodingKey { case parameterValues, label, isMaxMode, isDefaultNonMax, isDefaultMax }
+}
+
 struct CursorModelDTO: Decodable, Hashable, Identifiable {
     var id: String
     var label: String
     var params: [CursorModelParam]
+    var variants: [CursorModelVariant]
 
-    init(id: String, label: String, params: [CursorModelParam] = []) {
+    init(id: String, label: String, params: [CursorModelParam] = [], variants: [CursorModelVariant] = []) {
         self.id = id
         self.label = label
         self.params = params
+        self.variants = variants
     }
 
     init(from decoder: Decoder) throws {
@@ -29,9 +63,10 @@ struct CursorModelDTO: Decodable, Hashable, Identifiable {
         id = try c.decode(String.self, forKey: .id)
         label = try c.decodeIfPresent(String.self, forKey: .label) ?? id
         params = try c.decodeIfPresent([CursorModelParam].self, forKey: .params) ?? []
+        variants = try c.decodeIfPresent([CursorModelVariant].self, forKey: .variants) ?? []
     }
 
-    private enum CodingKeys: String, CodingKey { case id, label, params }
+    private enum CodingKeys: String, CodingKey { case id, label, params, variants }
 }
 
 struct WorkspaceDTO: Decodable, Identifiable, Hashable {
@@ -46,13 +81,20 @@ struct WorkspaceDTO: Decodable, Identifiable, Hashable {
     var commandSubmit: Bool
     var commandFollowup: Bool
     var models: [CursorModelDTO]
+    var currentModel: String?
+    var currentModelParams: [CursorModelParamValue]
     var id: String { workspaceId }
     /// 新派发、重试。调试口通，或者这个工作区声明了不靠调试口提交。
     var canDispatch: Bool { online && (cdpReady || commandSubmit) }
     /// 续聊。Mac 没有 commandFollowup，调试口不通时这里仍是 false。
     var canFollowupInject: Bool { online && (cdpReady || commandFollowup) }
+    var currentValueMap: [String: String] {
+        var out: [String: String] = [:]
+        for item in currentModelParams { out[item.id] = item.value }
+        return out
+    }
 
-    init(workspaceId: String, machineId: String, workspaceRoot: String, label: String, machineName: String = "", os: String = "", online: Bool = true, cdpReady: Bool = false, commandSubmit: Bool = false, commandFollowup: Bool = false, models: [CursorModelDTO] = []) {
+    init(workspaceId: String, machineId: String, workspaceRoot: String, label: String, machineName: String = "", os: String = "", online: Bool = true, cdpReady: Bool = false, commandSubmit: Bool = false, commandFollowup: Bool = false, models: [CursorModelDTO] = [], currentModel: String? = nil, currentModelParams: [CursorModelParamValue] = []) {
         self.workspaceId = workspaceId
         self.machineId = machineId
         self.workspaceRoot = workspaceRoot
@@ -64,6 +106,8 @@ struct WorkspaceDTO: Decodable, Identifiable, Hashable {
         self.commandSubmit = commandSubmit
         self.commandFollowup = commandFollowup
         self.models = models
+        self.currentModel = currentModel
+        self.currentModelParams = currentModelParams
     }
 
     init(from decoder: Decoder) throws {
@@ -79,10 +123,13 @@ struct WorkspaceDTO: Decodable, Identifiable, Hashable {
         commandSubmit = try c.decodeIfPresent(Bool.self, forKey: .commandSubmit) ?? false
         commandFollowup = try c.decodeIfPresent(Bool.self, forKey: .commandFollowup) ?? false
         models = try c.decodeIfPresent([CursorModelDTO].self, forKey: .models) ?? []
+        let reported = try c.decodeIfPresent(String.self, forKey: .currentModel)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        currentModel = (reported?.isEmpty == false) ? reported : nil
+        currentModelParams = try c.decodeIfPresent([CursorModelParamValue].self, forKey: .currentModelParams) ?? []
     }
 
     enum CodingKeys: String, CodingKey {
-        case workspaceId, machineId, workspaceRoot, label, machineName, os, online, cdpReady, commandSubmit, commandFollowup, models
+        case workspaceId, machineId, workspaceRoot, label, machineName, os, online, cdpReady, commandSubmit, commandFollowup, models, currentModel, currentModelParams
     }
 }
 

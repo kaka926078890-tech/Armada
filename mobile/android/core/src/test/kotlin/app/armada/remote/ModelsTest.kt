@@ -20,6 +20,30 @@ class ModelsTest {
     )
 
     @Test
+    fun currentModelTitleUsesTheReportedName() {
+        val grok = CursorModelDto(
+            "grok-4.7",
+            "Grok 4.7",
+            listOf(
+                CursorModelParam("fast", "Fast", "toggle", listOf(CursorModelParamOption("true", "Fast")), "true"),
+                CursorModelParam("reasoning_effort", "Effort", "choice", listOf(CursorModelParamOption("low", "Low"), CursorModelParamOption("high", "High")), "high"),
+            ),
+        )
+        assertEquals("当前模型", currentModelTitle(listOf(grok), null))
+        assertEquals("当前模型", currentModelTitle(listOf(grok), "  "))
+        assertEquals("Grok 4.7 Low Fast", currentModelTitle(listOf(grok), "grok-4.7", mapOf("reasoning_effort" to "low", "fast" to "true")))
+        assertEquals("composer-2.5", currentModelTitle(listOf(grok), "composer-2.5"))
+        assertEquals("Grok 4.7 Low Fast", modelChipLabel(listOf(grok), "", emptyMap(), "grok-4.7", mapOf("reasoning_effort" to "low", "fast" to "true")))
+        val baked = grok.copy(variants = listOf(CursorModelVariant(
+            listOf(CursorModelParamValue("thinking", "false")),
+            "Claude Opus 4.5 No Thinking",
+            isDefaultNonMax = true,
+        )))
+        assertEquals("Claude Opus 4.5 No Thinking", composerTriggerLabel(baked, listOf(CursorModelParamValue("thinking", "false"))))
+        assertEquals("Claude Opus 4.5 No Thinking", modelChipLabel(listOf(baked), "", emptyMap(), baked.id, mapOf("thinking" to "false")))
+    }
+
+    @Test
     fun reloadNoticeHidesJsonNull() {
         assertEquals(null, visibleReloadNotice(null))
         assertEquals(null, visibleReloadNotice(""))

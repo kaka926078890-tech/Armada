@@ -1073,7 +1073,7 @@ fun DispatchSheet(vm: SessionVm, workspace: WorkspaceDto, followupRunId: String?
                     val picked = models.firstOrNull { it.id == pickedModel }
                     Box {
                         TextButton(onClick = { modelPanel = "root"; modelMenu = true }) {
-                            Text(modelChipLabel(models, pickedModel, paramValues))
+                            Text(modelChipLabel(models, pickedModel, paramValues, live.currentModel, live.currentValueMap))
                         }
                         DropdownMenu(expanded = modelMenu, onDismissRequest = { modelMenu = false; modelPanel = "root" }) {
                             if (modelPanel == "root") {
@@ -1096,12 +1096,12 @@ fun DispatchSheet(vm: SessionVm, workspace: WorkspaceDto, followupRunId: String?
                                     }
                                 }
                                 DropdownMenuItem(
-                                    text = { Text("Model    ${picked?.label ?: "当前模型"}") },
+                                    text = { Text("Model    ${picked?.label ?: currentModelTitle(models, live.currentModel, live.currentValueMap)}") },
                                     onClick = { modelPanel = "model" },
                                 )
                             } else if (modelPanel == "model") {
                                 DropdownMenuItem(text = { Text("返回") }, onClick = { modelPanel = "root" })
-                                DropdownMenuItem(text = { Text("当前模型") }, onClick = { modelId = ""; paramValues = emptyMap(); modelPanel = "root" })
+                                DropdownMenuItem(text = { Text(currentModelTitle(models, live.currentModel, live.currentValueMap)) }, onClick = { modelId = ""; paramValues = emptyMap(); modelPanel = "root" })
                                 models.forEach { item ->
                                     DropdownMenuItem(text = { Text(item.label) }, onClick = { modelId = item.id; paramValues = emptyMap(); modelPanel = "root" })
                                 }

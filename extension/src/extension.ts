@@ -567,10 +567,14 @@ export function activate(context: vscode.ExtensionContext): void {
   };
   ensureHooks();
 
-  const modelReport = (): { models?: ReturnType<typeof readCursorModelCatalog>["models"] } => {
+  const modelReport = (): { models?: ReturnType<typeof readCursorModelCatalog>["models"]; currentModel?: string | null; currentModelParams?: { id: string; value: string }[] } => {
     try {
-      const models = readCursorModelCatalog().models;
-      return models.length ? { models } : {};
+      const catalog = readCursorModelCatalog();
+      return {
+        ...(catalog.models.length ? { models: catalog.models } : {}),
+        currentModel: catalog.current,
+        currentModelParams: catalog.currentParams,
+      };
     } catch {
       return {};
     }

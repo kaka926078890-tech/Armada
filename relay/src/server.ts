@@ -38,6 +38,9 @@ export type WorkspaceSnap = {
   /** 这个工作区可以不靠调试口续聊。Mac 和 Windows 都靠这一列，和 commandSubmit 分开。 */
   commandFollowup?: boolean;
   models?: CursorModelChoice[];
+  /** Composer 正在用的模型。没报上来时不带。 */
+  currentModel?: string;
+  currentModelParams?: CursorModelParamValue[];
 };
 
 type CursorReloadSnap = {
@@ -555,6 +558,8 @@ export function createRelayServer(opts: {
       commandSubmit: boolean;
       commandFollowup: boolean;
       models: CursorModelChoice[];
+      currentModel?: string;
+      currentModelParams?: CursorModelParamValue[];
     }[];
     cursorReload?: CursorReloadSnap;
   } {
@@ -573,6 +578,8 @@ export function createRelayServer(opts: {
       commandSubmit: w.commandSubmit === true,
       commandFollowup: w.commandFollowup === true,
       models: w.models ?? [],
+      ...(w.currentModel ? { currentModel: w.currentModel } : {}),
+      ...(w.currentModelParams?.length ? { currentModelParams: w.currentModelParams } : {}),
     }));
     const maxAttachments = storedAttachmentCap(fleetId);
     const cap = maxAttachments ? { maxAttachments } : {};
@@ -1307,6 +1314,8 @@ export function createRelayServer(opts: {
             const followRoots = stringList(m.command_followup_workspaces);
           for (const root of roots) {
             if (typeof root === "string") {
+              const currentModel = cursorModelId(m.current_model);
+              const currentModelParams = currentModel ? parseModelParamValues(m.current_model_params) ?? [] : [];
               slots.push({
                 machineId: m.id ?? m.machineId,
                 workspaceRoot: root,
@@ -1318,6 +1327,8 @@ export function createRelayServer(opts: {
                 commandSubmit: submitRoots.includes(root),
                 commandFollowup: followRoots.includes(root),
                 models: parseModelChoices(m.models),
+                ...(currentModel ? { currentModel } : {}),
+                ...(currentModelParams.length ? { currentModelParams } : {}),
               });
             }
           }

@@ -1,7 +1,7 @@
 import type { Database } from "bun:sqlite";
 import type { ArmadaSocket } from "./ws";
 import { cmpSemver } from "../../desktop-core/src/cursorReload";
-import { parseModelChoices, type CursorModelChoice } from "../../extension/src/cursorModels";
+import { cursorModelId, parseModelChoices, parseModelParamValues, type CursorModelChoice, type CursorModelParamValue } from "../../extension/src/cursorModels";
 import { workspacePathIn, workspacePathsEqual } from "../../extension/src/workspacePath";
 
 export interface MachineInfo {
@@ -24,6 +24,10 @@ export interface MachineRow {
   command_followup_workspaces?: string[];
   /** 这台 Cursor 账号当前能选的模型。空数组表示扩展还没报上来。 */
   models?: CursorModelChoice[];
+  /** Composer 正在用的模型。没报上来时是 null。 */
+  current_model?: string | null;
+  /** 和 Cursor 芯片同一组参数。 */
+  current_model_params?: CursorModelParamValue[];
 }
 
 type Conn = {
@@ -36,10 +40,26 @@ type Conn = {
   /** Mac 问询在工作台页面内按键，不靠 9222，也不走系统键盘。 */
   commandAnswerAsk: boolean;
   models: CursorModelChoice[];
+  currentModel: string | null;
+  currentModelParams: CursorModelParamValue[];
 };
 
 export function parseCdpReady(v: unknown): boolean | null {
   return typeof v === "boolean" ? v : null;
+}
+
+/** 心跳没带这个字段时不改。带了 null 或非法值就清掉。 */
+export function reportedCurrentModel(msg: object): string | null | undefined {
+  if (!Object.prototype.hasOwnProperty.call(msg, "currentModel")) return undefined;
+  const raw = (msg as { currentModel?: unknown }).currentModel;
+  if (raw == null || raw === "") return null;
+  return cursorModelId(raw);
+}
+
+export function reportedCurrentParams(msg: object, model: string | null | undefined): CursorModelParamValue[] | undefined {
+  if (model === undefined) return undefined;
+  if (!model) return [];
+  return parseModelParamValues((msg as { currentModelParams?: unknown }).currentModelParams) ?? [];
 }
 
 export type InjectRoute =
@@ -87,6 +107,9 @@ export class Registry {
   private conns = new Map<string, Conn>();
   /** 窗口重载的空档里套接字先断。模型列表留在这里，续聊仍能校验刚才选过的模型。 */
   private lastModels = new Map<string, CursorModelChoice[]>();
+  /** 断线后仍能显示刚才 Composer 用的模型名。 */
+  private lastCurrentModel = new Map<string, string | null>();
+  private lastCurrentParams = new Map<string, CursorModelParamValue[]>();
   /** Workspaces this process has seen on a live socket. Cleared when the machine has no connections. */
   private everOpen = new Map<string, Set<string>>();
   /** Roots whose socket dropped and have not come back. Heartbeat removal does not enter this map. */
@@ -126,6 +149,8 @@ export class Registry {
       command_submit_workspaces: this.commandSubmitWorkspaces(r.id),
       command_followup_workspaces: this.commandFollowupWorkspaces(r.id),
       models: this.modelsFor(r.id),
+      current_model: this.currentModelFor(r.id),
+      current_model_params: this.currentParamsFor(r.id),
     }));
   }
 
@@ -182,8 +207,15 @@ export class Registry {
       commandFollowup: msg.commandFollowup === true,
       commandAnswerAsk: msg.commandAnswerAsk === true,
       models: Array.isArray(msg.models) ? parseModelChoices(msg.models) : (this.lastModels.get(machineId) ?? []),
+      currentModel: reportedCurrentModel(msg) ?? this.lastCurrentModel.get(machineId) ?? null,
+      currentModelParams: reportedCurrentParams(msg, reportedCurrentModel(msg)) ?? this.lastCurrentParams.get(machineId) ?? [],
     });
     if (Array.isArray(msg.models)) this.lastModels.set(machineId, parseModelChoices(msg.models));
+    const reported = reportedCurrentModel(msg);
+    if (reported !== undefined) {
+      this.lastCurrentModel.set(machineId, reported);
+      this.lastCurrentParams.set(machineId, reportedCurrentParams(msg, reported) ?? []);
+    }
     this.upsertMachine({
       id: machineId, name: msg.name, os,
       cursorVersion: msg.cursorVersion, extensionVersion: msg.extensionVersion,
@@ -203,6 +235,7 @@ export class Registry {
     const prevSubmit = conn ? this.commandSubmitWorkspaces(id) : [];
     const prevFollow = conn ? this.commandFollowupWorkspaces(id) : [];
     const prevModels = JSON.stringify(this.modelsFor(id));
+    const prevCurrent = JSON.stringify({ id: this.currentModelFor(id), params: this.currentParamsFor(id) });
     if (conn && conn.ws === ws) {
       conn.openWorkspaces = msg.openWorkspaces ?? [];
       if (typeof msg.cdpReady === "boolean") conn.cdpReady = msg.cdpReady;
@@ -213,13 +246,21 @@ export class Registry {
         conn.models = parseModelChoices(msg.models);
         this.lastModels.set(id, conn.models);
       }
+      const reported = reportedCurrentModel(msg);
+      if (reported !== undefined) {
+        conn.currentModel = reported;
+        conn.currentModelParams = reportedCurrentParams(msg, reported) ?? [];
+        this.lastCurrentModel.set(id, reported);
+        this.lastCurrentParams.set(id, conn.currentModelParams);
+      }
     }
     const wsChanged = this.refreshMachineWorkspaces(id);
     const readyChanged = this.machineCdpReady(id) !== prevReady;
     const submitChanged = JSON.stringify(prevSubmit) !== JSON.stringify(this.commandSubmitWorkspaces(id));
     const followChanged = JSON.stringify(prevFollow) !== JSON.stringify(this.commandFollowupWorkspaces(id));
     const modelsChanged = prevModels !== JSON.stringify(this.modelsFor(id));
-    if (wsChanged || readyChanged || submitChanged || followChanged || modelsChanged) this.onMachinesChanged();
+    const currentChanged = JSON.stringify({ id: this.currentModelFor(id), params: this.currentParamsFor(id) }) !== prevCurrent;
+    if (wsChanged || readyChanged || submitChanged || followChanged || modelsChanged || currentChanged) this.onMachinesChanged();
     this.db.query(
       "UPDATE machines SET last_seen_at=?1, status='online' WHERE id=?2"
     ).run(Date.now(), id);
@@ -418,6 +459,34 @@ export class Registry {
     }
     if (live) return [...seen.values()];
     return this.lastModels.get(machineId) ?? [];
+  }
+
+  currentModelFor(machineId: string): string | null {
+    let live = false;
+    let value: string | null = null;
+    for (const c of this.conns.values()) {
+      if (c.machineId !== machineId) continue;
+      live = true;
+      if (c.currentModel) value = c.currentModel;
+    }
+    if (live) return value;
+    return this.lastCurrentModel.get(machineId) ?? null;
+  }
+
+  currentParamsFor(machineId: string): CursorModelParamValue[] {
+    let live = false;
+    let params: CursorModelParamValue[] = [];
+    let found = false;
+    for (const c of this.conns.values()) {
+      if (c.machineId !== machineId) continue;
+      live = true;
+      if (c.currentModel) {
+        params = c.currentModelParams;
+        found = true;
+      }
+    }
+    if (live) return found ? params : [];
+    return this.lastCurrentParams.get(machineId) ?? [];
   }
 
   commandSubmitWorkspaces(machineId: string): string[] {

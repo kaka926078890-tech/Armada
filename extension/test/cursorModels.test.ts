@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
-import { composerSurfaceModel, cursorModelId, parseModelChoices, parseModelParamValues, resolveModelParams, selectableModels } from "../src/cursorModels";
+import { composerSurfaceModel, composerSurfaceSelection, cursorModelId, parseModelChoices, parseModelParamValues, resolveModelParams, selectableModels } from "../src/cursorModels";
+import { composerTriggerLabel } from "../src/modelTriggerLabel";
 
 describe("selectableModels", () => {
   test("keeps default-on models and ones the user turned on", () => {
@@ -101,10 +102,77 @@ describe("selectableModels", () => {
     ]);
   });
 
+  test("composer trigger uses the catalog variant name, not a rebuilt suffix", () => {
+    const [grok, opus] = selectableModels({
+      availableDefaultModels2: [
+        {
+          name: "grok-4.7",
+          clientDisplayName: "Grok 4.7",
+          inputboxShortModelName: "Grok 4.7",
+          defaultOn: true,
+          variants: [
+            {
+              parameterValues: [{ id: "context", value: "256k" }, { id: "reasoning_effort", value: "low" }, { id: "fast", value: "true" }],
+              displayNameOutsidePicker: "Grok 4.7 <span style=\"color: var(--cursor-text-tertiary);\"> Low Fast\u200b\u200b</span>",
+              isMaxMode: false,
+            },
+            {
+              parameterValues: [{ id: "context", value: "500k" }, { id: "reasoning_effort", value: "low" }, { id: "fast", value: "true" }],
+              displayNameOutsidePicker: "Grok 4.7 <span style=\"color: var(--cursor-text-tertiary);\"> Low Fast\u200b\u200b</span>",
+              isMaxMode: true,
+            },
+          ],
+        },
+        {
+          name: "claude-opus-4-5",
+          clientDisplayName: "Claude Opus 4.5",
+          defaultOn: true,
+          variants: [{
+            parameterValues: [{ id: "thinking", value: "false" }],
+            displayNameOutsidePicker: "Claude Opus 4.5 <span style=\"color: var(--cursor-text-tertiary);\">No Thinking</span>",
+            isDefaultNonMaxConfig: true,
+          }],
+        },
+      ],
+    });
+    expect(composerTriggerLabel(grok!, [
+      { id: "fast", value: "true" },
+      { id: "reasoning_effort", value: "low" },
+      { id: "context", value: "256k" },
+    ])).toBe("Grok 4.7 Low Fast");
+    expect(composerTriggerLabel(opus!, [{ id: "thinking", value: "false" }])).toBe("Claude Opus 4.5 No Thinking");
+    expect(composerTriggerLabel(opus!, [])).toBe("Claude Opus 4.5 No Thinking");
+    const reported = parseModelChoices([{ id: "grok-4.7", label: "Grok 4.7", params: [], variants: grok?.variants }]);
+    expect(reported[0]?.variants?.[0]?.label).toBe("Grok 4.7 Low Fast");
+  });
+
   test("composerSurfaceModel reads the composer surface", () => {
     expect(composerSurfaceModel({
       aiSettings: { modelConfig: { composer: { modelName: "grok-4.7" } } },
     })).toBe("grok-4.7");
     expect(composerSurfaceModel({})).toBeNull();
+    expect(composerSurfaceSelection({
+      aiSettings: { modelConfig: { composer: {
+        modelName: "grok-4.7",
+        selectedModels: [{ modelId: "grok-4.7", parameters: [{ id: "fast", value: true }] }],
+      } } },
+    })?.params).toEqual([{ id: "fast", value: "true" }]);
+    expect(composerSurfaceSelection({
+      aiSettings: { modelConfig: { composer: {
+        modelName: "grok-4.7",
+        selectedModels: [{ modelId: "grok-4.7", parameters: [
+          { id: "context", value: "256k" },
+          { id: "reasoning_effort", value: "low" },
+          { id: "fast", value: "true" },
+        ] }],
+      } } },
+    })).toEqual({
+      id: "grok-4.7",
+      params: [
+        { id: "context", value: "256k" },
+        { id: "reasoning_effort", value: "low" },
+        { id: "fast", value: "true" },
+      ],
+    });
   });
 });

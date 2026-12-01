@@ -37,7 +37,8 @@ async function start() {
   ws.addEventListener("message", (e) => inbound.push(JSON.parse(String(e.data))));
   ws.send(JSON.stringify({
     type: "register", machineId: "m-1", windowId: "w-1", name: "Mac-A",
-    os: "darwin-arm64", openWorkspaces: ["/ws/a"], cdpReady: true, models,
+    os: "darwin-arm64", openWorkspaces: ["/ws/a"], cdpReady: true, models, currentModel: "grok-4.7",
+    currentModelParams: [{ id: "reasoning_effort", value: "low" }, { id: "fast", value: "true" }],
   }));
   await new Promise((r) => setTimeout(r, 80));
   inbound.length = 0;
@@ -52,8 +53,10 @@ async function start() {
 describe("model choice", () => {
   test("new dispatch sends the chosen model and rejects one this Cursor did not report", async () => {
     const { ws, inbound, api } = await start();
-    const machines = await (await api("/api/machines")).json() as { models: { id: string }[] }[];
+    const machines = await (await api("/api/machines")).json() as { models: { id: string }[]; current_model?: string | null; current_model_params?: { id: string; value: string }[] }[];
     expect(machines[0]?.models.map((item) => item.id)).toEqual(["default", "grok-4.7"]);
+    expect(machines[0]?.current_model).toBe("grok-4.7");
+    expect(machines[0]?.current_model_params).toEqual([{ id: "reasoning_effort", value: "low" }, { id: "fast", value: "true" }]);
 
     const plain = await api("/api/runs", {
       method: "POST",

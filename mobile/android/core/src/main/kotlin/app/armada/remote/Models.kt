@@ -18,16 +18,63 @@ data class CursorModelParamValue(
     val value: String,
 )
 
+data class CursorModelVariant(
+    val parameterValues: List<CursorModelParamValue>,
+    val label: String,
+    val isMaxMode: Boolean = false,
+    val isDefaultNonMax: Boolean = false,
+    val isDefaultMax: Boolean = false,
+)
+
 data class CursorModelDto(
     val id: String,
     val label: String,
     val params: List<CursorModelParam> = emptyList(),
+    val variants: List<CursorModelVariant> = emptyList(),
 )
+
+private fun sameTriggerParams(variant: List<CursorModelParamValue>, given: List<CursorModelParamValue>): Boolean =
+    variant.size == given.size && variant.all { item -> given.any { it.id == item.id && it.value == item.value } }
+
+/** Cursor `variants.find`：参数完全相同的第一条。对不上就用默认变体。 */
+fun resolveTriggerVariant(variants: List<CursorModelVariant>, parameters: List<CursorModelParamValue>): CursorModelVariant? {
+    variants.firstOrNull { sameTriggerParams(it.parameterValues, parameters) }?.let { return it }
+    return variants.firstOrNull { it.isDefaultNonMax }
+        ?: variants.firstOrNull { !it.isMaxMode }
+        ?: variants.firstOrNull()
+}
+
+fun parametersForTrigger(model: CursorModelDto, values: Map<String, String>): List<CursorModelParamValue> {
+    val listed = values.map { CursorModelParamValue(it.key, it.value) }.filter { it.id.isNotBlank() && it.value.isNotBlank() }
+    if (model.variants.any { sameTriggerParams(it.parameterValues, listed) }) return listed
+    return model.params.map { CursorModelParamValue(it.id, values[it.id] ?: it.defaultValue) }
+}
+
+fun composerTriggerLabel(model: CursorModelDto, parameters: List<CursorModelParamValue>): String {
+    val variant = resolveTriggerVariant(model.variants, parameters)
+    if (!variant?.label.isNullOrBlank()) return variant.label
+    return model.label.ifBlank { model.id }
+}
 
 private val modelEffortIds = setOf("reasoning_effort", "effort", "reasoning")
 
-fun modelChipLabel(models: List<CursorModelDto>, modelId: String, values: Map<String, String>): String {
-    val model = models.firstOrNull { it.id == modelId } ?: return "当前模型"
+/** 没选模型时跟 Cursor 芯片一样：模型名，加上 Effort，Fast 打开时再带 Fast。不知道时仍是「当前模型」。 */
+fun currentModelTitle(models: List<CursorModelDto>, currentId: String?, values: Map<String, String> = emptyMap()): String {
+    val id = currentId?.trim().orEmpty()
+    if (id.isEmpty()) return "当前模型"
+    if (models.none { it.id == id }) return id
+    return modelChipLabel(models, id, values)
+}
+
+fun modelChipLabel(
+    models: List<CursorModelDto>,
+    modelId: String,
+    values: Map<String, String>,
+    currentId: String? = null,
+    currentValues: Map<String, String> = emptyMap(),
+): String {
+    val model = models.firstOrNull { it.id == modelId } ?: return currentModelTitle(models, currentId, currentValues)
+    if (model.variants.isNotEmpty()) return composerTriggerLabel(model, parametersForTrigger(model, values))
     val parts = mutableListOf(model.label)
     for (param in model.params) {
         if (param.id !in modelEffortIds) continue
@@ -53,7 +100,10 @@ data class WorkspaceDto(
     val commandSubmit: Boolean = false,
     val commandFollowup: Boolean = false,
     val models: List<CursorModelDto> = emptyList(),
+    val currentModel: String? = null,
+    val currentModelParams: List<CursorModelParamValue> = emptyList(),
 ) {
+    val currentValueMap: Map<String, String> get() = currentModelParams.associate { it.id to it.value }
     /** 新派发、重试。调试口通，或者这个工作区声明了不靠调试口提交。 */
     val canDispatch: Boolean get() = online && (cdpReady || commandSubmit)
     /** 续聊。Mac 没有 commandFollowup，调试口不通时这里仍是 false。 */
