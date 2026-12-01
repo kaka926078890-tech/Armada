@@ -11,8 +11,8 @@ android {
         applicationId = "app.armada.remote"
         minSdk = 26
         targetSdk = 35
-        versionCode = 18
-        versionName = "0.1.17"
+        versionCode = 19
+        versionName = "0.1.18"
     }
     buildTypes {
         release {
