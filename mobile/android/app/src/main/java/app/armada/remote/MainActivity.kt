@@ -73,6 +73,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.compose.runtime.remember
@@ -134,6 +135,20 @@ class MainActivity : ComponentActivity() {
 
 val LocalAppTheme = compositionLocalOf { "dark" }
 val LocalFontScale = compositionLocalOf { "normal" }
+
+@Composable
+fun rememberTickingNow(ticking: Boolean): Long {
+    var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(ticking) {
+        now = System.currentTimeMillis()
+        if (!ticking) return@LaunchedEffect
+        while (true) {
+            delay(1_000)
+            now = System.currentTimeMillis()
+        }
+    }
+    return now
+}
 
 fun appearanceTextScale(scale: String): Float = when (scale) {
     "large" -> 1.25f
@@ -585,6 +600,7 @@ fun WorkspaceScreen(vm: SessionVm, state: UiState, workspace: WorkspaceDto, onBa
         matched
     }
     val hiddenN = hiddenRuns.size
+    val clockNow = rememberTickingNow(filtered.any { it.isLive && (it.endedAt ?: 0L) <= 0L })
     fun archive(run: RunDto, hide: Boolean) {
         listError = null
         vm.hideLocal(run.runId, hide)
@@ -735,7 +751,7 @@ fun WorkspaceScreen(vm: SessionVm, state: UiState, workspace: WorkspaceDto, onBa
                                 ),
                             ) {
                                 Box(Modifier.fillMaxWidth().clickable { onOpenRun(run.runId) }.padding(end = 12.dp, top = 10.dp, bottom = 10.dp)) {
-                                    RunRow(run, unread)
+                                    RunRow(run, unread, clockNow)
                                 }
                             }
                         }
@@ -756,7 +772,7 @@ fun WorkspaceScreen(vm: SessionVm, state: UiState, workspace: WorkspaceDto, onBa
 }
 
 @Composable
-fun RunRow(run: RunDto, unread: Boolean) {
+fun RunRow(run: RunDto, unread: Boolean, nowMs: Long = System.currentTimeMillis()) {
     val statusColor = when {
         run.pendingAsk != null -> StatusRed
         unread && run.status == "completed" -> StatusGreen
@@ -768,7 +784,7 @@ fun RunRow(run: RunDto, unread: Boolean) {
         RowChrome.Red -> StatusRed
         RowChrome.None -> Color.Transparent
     }
-    val elapsed = boardCardClock(run.updatedAt, run.activityAt, run.status, run.pendingAsk != null, System.currentTimeMillis())
+    val elapsed = boardCardClock(run.updatedAt, run.activityAt, run.status, run.pendingAsk != null, nowMs, run.startedAt, run.endedAt)
     Row(Modifier.height(IntrinsicSize.Min), verticalAlignment = Alignment.Top) {
         Box(Modifier.width(3.dp).fillMaxHeight().background(chrome))
         Column(Modifier.weight(1f).padding(start = 12.dp)) {
@@ -1146,6 +1162,7 @@ fun DispatchSheet(vm: SessionVm, workspace: WorkspaceDto, followupRunId: String?
 @Composable
 fun RunDetailScreen(vm: SessionVm, state: UiState, runId: String, onBack: () -> Unit, onOpenFile: (String) -> Unit = {}, onOpenChat: () -> Unit = {}) {
     var run by remember { mutableStateOf(state.board.runs.find { it.runId == runId } ?: state.board.hidden.find { it.runId == runId }) }
+    val clockNow = rememberTickingNow(run?.let { it.isLive && (it.endedAt ?: 0L) <= 0L } == true)
     var err by remember { mutableStateOf<String?>(null) }
     var showFollow by remember { mutableStateOf(false) }
     var copied by remember { mutableStateOf(false) }
@@ -1220,6 +1237,16 @@ fun RunDetailScreen(vm: SessionVm, state: UiState, runId: String, onBack: () -> 
             ) {
                 HorizontalDivider(color = MaterialTheme.colorScheme.outline)
                 DetailActionBar(
+                chat = onOpenChat,
+                cancel = if (r.isLive) {
+                    {
+                        scope.launch {
+                            runCatching { vm.api().cancel(runId) }
+                            runCatching { adopt(vm.api().run(runId)) }
+                            vm.refresh()
+                        }
+                    }
+                } else null,
                 copy = {
                     val cm = ctx.getSystemService(ClipboardManager::class.java)
                     cm.setPrimaryClip(ClipData.newPlainText("finalText", r.finalText ?: ""))
@@ -1297,7 +1324,7 @@ fun RunDetailScreen(vm: SessionVm, state: UiState, runId: String, onBack: () -> 
                         },
                         modifier = Modifier.weight(1f),
                     )
-                    boardCardClock(r.updatedAt, r.activityAt, r.status, r.pendingAsk != null, System.currentTimeMillis())?.let { elapsed ->
+                    boardCardClock(r.updatedAt, r.activityAt, r.status, r.pendingAsk != null, clockNow, r.startedAt, r.endedAt)?.let { elapsed ->
                         Text(elapsed, fontSize = 12.sp, fontWeight = FontWeight.Medium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
@@ -1313,12 +1340,6 @@ fun RunDetailScreen(vm: SessionVm, state: UiState, runId: String, onBack: () -> 
                 r.displayError?.let { Text(operatorMessage(it), color = StatusRed) }
                 if (slot?.canDispatch == false && r.displayError != "CDP_NOT_READY") Text(operatorMessage("CDP_NOT_READY"), color = StatusRed)
                 DetailReplyBlock(detailVisibleReply(r.isLive, r.finalText), r.isLive, onOpenFile)
-                Text(
-                    "查看对话记录",
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    fontSize = 13.sp,
-                    modifier = Modifier.clickable { onOpenChat() },
-                )
                 r.pendingAsk?.let { AskBlock(vm, runId, it) { runCatching { adopt(vm.api().run(runId)) } } }
                 if (r.heldOutbound.isNotEmpty()) {
                     Column(
@@ -1338,16 +1359,9 @@ fun RunDetailScreen(vm: SessionVm, state: UiState, runId: String, onBack: () -> 
                         r.queuedOutbound.forEach { Text(outboundQueueLabel(it.prompt, it.attachmentIds.size), fontSize = 13.sp) }
                     }
                 }
-                if (r.isLive || r.showsRetry) {
+                if (r.showsRetry) {
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        if (r.isLive) BarButton("取消任务", danger = true, compact = true, onClick = {
-                            scope.launch {
-                                runCatching { vm.api().cancel(runId) }
-                                runCatching { adopt(vm.api().run(runId)) }
-                                vm.refresh()
-                            }
-                        })
-                        if (r.showsRetry) BarButton("重试", filled = true, compact = true, enabled = slot?.canDispatch == true, onClick = {
+                        BarButton("重试", filled = true, compact = true, enabled = slot?.canDispatch == true, onClick = {
                             scope.launch {
                                 try {
                                     vm.api().retry(runId)

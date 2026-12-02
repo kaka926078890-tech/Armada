@@ -239,6 +239,10 @@ struct RunDTO: Decodable, Identifiable, Hashable {
     var updatedAt: Int?
     /// 最近一条事件的时间。运行中长时间不更新时，卡片写「已无活动」。
     var activityAt: Int?
+    /// 本轮开始。时长从这里算，不从中转的 updatedAt 算。
+    var startedAt: Int?
+    /// 本轮结束。没有时用当前时间，有了就停住。
+    var endedAt: Int?
     var readBasis: Int?
     var title: String?
     var alertPrompt: String?

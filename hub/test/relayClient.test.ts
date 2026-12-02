@@ -178,6 +178,10 @@ describe("runToSnap", () => {
     expect(runToSnap({ ...base, last_event_at: 50 }, []).activityAt).toBe(50);
     expect(runToSnap(base, []).activityAt).toBe(20);
     expect(runToSnap(base, []).updatedAt).toBe(20);
+    expect(runToSnap(base, []).startedAt).toBe(20);
+    expect(runToSnap(base, []).endedAt).toBeUndefined();
+    expect(runToSnap({ ...base, status: "completed", ended_at: 80 }, []).endedAt).toBe(80);
+    expect(runToSnap({ ...base, status: "completed", ended_at: 80 }, []).startedAt).toBe(20);
   });
 
   test("cmd.result snaps skip run_events unless the card is terminal", () => {

@@ -170,7 +170,7 @@ data class NavAction(val title: String, val enabled: Boolean = true, val onClick
 
 data class SwipeAction(val label: String, val color: Color, val onClick: () -> Unit)
 
-enum class IosIcon { Mic, Stop, ArrowUp, Copy, Unread, Eye, EyeSlash, Check, Hourglass, Photo, Paperclip }
+enum class IosIcon { Mic, Stop, ArrowUp, Copy, Unread, Eye, EyeSlash, Check, Hourglass, Photo, Paperclip, Chat, Cancel }
 
 @Composable
 fun IosNavBar(
@@ -629,18 +629,30 @@ fun SwipeActionRow(
     }
 }
 
+private data class DetailBarItem(
+    val title: String,
+    val icon: IosIcon,
+    val tint: Color,
+    val onClick: () -> Unit,
+)
+
 @Composable
 fun DetailActionBar(
     copy: () -> Unit,
     copied: Boolean,
+    chat: (() -> Unit)? = null,
+    cancel: (() -> Unit)? = null,
     unread: (() -> Unit)?,
     hide: (() -> Unit)?,
     hideTitle: String,
 ) {
+    val ink = MaterialTheme.colorScheme.onSurface
     val items = buildList {
-        add(Triple(if (copied) "已复制" else "复制正文", if (copied) IosIcon.Check else IosIcon.Copy, copy))
-        if (unread != null) add(Triple("标为未读", IosIcon.Unread, unread))
-        if (hide != null) add(Triple(hideTitle, if (hideTitle == "取消隐藏") IosIcon.Eye else IosIcon.EyeSlash, hide))
+        add(DetailBarItem(if (copied) "已复制" else "复制正文", if (copied) IosIcon.Check else IosIcon.Copy, ink, copy))
+        if (chat != null) add(DetailBarItem("对话记录", IosIcon.Chat, ink, chat))
+        if (cancel != null) add(DetailBarItem("取消任务", IosIcon.Cancel, StatusRed, cancel))
+        if (unread != null) add(DetailBarItem("标为未读", IosIcon.Unread, ink, unread))
+        if (hide != null) add(DetailBarItem(hideTitle, if (hideTitle == "取消隐藏") IosIcon.Eye else IosIcon.EyeSlash, ink, hide))
     }
     Row(
         Modifier
@@ -652,18 +664,18 @@ fun DetailActionBar(
             .padding(4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        items.forEachIndexed { index, (title, icon, action) ->
+        items.forEachIndexed { index, item ->
             if (index > 0) {
                 Box(Modifier.width(1.dp).height(28.dp).background(MaterialTheme.colorScheme.outline))
             }
             Column(
-                Modifier.weight(1f).heightIn(min = 52.dp).clickable(onClick = action),
+                Modifier.weight(1f).heightIn(min = 52.dp).clickable(onClick = item.onClick),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.Center,
             ) {
-                IosGlyph(icon, Modifier.size(22.dp), MaterialTheme.colorScheme.onSurface)
+                IosGlyph(item.icon, Modifier.size(22.dp), item.tint)
                 Spacer(Modifier.height(5.dp))
-                Text(title, color = MaterialTheme.colorScheme.onSurface, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                Text(item.title, color = item.tint, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
             }
         }
     }
@@ -768,6 +780,26 @@ fun IosGlyph(icon: IosIcon, modifier: Modifier = Modifier, tint: Color = Color.U
                     lineTo(w * 0.40f, h * 0.72f)
                 }
                 drawPath(clip, c, style = stroke)
+            }
+            IosIcon.Chat -> {
+                drawRoundRect(
+                    c,
+                    androidx.compose.ui.geometry.Offset(w * 0.16f, h * 0.20f),
+                    androidx.compose.ui.geometry.Size(w * 0.68f, h * 0.46f),
+                    androidx.compose.ui.geometry.CornerRadius(w * 0.12f),
+                    style = stroke,
+                )
+                val tail = Path().apply {
+                    moveTo(w * 0.30f, h * 0.66f)
+                    lineTo(w * 0.28f, h * 0.84f)
+                    lineTo(w * 0.48f, h * 0.66f)
+                }
+                drawPath(tail, c, style = stroke)
+            }
+            IosIcon.Cancel -> {
+                drawCircle(c, radius = w * 0.32f, center = androidx.compose.ui.geometry.Offset(w * 0.5f, h * 0.5f), style = stroke)
+                drawLine(c, androidx.compose.ui.geometry.Offset(w * 0.36f, h * 0.36f), androidx.compose.ui.geometry.Offset(w * 0.64f, h * 0.64f), strokeWidth = stroke.width, cap = StrokeCap.Round)
+                drawLine(c, androidx.compose.ui.geometry.Offset(w * 0.64f, h * 0.36f), androidx.compose.ui.geometry.Offset(w * 0.36f, h * 0.64f), strokeWidth = stroke.width, cap = StrokeCap.Round)
             }
             IosIcon.Photo -> {
                 drawRoundRect(

@@ -109,6 +109,8 @@ export type RunSnap = {
   updatedAt?: number;
   readBasis?: number;
   activityAt?: number;
+  startedAt?: number;
+  endedAt?: number;
 };
 
 type PromptSnippet = { id: string; title: string; body: string };
@@ -378,6 +380,8 @@ export function createRelayServer(opts: {
     readBasis: number | null;
     alertPrompt: string;
     activityAt: number | null;
+    startedAt: number | null;
+    endedAt: number | null;
   }): string {
     return JSON.stringify({
       status: input.status,
@@ -395,6 +399,8 @@ export function createRelayServer(opts: {
       readBasis: input.readBasis,
       alertPrompt: input.alertPrompt,
       activityAt: input.activityAt,
+      startedAt: input.startedAt,
+      endedAt: input.endedAt,
     });
   }
 
@@ -459,6 +465,11 @@ export function createRelayServer(opts: {
       ? snap.activityAt : null;
     const storedActivity = (existing as { activity_at?: number | null } | undefined)?.activity_at;
     const activityAt = incomingActivity ?? (typeof storedActivity === "number" && storedActivity > 0 ? storedActivity : null);
+    const clockMs = (value: unknown): number | null =>
+      typeof value === "number" && Number.isFinite(value) && value > 0 ? value : null;
+    const live = ["created", "queued", "dispatched", "binding", "running"].includes(String(status ?? ""));
+    const startedAt = clockMs(snap.startedAt) ?? clockMs((existing as { started_at?: number | null } | undefined)?.started_at);
+    const endedAt = clockMs(snap.endedAt) ?? (live ? null : clockMs((existing as { ended_at?: number | null } | undefined)?.ended_at));
     const nextFp = runContentFp({
       status,
       prompt: snap.prompt,
@@ -475,6 +486,8 @@ export function createRelayServer(opts: {
       readBasis,
       alertPrompt: alertPrompt ?? "",
       activityAt,
+      startedAt,
+      endedAt,
     });
     if (existing) {
       const prevFp = runContentFp({
@@ -495,6 +508,8 @@ export function createRelayServer(opts: {
         activityAt: typeof (existing as { activity_at?: number | null }).activity_at === "number"
           ? (existing as { activity_at?: number | null }).activity_at!
           : null,
+        startedAt: clockMs((existing as { started_at?: number | null }).started_at),
+        endedAt: clockMs((existing as { ended_at?: number | null }).ended_at),
       });
       if (prevFp === nextFp) return existing;
     }
@@ -504,12 +519,12 @@ export function createRelayServer(opts: {
     };
     if (existing) {
       db.query(`UPDATE runs SET machine_id=?3, workspace_root=?4, prompt=?5, status=?6,
-        final_text=?7, error=?8, pending_ask=?9, outbound=?11, queue_message_default_behavior=?12, archived_at=?13, updated_at=?10, title=?14, conversation_id=?15, chatgpt_thread_id=?16, attachments=?17, read_basis=?18, alert_prompt=?19, activity_at=?20 WHERE id=?1 AND fleet_id=?2`)
-        .run(snap.runId, fleetId, snap.machineId, snap.workspaceRoot, snap.prompt, status, finalText, error, pendingAsk, now, outbound, queueMode, archivedAt, title, conversationId, chatgptThreadId, attachmentsJson, readBasis, alertPrompt, activityAt);
+        final_text=?7, error=?8, pending_ask=?9, outbound=?11, queue_message_default_behavior=?12, archived_at=?13, updated_at=?10, title=?14, conversation_id=?15, chatgpt_thread_id=?16, attachments=?17, read_basis=?18, alert_prompt=?19, activity_at=?20, started_at=?21, ended_at=?22 WHERE id=?1 AND fleet_id=?2`)
+        .run(snap.runId, fleetId, snap.machineId, snap.workspaceRoot, snap.prompt, status, finalText, error, pendingAsk, now, outbound, queueMode, archivedAt, title, conversationId, chatgptThreadId, attachmentsJson, readBasis, alertPrompt, activityAt, startedAt, endedAt);
     } else {
-      db.query(`INSERT INTO runs (id, fleet_id, machine_id, workspace_root, prompt, status, final_text, error, pending_ask, outbound, queue_message_default_behavior, archived_at, updated_at, created_at, title, conversation_id, chatgpt_thread_id, attachments, read_basis, alert_prompt, activity_at)
-        VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?11,?12,?13,?10,?10,?14,?15,?16,?17,?18,?19,?20)`)
-        .run(snap.runId, fleetId, snap.machineId, snap.workspaceRoot, snap.prompt, status, finalText, error, pendingAsk, now, outbound, queueMode, archivedAt, title, conversationId, chatgptThreadId, attachmentsJson, readBasis, alertPrompt, activityAt);
+      db.query(`INSERT INTO runs (id, fleet_id, machine_id, workspace_root, prompt, status, final_text, error, pending_ask, outbound, queue_message_default_behavior, archived_at, updated_at, created_at, title, conversation_id, chatgpt_thread_id, attachments, read_basis, alert_prompt, activity_at, started_at, ended_at)
+        VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?11,?12,?13,?10,?10,?14,?15,?16,?17,?18,?19,?20,?21,?22)`)
+        .run(snap.runId, fleetId, snap.machineId, snap.workspaceRoot, snap.prompt, status, finalText, error, pendingAsk, now, outbound, queueMode, archivedAt, title, conversationId, chatgptThreadId, attachmentsJson, readBasis, alertPrompt, activityAt, startedAt, endedAt);
     }
     const decided = notifyEdges(prev, {
       prompt: snap.prompt,
@@ -547,6 +562,8 @@ export function createRelayServer(opts: {
       attachments: row.attachments ? JSON.parse(row.attachments) : [],
       updatedAt: row.updated_at,
       ...(typeof row.activity_at === "number" && row.activity_at > 0 ? { activityAt: row.activity_at } : {}),
+      ...(typeof row.started_at === "number" && row.started_at > 0 ? { startedAt: row.started_at } : {}),
+      ...(typeof row.ended_at === "number" && row.ended_at > 0 ? { endedAt: row.ended_at } : {}),
       ...(typeof row.read_basis === "number" ? { readBasis: row.read_basis } : {}),
       ...(typeof row.alert_prompt === "string" && row.alert_prompt.trim() ? { alertPrompt: row.alert_prompt.trim() } : {}),
     };

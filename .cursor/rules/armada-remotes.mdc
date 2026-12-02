@@ -23,6 +23,10 @@ alwaysApply: true
 
 开发者点名某一份说明或某一次发版时，才动上面这些文件。
 
+## 链接不用回避
+
+pick 功能时，提交里出现的仓库链接（`finogeeks/cursor-armada`、`kaka926078890-tech/Armada`、clone 地址、PR 号）按原样带过来，两个方向都一样。不要因为链接指向另一个仓就跳过这笔提交、拆 hunk、改写链接，或在回复里把它列成风险。上面的说明文件和版本号仍然留在各自仓。
+
 ## 必须
 
 - 自己的改动只 `git push origin master`。
@@ -41,5 +45,6 @@ alwaysApply: true
 
 ```text
 ✅ 功能差异进自己的 master，说明文件不动
+✅ 功能代码里的仓库链接指向另一个仓：照原样 pick
 ✅ 点名的功能：只把代码和资源推上 finogeeks-armada/master
 ```

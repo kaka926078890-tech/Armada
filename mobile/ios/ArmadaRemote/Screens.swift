@@ -224,15 +224,33 @@ func boardCardElapsed(updatedAt: Int?, now: Date = Date()) -> String? {
 /// 运行中超过一分钟没有新事件，就不要再显示成还在生成。问询待处理仍用原来的计时。
 let cardIdleAfterMs = 60_000
 
-func boardCardClock(updatedAt: Int?, activityAt: Int?, status: String, pendingAsk: Bool, now: Date = Date()) -> String? {
-    let elapsed = boardCardElapsed(updatedAt: updatedAt, now: now)
+func boardCardClock(updatedAt: Int?, activityAt: Int?, status: String, pendingAsk: Bool, now: Date = Date(), startedAt: Int? = nil, endedAt: Int? = nil) -> String? {
+    let elapsed: String?
+    if let startedAt, startedAt > 0 {
+        let end = (endedAt ?? 0) > 0 ? Date(timeIntervalSince1970: Double(endedAt ?? 0) / 1000) : now
+        elapsed = boardCardElapsed(updatedAt: startedAt, now: end)
+    } else {
+        elapsed = boardCardElapsed(updatedAt: updatedAt, now: now)
+    }
     guard status == "running", !pendingAsk else { return elapsed }
-    let activity = activityAt ?? updatedAt
+    let activity = activityAt ?? startedAt ?? updatedAt
     guard let activity, activity > 0 else { return elapsed }
     let idleMs = Int(now.timeIntervalSince1970 * 1000) - activity
     guard idleMs >= cardIdleAfterMs else { return elapsed }
     guard let idle = boardCardElapsed(updatedAt: activity, now: now) else { return elapsed }
     return "已无活动 \(idle)"
+}
+
+func runClockText(_ run: RunDTO, now: Date = Date()) -> String? {
+    boardCardClock(
+        updatedAt: run.updatedAt,
+        activityAt: run.activityAt,
+        status: run.status,
+        pendingAsk: run.pendingAsk != nil,
+        now: now,
+        startedAt: run.startedAt,
+        endedAt: run.endedAt
+    )
 }
 
 let detailPromptMaxHeight: CGFloat = 180
@@ -296,13 +314,14 @@ struct VolumeButton: View {
     }
 }
 
-/// 详情页次要动作：复制 / 未读 / 隐藏。横排图标+文案，避免三个全宽描边按钮叠成表单。
+/// 详情页底部动作：复制 / 对话记录 / 取消 / 未读 / 隐藏。横排图标+文案。
 struct DetailActionBar: View {
     @Environment(\.hub) private var hub
     struct Item: Identifiable {
         let id: String
         let title: String
         let systemImage: String
+        var destructive: Bool = false
         let action: () -> Void
     }
 
@@ -329,7 +348,7 @@ struct DetailActionBar: View {
                                 .minimumScaleFactor(0.75)
                         }
                         .frame(maxWidth: .infinity, minHeight: 52)
-                        .foregroundStyle(hub.foreground)
+                        .foregroundStyle(item.destructive ? hub.destructive : hub.foreground)
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
@@ -366,7 +385,16 @@ struct RunRow: View {
                     .lineSpacing(2)
                     .multilineTextAlignment(.leading)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                if let elapsed = boardCardClock(updatedAt: run.updatedAt, activityAt: run.activityAt, status: run.status, pendingAsk: run.pendingAsk != nil, now: now) {
+                if run.isLive && (run.endedAt ?? 0) <= 0 {
+                    TimelineView(.periodic(from: .now, by: 1)) { context in
+                        if let elapsed = runClockText(run, now: context.date) {
+                            Text(elapsed)
+                                .font(.system(size: 12, weight: .medium))
+                                .foregroundStyle(hub.mutedForeground)
+                                .monospacedDigit()
+                        }
+                    }
+                } else if let elapsed = runClockText(run, now: now) {
                     Text(elapsed)
                         .font(.system(size: 12, weight: .medium))
                         .foregroundStyle(hub.mutedForeground)
@@ -1665,7 +1693,16 @@ struct RunDetailView: View {
                             .font(.system(size: 12, weight: .medium))
                             .foregroundStyle(run.pendingAsk != nil ? hub.destructive : (run.isLive ? Hub.live : hub.mutedForeground))
                         Spacer(minLength: 8)
-                        if let elapsed = boardCardClock(updatedAt: run.updatedAt, activityAt: run.activityAt, status: run.status, pendingAsk: run.pendingAsk != nil) {
+                        if run.isLive && (run.endedAt ?? 0) <= 0 {
+                            TimelineView(.periodic(from: .now, by: 1)) { context in
+                                if let elapsed = runClockText(run, now: context.date) {
+                                    Text(elapsed)
+                                        .font(.system(size: 12, weight: .medium))
+                                        .foregroundStyle(hub.mutedForeground)
+                                        .monospacedDigit()
+                                }
+                            }
+                        } else if let elapsed = runClockText(run) {
                             Text(elapsed)
                                 .font(.system(size: 12, weight: .medium))
                                 .foregroundStyle(hub.mutedForeground)
@@ -1688,10 +1725,6 @@ struct RunDetailView: View {
                         Text(RelayAPIError.operatorMessage("CDP_NOT_READY")).foregroundStyle(hub.destructive)
                     }
                     DetailReplyBlock(text: detailVisibleReply(isLive: run.isLive, finalText: run.finalText), isLive: run.isLive, height: $mdHeight, onWorkspaceFile: { filePath = $0 })
-                    Button("查看对话记录") { showChat = true }
-                        .font(.system(size: 13, weight: .medium))
-                        .foregroundStyle(hub.mutedForeground)
-                        .buttonStyle(.plain)
                     if let ask = run.pendingAsk {
                         AskView(runId: runId, ask: ask) { await reload() }
                     }
@@ -1733,28 +1766,17 @@ struct RunDetailView: View {
                                 .strokeBorder(hub.border, lineWidth: 1)
                         }
                     }
-                    if run.isLive || run.showsRetry {
+                    if run.showsRetry {
                         HStack(spacing: 8) {
-                            if run.isLive {
-                                VolumeButton(title: "取消任务", kind: .danger, compact: true, expand: false) {
-                                    Task {
-                                        try? await session.api().cancel(runId: runId)
+                            VolumeButton(title: "重试", compact: true, expand: false, enabled: slot?.canDispatch ?? false) {
+                                Task {
+                                    do {
+                                        _ = try await session.api().retry(runId: runId)
+                                        err = nil
                                         await reload()
                                         await session.refresh()
-                                    }
-                                }
-                            }
-                            if run.showsRetry {
-                                VolumeButton(title: "重试", compact: true, expand: false, enabled: slot?.canDispatch ?? false) {
-                                    Task {
-                                        do {
-                                            _ = try await session.api().retry(runId: runId)
-                                            err = nil
-                                            await reload()
-                                            await session.refresh()
-                                        } catch {
-                                            if let message = shownFailure(error) { err = message }
-                                        }
+                                    } catch {
+                                        if let message = shownFailure(error) { err = message }
                                     }
                                 }
                             }
@@ -1858,8 +1880,29 @@ struct RunDetailView: View {
                 title: copied ? "已复制" : "复制正文",
                 systemImage: copied ? "checkmark" : "doc.on.doc",
                 action: { copyBody(run) }
-            )
+            ),
+            DetailActionBar.Item(
+                id: "chat",
+                title: "对话记录",
+                systemImage: "text.bubble",
+                action: { showChat = true }
+            ),
         ]
+        if run.isLive {
+            items.append(DetailActionBar.Item(
+                id: "cancel",
+                title: "取消任务",
+                systemImage: "xmark.circle",
+                destructive: true,
+                action: {
+                    Task {
+                        try? await session.api().cancel(runId: runId)
+                        await reload()
+                        await session.refresh()
+                    }
+                }
+            ))
+        }
         if session.canMarkUnread(run) {
             items.append(DetailActionBar.Item(
                 id: "unread",
@@ -1953,16 +1996,16 @@ struct ChatTurnBubble: View {
         MarkdownWebView(text: turn.text, height: $height)
             .frame(height: max(height, 20), alignment: .topLeading)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.horizontal, isUser ? 14 : 2)
+            .padding(.horizontal, isUser ? 14 : 0)
             .padding(.vertical, isUser ? 8 : 0)
             .background {
                 if isUser {
                     RoundedRectangle(cornerRadius: 16, style: .continuous).fill(hub.muted)
                 }
             }
-            .containerRelativeFrame(.horizontal, alignment: isUser ? .trailing : .leading) { width, _ in
-                isUser ? width * 0.78 : width
-            }
+            // 宽度用列表给出的（已经扣过 16pt 内边距）。按整屏算会从右侧溢出，文字贴边。
+            .padding(.leading, isUser ? 48 : 0)
+            .frame(maxWidth: .infinity, alignment: isUser ? .trailing : .leading)
     }
 }
 
