@@ -13,7 +13,7 @@ import { Executor, CancelWatcher } from "./executor";
 import { createCdpSubmitter, createImagePaster, createFileMentionPaster, createComposerFinisher, createAskQuestionDriver, cdpReadyReport, probeCdpReadyForInject, type AskCdpInspect } from "./cdpInject";
 import { submitAskByKeys } from "./commandAsk";
 import { execFileSync } from "child_process";
-import { submitFollowupByKeys } from "./commandFollowup";
+import { followupKeyFailureReason, submitFollowupByKeys } from "./commandFollowup";
 import { beginComposerCreateNew } from "./commandSubmit";
 import { readCursorModelCatalog } from "./cursorModels";
 import { createMacKeySender, macOpenCursorWorkspaceArgs, type MacKeyDeps } from "./macComposerKeys";
@@ -459,10 +459,7 @@ export function activate(context: vscode.ExtensionContext): void {
             const reason = e instanceof Error ? e.message : String(e);
             log(`key send failed: ${reason}`);
             if (process.platform === "win32" && reason === "KEY_SEND_FAILED") retireWinKeys();
-            if (reason === "FOCUS_LOST" || reason === "KEY_SEND_FAILED" || reason === "CANCELLED") {
-              return { ok: false, reason };
-            }
-            return { ok: false, reason: "FOLLOWUP_FAILED" };
+            return { ok: false, reason: followupKeyFailureReason(e) };
           } finally {
             await writer.close();
             if (process.platform !== "win32") await keys.close();

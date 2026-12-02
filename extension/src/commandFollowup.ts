@@ -53,9 +53,19 @@ function imageWaitMs(byteLength: number): number {
   return 700 + extra;
 }
 
+const KEY_REASONS = new Set(["FOCUS_LOST", "KEY_SEND_FAILED", "CANCELLED"]);
+
+/** 按键续聊抛错时保留异常 message。焦点、按键和取消仍用原来的原因。 */
+export function followupKeyFailureReason(err: unknown): string {
+  const reason = err instanceof Error ? err.message : String(err);
+  if (KEY_REASONS.has(reason)) return reason;
+  return `FOLLOWUP_FAILED:${reason}`;
+}
+
 /**
  * 同一条对话续聊。先聚焦这条 composer，把目标窗抢回键盘焦点，全选删掉上次没发出去的草稿，再粘贴并回车。
- * 抢不回目标窗就不清空、不粘贴、不回车。图片用系统粘贴，文件用 addfilestocomposer。不打开 9222，不新开对话。
+ * 抢不回目标窗就不清空、不粘贴、不回车。图片用系统粘贴，文件用 addfilestocomposer。
+ * 挂文件这条命令失败时不回车。不打开 9222，不新开对话。
  */
 export async function submitFollowupByKeys(
   deps: FollowupDeps,
@@ -114,7 +124,13 @@ export async function submitFollowupByKeys(
   }
 
   for (const file of files) {
-    await deps.executeCommand(COMPOSER_ADD_FILES, deps.uriFile(file.absPath), { useExactResource: true });
+    try {
+      await deps.executeCommand(COMPOSER_ADD_FILES, deps.uriFile(file.absPath), { useExactResource: true });
+    } catch (err) {
+      const reason = err instanceof Error ? err.message : String(err);
+      if (KEY_REASONS.has(reason)) throw err;
+      return { ok: false, reason: followupKeyFailureReason(err) };
+    }
   }
   if (files.length) {
     await deps.executeCommand(COMPOSER_FOCUS, input.conversationId);
