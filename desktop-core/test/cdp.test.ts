@@ -131,7 +131,8 @@ describe("windows launcher script", () => {
 describe("macos launcher script", () => {
   test("does not force a second Cursor with open -n", () => {
     const script = readFileSync(join(import.meta.dir, "../../scripts/armada-cursor.sh"), "utf8");
-    expect(script).toContain('open -a "Cursor"');
+    expect(script).toContain('open -b "com.todesktop.230313mzl4w4u92"');
+    expect(script).not.toContain('open -a');
     expect(script).not.toContain("remote-debugging-port");
     expect(script).not.toContain("remote-debugging-address");
     expect(script).not.toMatch(/open\s+-na\b/);

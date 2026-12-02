@@ -6,6 +6,8 @@ use std::time::Duration;
 
 const CDP_HOST: &str = "127.0.0.1";
 const CDP_PORT_DEFAULT: u16 = 9222;
+/// 官方 Cursor 的 bundle id。显示名和 .app 目录名可能是 Cursor，也可能是 Grok Build。
+pub const CURSOR_BUNDLE_ID: &str = "com.todesktop.230313mzl4w4u92";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -212,9 +214,10 @@ pub fn plan_open(
                     wait: false,
                 })
             } else {
+                // 按 bundle id 打开。`open -a Cursor` 在应用改名为 Grok Build 后找不到应用。
                 Ok(OpenPlan::OpenExisting {
                     program: "open".into(),
-                    args: vec!["-a".into(), "Cursor".into(), abs_path.to_string()],
+                    args: vec!["-b".into(), CURSOR_BUNDLE_ID.into(), abs_path.to_string()],
                     wait: true,
                 })
             }
@@ -404,10 +407,11 @@ mod tests {
         assert!(!plan.uses_launcher());
         let blob = plan.argv_blob();
         assert!(blob.contains("open"));
-        assert!(blob.contains("-a"));
+        assert!(blob.contains("-b"));
+        assert!(blob.contains(CURSOR_BUNDLE_ID));
+        assert!(!blob.contains("-a"));
         assert!(!blob.contains("-na"));
         assert!(!blob.contains("-n "));
-        assert!(blob.contains("Cursor"));
         assert!(blob.contains("/tmp/ws"));
         assert!(!blob.contains("--args"));
         assert!(!blob.contains("armada-cursor"));
@@ -553,7 +557,14 @@ mod tests {
     fn macos_launcher_script_does_not_force_new_instance() {
         let p = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../scripts/armada-cursor.sh");
         let s = std::fs::read_to_string(&p).expect("armada-cursor.sh");
-        assert!(s.contains("open -a \"Cursor\""), "launcher must reuse LaunchServices");
+        assert!(
+            s.contains(&format!("open -b \"{CURSOR_BUNDLE_ID}\"")),
+            "launcher must open by bundle id so a renamed Grok Build.app still resolves"
+        );
+        assert!(
+            !s.lines().any(|l| !l.trim_start().starts_with('#') && l.contains("open -a")),
+            "display name Cursor is not the installed app name"
+        );
         assert!(!s.contains("open -na"), "open -n starts a second Cursor that fights the profile");
         assert!(!s.contains("open -n "));
     }

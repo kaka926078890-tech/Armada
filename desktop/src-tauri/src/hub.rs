@@ -11,7 +11,10 @@ use std::{env, thread};
 
 const HUB_PORT: u16 = 7380;
 const JOIN_MUST_NOT_SPAWN: &str = "join-must-not-spawn";
-const MACOS_CURSOR_EXE: &str = "/Applications/Cursor.app/Contents/MacOS/Cursor";
+const MACOS_CURSOR_EXES: &[&str] = &[
+    "/Applications/Cursor.app/Contents/MacOS/Cursor",
+    "/Applications/Grok Build.app/Contents/MacOS/Cursor",
+];
 const DENY_IFACE: &[&str] = &[
     "utun", "tun", "ppp", "docker", "veth", "br", "bridge", "vmnet", "vnic", "tailscale", "wg",
 ];
@@ -263,8 +266,17 @@ pub fn require_cursor_app_at(path: &Path) -> Result<(), &'static str> {
     }
 }
 
+pub fn require_any_cursor_app(paths: &[&Path]) -> Result<(), &'static str> {
+    if paths.iter().any(|p| require_cursor_app_at(p).is_ok()) {
+        Ok(())
+    } else {
+        Err("cursor-missing")
+    }
+}
+
 fn require_cursor_app() -> Result<(), String> {
-    require_cursor_app_at(Path::new(MACOS_CURSOR_EXE)).map_err(|e| e.to_string())
+    let paths: Vec<&Path> = MACOS_CURSOR_EXES.iter().map(Path::new).collect();
+    require_any_cursor_app(&paths).map_err(|e| e.to_string())
 }
 
 pub fn pick_share_candidates(ifaces: &[(String, String)]) -> Vec<ShareCandidate> {
@@ -1376,6 +1388,9 @@ mod tests {
         let p = dir.join("Cursor");
         fs::write(&p, b"fake\n").unwrap();
         assert_eq!(require_cursor_app_at(&p), Ok(()));
+        let renamed = PathBuf::from("/no/such/Applications/Grok Build.app/Contents/MacOS/Cursor");
+        assert_eq!(require_any_cursor_app(&[missing.as_path(), renamed.as_path()]), Err("cursor-missing"));
+        assert_eq!(require_any_cursor_app(&[missing.as_path(), p.as_path()]), Ok(()));
         let _ = fs::remove_dir_all(&dir);
     }
 }

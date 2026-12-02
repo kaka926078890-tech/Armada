@@ -45,6 +45,18 @@ Armada 按 **面** 发版：扩展、桌面、iOS、Android 可以不同号。RE
 
 ---
 
+## Unreleased
+
+### 修复
+
+- Mac 从中台打开文件夹改为按 Cursor 的 bundle id（`open -b`）。应用显示名或磁盘目录是 Grok Build 时，不再因为 `open -a Cursor` 找不到应用而提示「没有打开这个文件夹。」创建舰队时，`Grok Build.app` 和 `Cursor.app` 都算已安装。
+
+### 操作员注意
+
+桌面仍是 **0.1.0**，须覆盖安装后这条打开路径才生效。扩展、iOS、Android 不用升。
+
+---
+
 ## 2026-12-02 — 扩展 0.4.88 · iOS TF 57 · Android 0.1.25 · 桌面 0.1.0
 
 ### 修复
