@@ -31,6 +31,20 @@ export default defineConfig({
         if (r.status !== 0) {
           console.warn("csc failed (vsix will compile on activate):", r.stderr || r.stdout || r.status);
         }
+        const winExe = spawnSync(csc, [
+          "-nologo",
+          "/r:System.Windows.Forms.dll",
+          "/r:System.Drawing.dll",
+          `-out:${join("hooks", "armada-win.exe")}`,
+          join("..", "hooks", "armada-win.cs"),
+        ], {
+          encoding: "utf8",
+          windowsHide: true,
+          windowsVerbatimArguments: true,
+        });
+        if (winExe.status !== 0) {
+          throw new Error(`armada-win.exe csc failed: ${winExe.stderr || winExe.stdout || winExe.status}`);
+        }
       }
     }
   },

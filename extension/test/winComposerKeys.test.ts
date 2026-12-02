@@ -1,5 +1,7 @@
 import { describe, expect, test } from "bun:test";
-import { createWinKeySender, winKeyProgram, type WinKeyChild } from "../src/winComposerKeys";
+import { readFileSync } from "fs";
+import { join } from "path";
+import { createWinKeySender, type WinKeyChild } from "../src/winComposerKeys";
 
 function scriptChild(reply: (op: string) => string): WinKeyChild {
   let onData: ((chunk: Buffer) => void) | null = null;
@@ -25,14 +27,15 @@ function scriptChild(reply: (op: string) => string): WinKeyChild {
 
 describe("windows composer keys", () => {
   test("the helper posts input and does not install a journal hook", () => {
-    const program = winKeyProgram();
+    const program = readFileSync(join(import.meta.dir, "../../hooks/armada-win.cs"), "utf8");
     expect(program).toContain("SendInput");
     expect(program).toContain("AttachThreadInput");
     expect(program).toContain("IsForeground");
     expect(program).toContain("ParentPid");
+    expect(program).toContain("SetClipboardImage");
     expect(program).not.toContain("Get-CimInstance");
     expect(program).not.toContain("SendKeys");
-    expect(program).not.toContain("System.Windows.Forms");
+    expect(program).not.toContain("powershell");
   });
 
   test("window focus is its own step, then paste does not focus again", async () => {

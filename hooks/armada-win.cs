@@ -1,0 +1,275 @@
+// Resident Windows helper for Armada: focus, SendInput, and clipboard images.
+// One process per Cursor window. Assemblies load before READY so a send does
+// not pay for a cold start. Compile with the .NET Framework csc:
+//   csc /nologo /r:System.Windows.Forms.dll /r:System.Drawing.dll /out:armada-win.exe armada-win.cs
+using System;
+using System.Drawing;
+using System.Runtime.InteropServices;
+using System.Threading;
+using System.Windows.Forms;
+
+internal static class ArmadaWinMain
+{
+    const uint KeyUp = 0x0002;
+
+    [DllImport("user32.dll")]
+    static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")]
+    static extern bool SetForegroundWindow(IntPtr hWnd);
+    [DllImport("user32.dll")]
+    static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
+    [DllImport("user32.dll")]
+    static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint processId);
+    [DllImport("user32.dll")]
+    static extern bool AttachThreadInput(uint idAttach, uint idAttachTo, bool fAttach);
+    [DllImport("kernel32.dll")]
+    static extern uint GetCurrentThreadId();
+    [DllImport("user32.dll", SetLastError = true)]
+    static extern uint SendInput(uint nInputs, INPUT[] inputs, int cbSize);
+    [DllImport("kernel32.dll", SetLastError = true)]
+    static extern IntPtr CreateToolhelp32Snapshot(uint flags, uint pid);
+    [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Auto)]
+    static extern bool Process32First(IntPtr snap, ref PROCESSENTRY32 pe);
+    [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Auto)]
+    static extern bool Process32Next(IntPtr snap, ref PROCESSENTRY32 pe);
+    [DllImport("kernel32.dll")]
+    static extern bool CloseHandle(IntPtr h);
+
+    [StructLayout(LayoutKind.Sequential)]
+    struct KEYBDINPUT
+    {
+        public ushort wVk;
+        public ushort wScan;
+        public uint dwFlags;
+        public uint time;
+        public IntPtr dwExtraInfo;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    struct MOUSEINPUT
+    {
+        public int dx;
+        public int dy;
+        public uint mouseData;
+        public uint dwFlags;
+        public uint time;
+        public IntPtr dwExtraInfo;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    struct HARDWAREINPUT
+    {
+        public uint uMsg;
+        public ushort wParamL;
+        public ushort wParamH;
+    }
+
+    [StructLayout(LayoutKind.Explicit)]
+    struct INPUTUNION
+    {
+        [FieldOffset(0)] public KEYBDINPUT ki;
+        [FieldOffset(0)] public MOUSEINPUT mi;
+        [FieldOffset(0)] public HARDWAREINPUT hi;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    struct INPUT
+    {
+        public uint type;
+        public INPUTUNION u;
+    }
+
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Auto)]
+    struct PROCESSENTRY32
+    {
+        public uint dwSize;
+        public uint cntUsage;
+        public uint th32ProcessID;
+        public IntPtr th32DefaultHeapID;
+        public uint th32ModuleID;
+        public uint cntThreads;
+        public uint th32ParentProcessID;
+        public int pcPriClassBase;
+        public uint dwFlags;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 260)]
+        public string szExeFile;
+    }
+
+    static INPUT Key(ushort vk, bool up)
+    {
+        INPUTUNION union = new INPUTUNION();
+        union.ki.wVk = vk;
+        union.ki.dwFlags = up ? KeyUp : 0;
+        INPUT input = new INPUT();
+        input.type = 1;
+        input.u = union;
+        return input;
+    }
+
+    static void ReleaseModifiers()
+    {
+        INPUT[] up = new INPUT[] { Key(0x11, true), Key(0x10, true), Key(0x12, true) };
+        SendInput((uint)up.Length, up, Marshal.SizeOf(typeof(INPUT)));
+    }
+
+    static void Chord(ushort vk, bool ctrl, bool shift)
+    {
+        ReleaseModifiers();
+        int n = 2 + (ctrl ? 2 : 0) + (shift ? 2 : 0);
+        INPUT[] keys = new INPUT[n];
+        int i = 0;
+        if (ctrl) keys[i++] = Key(0x11, false);
+        if (shift) keys[i++] = Key(0x10, false);
+        keys[i++] = Key(vk, false);
+        keys[i++] = Key(vk, true);
+        if (shift) keys[i++] = Key(0x10, true);
+        if (ctrl) keys[i++] = Key(0x11, true);
+        uint sent = SendInput((uint)keys.Length, keys, Marshal.SizeOf(typeof(INPUT)));
+        ReleaseModifiers();
+        if (sent != (uint)keys.Length) throw new InvalidOperationException("SEND");
+    }
+
+    static bool IsForeground(IntPtr hwnd)
+    {
+        return hwnd != IntPtr.Zero && GetForegroundWindow() == hwnd;
+    }
+
+    static int ParentPid(int pid)
+    {
+        IntPtr snap = CreateToolhelp32Snapshot(2, 0);
+        if (snap == IntPtr.Zero || snap == new IntPtr(-1)) return 0;
+        try
+        {
+            PROCESSENTRY32 pe = new PROCESSENTRY32();
+            pe.dwSize = (uint)Marshal.SizeOf(typeof(PROCESSENTRY32));
+            if (!Process32First(snap, ref pe)) return 0;
+            do
+            {
+                if (pe.th32ProcessID == (uint)pid) return unchecked((int)pe.th32ParentProcessID);
+            } while (Process32Next(snap, ref pe));
+            return 0;
+        }
+        finally { CloseHandle(snap); }
+    }
+
+    static bool Focus(IntPtr hwnd)
+    {
+        if (hwnd == IntPtr.Zero) return false;
+        IntPtr fg = GetForegroundWindow();
+        if (fg == hwnd) return true;
+        uint unused;
+        uint fgThread = GetWindowThreadProcessId(fg, out unused);
+        uint me = GetCurrentThreadId();
+        bool attached = fgThread != 0 && fgThread != me && AttachThreadInput(me, fgThread, true);
+        ShowWindow(hwnd, 9);
+        SetForegroundWindow(hwnd);
+        if (attached) AttachThreadInput(me, fgThread, false);
+        Thread.Sleep(80);
+        return GetForegroundWindow() == hwnd;
+    }
+
+    static void SendToken(string token)
+    {
+        if (token == "V") { Chord(0x56, true, false); return; }
+        if (token == "E") { Chord(0x0D, false, false); return; }
+        if (token == "ESC") { Chord(0x1B, false, false); return; }
+        if (token == "TAB") { Chord(0x09, false, false); return; }
+        if (token == "STAB") { Chord(0x09, false, true); return; }
+        if (token != null && token.Length == 2 && token[0] == 'L' && token[1] >= 'A' && token[1] <= 'Z')
+        {
+            Chord((ushort)token[1], false, false);
+            return;
+        }
+        throw new InvalidOperationException("BAD");
+    }
+
+    static IntPtr FindHwnd(int start)
+    {
+        int id = start;
+        for (int i = 0; i < 8 && id > 0; i++)
+        {
+            try
+            {
+                System.Diagnostics.Process p = System.Diagnostics.Process.GetProcessById(id);
+                if (p.MainWindowHandle != IntPtr.Zero) return p.MainWindowHandle;
+            }
+            catch { break; }
+            int next = ParentPid(id);
+            if (next == id) break;
+            id = next;
+        }
+        return IntPtr.Zero;
+    }
+
+    static bool Known(string line)
+    {
+        if (line == "V" || line == "E" || line == "ESC" || line == "TAB" || line == "STAB") return true;
+        return line.Length == 2 && line[0] == 'L' && line[1] >= 'A' && line[1] <= 'Z';
+    }
+
+    static void Say(string line)
+    {
+        Console.Out.WriteLine(line);
+        Console.Out.Flush();
+    }
+
+    static void SetClipboardImage(string path)
+    {
+        using (Image image = Image.FromFile(path))
+        {
+            Clipboard.SetImage(image);
+        }
+    }
+
+    [STAThread]
+    static int Main()
+    {
+        Console.InputEncoding = new System.Text.UTF8Encoding(false);
+        Console.OutputEncoding = new System.Text.UTF8Encoding(false);
+        // Load WinForms and Drawing before READY. A later image paste must not
+        // pay for this inside the 15s clipboard budget.
+        string forms = typeof(Clipboard).Assembly.FullName;
+        string drawing = typeof(Bitmap).Assembly.FullName;
+        if (forms == null || drawing == null) return 1;
+
+        int pid = 0;
+        string raw = Environment.GetEnvironmentVariable("ARMADA_CURSOR_PID");
+        if (!string.IsNullOrEmpty(raw)) int.TryParse(raw, out pid);
+        IntPtr hwnd = FindHwnd(pid);
+        Say("READY");
+
+        while (true)
+        {
+            string line = Console.In.ReadLine();
+            if (line == null || line == "QUIT") break;
+            if (line.Length == 0) continue;
+            if (line.StartsWith("IMG\t"))
+            {
+                try
+                {
+                    SetClipboardImage(line.Substring(4));
+                    Say("OK");
+                }
+                catch { Say("FAIL"); }
+                continue;
+            }
+            if (line == "F")
+            {
+                if (hwnd == IntPtr.Zero) Say("NOHWND");
+                else if (!Focus(hwnd)) Say("FOCUS");
+                else Say("OK");
+                continue;
+            }
+            if (hwnd == IntPtr.Zero) { Say("NOHWND"); continue; }
+            if (!IsForeground(hwnd)) { Say("FOCUS"); continue; }
+            if (!Known(line)) { Say("BAD"); continue; }
+            try
+            {
+                SendToken(line);
+                Say("OK");
+            }
+            catch { Say("FAIL"); }
+        }
+        return 0;
+    }
+}

@@ -25,7 +25,10 @@ function winDeps(spawns: { cmd: string; writes: string[] }[]): OsClipboardDeps {
         },
         stdout: {
           on(ev: string, cb: (chunk: Buffer) => void) {
-            if (ev === "data") listeners.set("data", cb);
+            if (ev === "data") {
+              listeners.set("data", cb);
+              queueMicrotask(() => cb(Buffer.from("READY\n")));
+            }
           },
         },
         kill() {},
@@ -35,15 +38,15 @@ function winDeps(spawns: { cmd: string; writes: string[] }[]): OsClipboardDeps {
 }
 
 describe("createOsClipboardWriter", () => {
-  test("windows batch writes spawn powershell once", async () => {
+  test("windows batch writes spawn the resident helper once", async () => {
     const spawns: { cmd: string; writes: string[] }[] = [];
     const writer = createOsClipboardWriter(winDeps(spawns));
     await writer.write(Buffer.from("a"), "image/png");
     await writer.write(Buffer.from("b"), "image/png");
     await writer.close();
     expect(spawns).toHaveLength(1);
-    expect(spawns[0]!.cmd).toBe("powershell.exe");
-    expect(spawns[0]!.writes.filter((s) => s !== "QUIT\n")).toHaveLength(2);
+    expect(spawns[0]!.cmd).toMatch(/armada-win\.exe$/);
+    expect(spawns[0]!.writes.filter((s) => s.startsWith("IMG\t"))).toHaveLength(2);
   });
 
   test("CLIPBOARD_TIMEOUT kills the PowerShell child so the next write respawns", async () => {
@@ -66,7 +69,11 @@ describe("createOsClipboardWriter", () => {
             },
             end() {},
           },
-          stdout: { on() {} },
+          stdout: {
+            on(ev: string, cb: (chunk: Buffer) => void) {
+              if (ev === "data") queueMicrotask(() => cb(Buffer.from("READY\n")));
+            },
+          },
           kill() { rec.killed += 1; },
         };
       },
@@ -79,9 +86,12 @@ describe("createOsClipboardWriter", () => {
     await writer.close();
   });
 
-  test("writeOsImageClipboard is not a second clipboard writer", () => {
+  test("clipboard SetImage lives only in the resident helper", () => {
     const src = readFileSync(join(import.meta.dir, "../src/osClipboard.ts"), "utf8");
+    const helper = readFileSync(join(import.meta.dir, "../../hooks/armada-win.cs"), "utf8");
     expect(src).not.toMatch(/export function writeOsImageClipboard/);
-    expect([...src.matchAll(/Clipboard\]::SetImage/g)]).toHaveLength(1);
+    expect(src).not.toContain("powershell.exe");
+    expect(src).not.toContain("SetImage");
+    expect([...helper.matchAll(/Clipboard\.SetImage/g)]).toHaveLength(1);
   });
 });

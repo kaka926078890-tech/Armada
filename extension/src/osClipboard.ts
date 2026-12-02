@@ -1,49 +1,33 @@
-import { execFileSync, spawn } from "child_process";
+import { execFileSync } from "child_process";
 import { mkdtempSync, writeFileSync, rmSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
+import { createWinResident, sharedWinResident, WIN_CLIP_TIMEOUT_MS, type WinResident, type WinResidentDeps } from "./winResident";
 
-const WIN_HOST = [
-  "[Console]::OutputEncoding = New-Object System.Text.UTF8Encoding $false",
-  "Add-Type -AssemblyName System.Windows.Forms",
-  "Add-Type -AssemblyName System.Drawing",
-  "while ($true) {",
-  "  $line = [Console]::In.ReadLine()",
-  "  if ($null -eq $line -or $line -eq 'QUIT') { break }",
-  "  $i = [System.Drawing.Image]::FromFile($line)",
-  "  [System.Windows.Forms.Clipboard]::SetImage($i)",
-  "  $i.Dispose()",
-  "  [Console]::Out.WriteLine('OK')",
-  "}",
-].join("\n");
-
-const WRITE_TIMEOUT_MS = 15_000;
-
-export type ClipboardChild = {
-  stdin: { write(s: string): unknown; end(): void };
-  stdout: { on(ev: string, cb: (chunk: Buffer) => void): void };
-  kill(): void;
-};
+const WRITE_TIMEOUT_MS = WIN_CLIP_TIMEOUT_MS;
 
 export type OsClipboardDeps = {
   platform?: NodeJS.Platform;
   writeTimeoutMs?: number;
+  readyTimeoutMs?: number;
   mkdtempSync: (prefix: string) => string;
   writeFileSync: (path: string, bytes: Buffer) => void;
   rmSync: (path: string, opts: { recursive: boolean; force: boolean }) => void;
   execFileSync: (cmd: string, args: string[], opts?: { timeout?: number }) => Buffer | string;
-  spawn: (cmd: string, args: string[]) => ClipboardChild;
+  /** Test double. Production uses the shared armada-win.exe resident. */
+  spawn?: WinResidentDeps["spawn"];
 };
 
 function defaultDeps(over: Partial<OsClipboardDeps> = {}): OsClipboardDeps {
   return {
     platform: (over.platform ?? process.platform) as NodeJS.Platform,
     writeTimeoutMs: over.writeTimeoutMs,
+    readyTimeoutMs: over.readyTimeoutMs,
     mkdtempSync: over.mkdtempSync ?? ((p) => mkdtempSync(p)),
     writeFileSync: over.writeFileSync ?? writeFileSync,
     rmSync: over.rmSync ?? rmSync,
     execFileSync: over.execFileSync ?? execFileSync,
-    spawn: over.spawn ?? ((cmd, args) => spawn(cmd, args, { stdio: ["pipe", "pipe", "ignore"] }) as ClipboardChild),
+    spawn: over.spawn,
   };
 }
 
@@ -54,52 +38,15 @@ export type OsClipboardWriter = {
 
 export function createOsClipboardWriter(over: Partial<OsClipboardDeps> = {}): OsClipboardWriter {
   const deps = defaultDeps(over);
-  let child: ClipboardChild | null = null;
-  let acc = "";
-  const waiters: Array<{ resolve: () => void; reject: (e: Error) => void }> = [];
-
-  function takeOk(s: string): { hit: boolean; rest: string } {
-    const ascii = s.indexOf("OK");
-    if (ascii >= 0) return { hit: true, rest: s.slice(ascii + 2) };
-    const u16 = s.indexOf("O\0K");
-    if (u16 >= 0) return { hit: true, rest: s.slice(u16 + 3) };
-    return { hit: false, rest: s };
-  }
-
-  function onStdout(chunk: Buffer) {
-    acc += chunk.toString("utf8");
-    while (waiters.length > 0) {
-      const next = takeOk(acc);
-      if (!next.hit) break;
-      acc = next.rest;
-      waiters.shift()!.resolve();
-    }
-  }
-
-  function ensureWin() {
-    if (child) return;
-    child = deps.spawn("powershell.exe", ["-NoProfile", "-STA", "-Command", WIN_HOST]);
-    child.stdout.on("data", onStdout);
-  }
-
-  function waitOk(): Promise<void> {
-    return new Promise((resolve, reject) => {
-      const timeoutMs = deps.writeTimeoutMs ?? WRITE_TIMEOUT_MS;
-      const waiter = {
-        resolve: () => { clearTimeout(t); resolve(); },
-        reject: (e: Error) => { clearTimeout(t); reject(e); },
-      };
-      const t = setTimeout(() => {
-        const i = waiters.indexOf(waiter);
-        if (i >= 0) waiters.splice(i, 1);
-        try { child?.kill(); } catch { /* ignore */ }
-        child = null;
-        acc = "";
-        waiter.reject(new Error("CLIPBOARD_TIMEOUT"));
-      }, timeoutMs);
-      waiters.push(waiter);
-    });
-  }
+  const opTimeout = deps.writeTimeoutMs ?? WRITE_TIMEOUT_MS;
+  // A test-supplied spawn owns a private helper. Production shares the window-long one
+  // and must not tear it down when a single paste finishes.
+  const owned: WinResident | null = deps.spawn
+    ? createWinResident({
+        spawn: deps.spawn,
+        readyTimeoutMs: deps.readyTimeoutMs ?? deps.writeTimeoutMs,
+      })
+    : null;
 
   async function write(bytes: Buffer, mime: string): Promise<void> {
     const dir = deps.mkdtempSync(join(tmpdir(), "armada-clip-"));
@@ -116,10 +63,8 @@ export function createOsClipboardWriter(over: Partial<OsClipboardDeps> = {}): Os
         return;
       }
       if (deps.platform === "win32") {
-        ensureWin();
-        const pending = waitOk();
-        child!.stdin.write(`${src}\n`);
-        await pending;
+        const resident = owned ?? sharedWinResident();
+        await resident.request(`IMG\t${src}`, opTimeout, "CLIPBOARD_TIMEOUT");
         return;
       }
       throw new Error("CLIPBOARD_UNSUPPORTED_OS");
@@ -129,11 +74,7 @@ export function createOsClipboardWriter(over: Partial<OsClipboardDeps> = {}): Os
   }
 
   async function close(): Promise<void> {
-    if (!child) return;
-    try { child.stdin.write("QUIT\n"); } catch { /* ignore */ }
-    try { child.stdin.end(); } catch { /* ignore */ }
-    try { child.kill(); } catch { /* ignore */ }
-    child = null;
+    if (owned) await owned.close();
   }
 
   return { write, close };
