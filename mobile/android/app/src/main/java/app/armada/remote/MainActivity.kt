@@ -1164,7 +1164,7 @@ fun RunDetailScreen(vm: SessionVm, state: UiState, runId: String, onBack: () -> 
     var run by remember { mutableStateOf(state.board.runs.find { it.runId == runId } ?: state.board.hidden.find { it.runId == runId }) }
     val clockNow = rememberTickingNow(run?.let { it.isLive && (it.endedAt ?: 0L) <= 0L } == true)
     var err by remember { mutableStateOf<String?>(null) }
-    var folds by remember(runId) { mutableStateOf<List<ChatItemDto.Process>>(emptyList()) }
+    var thread by remember(runId) { mutableStateOf<List<ChatItemDto>>(emptyList()) }
     var showFollow by remember { mutableStateOf(false) }
     var copied by remember { mutableStateOf(false) }
     var refreshing by remember { mutableStateOf(false) }
@@ -1190,17 +1190,17 @@ fun RunDetailScreen(vm: SessionVm, state: UiState, runId: String, onBack: () -> 
             err = e.uiMessage()
         }
     }
-    suspend fun reloadFolds() {
+    suspend fun reloadThread() {
         try {
             val pending = run?.latestPromptBody.orEmpty()
-            folds = detailProcessFolds(vm.api().chat(runId), pending)
+            thread = detailCurrentRound(chatDisplayItems(vm.api().chat(runId), pending))
         } catch (e: Exception) {
             if (e is kotlinx.coroutines.CancellationException) throw e
         }
     }
     suspend fun reloadDetail() {
         reloadRun()
-        reloadFolds()
+        reloadThread()
     }
     LaunchedEffect(runId) {
         reloadDetail()
@@ -1218,7 +1218,7 @@ fun RunDetailScreen(vm: SessionVm, state: UiState, runId: String, onBack: () -> 
     LaunchedEffect(runId, streamed?.isLive == true) {
         val live = streamed?.isLive == true
         while (true) {
-            reloadFolds()
+            reloadThread()
             if (!live) break
             delay(1_000)
         }
@@ -1355,11 +1355,14 @@ fun RunDetailScreen(vm: SessionVm, state: UiState, runId: String, onBack: () -> 
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
-                if (r.latestPromptBody.isNotBlank()) DetailPromptCard("最近", r.latestPromptBody)
                 r.displayError?.let { Text(operatorMessage(it), color = StatusRed) }
                 if (slot?.canDispatch == false && r.displayError != "CDP_NOT_READY") Text(operatorMessage("CDP_NOT_READY"), color = StatusRed)
-                DetailThinking(folds)
-                DetailReplyBlock(detailVisibleReply(r.isLive, r.finalText), r.isLive, onOpenFile)
+                if (thread.isNotEmpty()) {
+                    DetailThread(thread)
+                } else {
+                    if (r.latestPromptBody.isNotBlank()) DetailPromptCard("最近", r.latestPromptBody)
+                    DetailReplyBlock(detailVisibleReply(r.isLive, r.finalText), r.isLive, onOpenFile)
+                }
                 r.pendingAsk?.let { AskBlock(vm, runId, it) { runCatching { adopt(vm.api().run(runId)) } } }
                 if (r.heldOutbound.isNotEmpty()) {
                     Column(
@@ -1807,10 +1810,14 @@ fun ChatHistoryScreen(vm: SessionVm, runId: String, onBack: () -> Unit) {
 fun chatRows(page: ChatPageDto, pending: String): List<ChatItemDto> = chatDisplayItems(page, pending)
 
 @Composable
-fun DetailThinking(folds: List<ChatItemDto.Process>) {
-    if (folds.isEmpty()) return
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        folds.forEach { ProcessFold(it) }
+fun DetailThread(items: List<ChatItemDto>) {
+    Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
+        items.forEach { item ->
+            when (item) {
+                is ChatItemDto.Line -> ChatTurnBubble(ChatTurnDto(item.role, item.text))
+                is ChatItemDto.Process -> ProcessFold(item)
+            }
+        }
     }
 }
 

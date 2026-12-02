@@ -550,6 +550,12 @@ func chatDisplayItems(_ page: ChatPageDTO, pending: String) -> [ChatItemDTO] {
     }
 }
 
+/// 详情只看最近一轮。上一轮的思考留在对话记录。
+func detailCurrentRound(_ items: [ChatItemDTO]) -> [ChatItemDTO] {
+    guard let start = items.lastIndex(where: { $0.kind == "user" }), start > 0 else { return items }
+    return Array(items[start...])
+}
+
 /// 详情页只展开思考折叠，不把整段对话搬进来。
 func detailProcessFolds(_ page: ChatPageDTO, pending: String) -> [ChatItemDTO] {
     chatDisplayItems(page, pending: pending).filter { item in

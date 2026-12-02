@@ -1672,7 +1672,7 @@ struct RunDetailView: View {
     @State private var copied = false
     @State private var filePath: String?
     @State private var showChat = false
-    @State private var folds: [ChatItemDTO] = []
+    @State private var thread: [ChatItemDTO] = []
     @Environment(\.dismiss) private var dismiss
 
     private var slot: WorkspaceDTO? {
@@ -1714,19 +1714,22 @@ struct RunDetailView: View {
                         .font(.system(size: 12))
                         .foregroundStyle(hub.mutedForeground)
                         .lineLimit(1)
-                    if !run.latestPromptBody.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                        DetailPromptCard(
-                            label: "最近",
-                            text: run.latestPromptBody,
-                            contentHeight: $promptHeight
-                        )
-                    }
                     if let e = run.displayError { Text(RelayAPIError.operatorMessage(e)).foregroundStyle(hub.destructive) }
                     if slot?.canDispatch == false, run.displayError != "CDP_NOT_READY" {
                         Text(RelayAPIError.operatorMessage("CDP_NOT_READY")).foregroundStyle(hub.destructive)
                     }
-                    DetailThinkingBlock(folds: folds)
-                    DetailReplyBlock(text: detailVisibleReply(isLive: run.isLive, finalText: run.finalText), isLive: run.isLive, height: $mdHeight, onWorkspaceFile: { filePath = $0 })
+                    if thread.isEmpty {
+                        if !run.latestPromptBody.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                            DetailPromptCard(
+                                label: "最近",
+                                text: run.latestPromptBody,
+                                contentHeight: $promptHeight
+                            )
+                        }
+                        DetailReplyBlock(text: detailVisibleReply(isLive: run.isLive, finalText: run.finalText), isLive: run.isLive, height: $mdHeight, onWorkspaceFile: { filePath = $0 })
+                    } else {
+                        DetailThreadBlock(items: thread)
+                    }
                     if let ask = run.pendingAsk {
                         AskView(runId: runId, ask: ask) { await reload() }
                     }
@@ -1854,7 +1857,7 @@ struct RunDetailView: View {
         .task(id: "\(runId)|\(streamed?.isLive == true)") {
             let live = streamed?.isLive == true
             while !Task.isCancelled {
-                await reloadFolds()
+                await reloadThread()
                 if !live { break }
                 try? await Task.sleep(nanoseconds: 1_000_000_000)
             }
@@ -1874,7 +1877,7 @@ struct RunDetailView: View {
         }
         .refreshable {
             await reload()
-            await reloadFolds()
+            await reloadThread()
         }
         .navigationDestination(isPresented: Binding(
             get: { filePath != nil },
@@ -1994,11 +1997,11 @@ struct RunDetailView: View {
         }
     }
 
-    private func reloadFolds() async {
+    private func reloadThread() async {
         do {
             let page = try await session.api().chat(runId: runId)
             let pending = (run ?? streamed)?.latestPromptBody ?? ""
-            folds = detailProcessFolds(page, pending: pending)
+            thread = detailCurrentRound(chatDisplayItems(page, pending: pending))
         } catch {
             if isCancelledRequest(error) { return }
         }
@@ -2009,14 +2012,16 @@ struct RunDetailView: View {
     }
 }
 
-struct DetailThinkingBlock: View {
-    let folds: [ChatItemDTO]
+struct DetailThreadBlock: View {
+    let items: [ChatItemDTO]
 
     var body: some View {
-        if !folds.isEmpty {
-            VStack(alignment: .leading, spacing: 8) {
-                ForEach(Array(folds.enumerated()), id: \.offset) { _, item in
+        VStack(alignment: .leading, spacing: 16) {
+            ForEach(Array(items.enumerated()), id: \.offset) { _, item in
+                if item.kind == "process" {
                     ProcessFoldRow(label: item.label ?? "思考过程", steps: item.steps ?? [])
+                } else if item.kind == "user" || item.kind == "assistant", let text = item.text?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty {
+                    ChatTurnBubble(turn: ChatTurnDTO(role: item.kind, text: text))
                 }
             }
         }

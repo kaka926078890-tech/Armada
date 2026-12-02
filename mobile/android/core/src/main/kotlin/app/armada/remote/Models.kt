@@ -486,7 +486,13 @@ fun chatDisplayItems(page: ChatPageDto, pending: String): List<ChatItemDto> {
     return chatTurnsWithPending(page.turns, pending).map { ChatItemDto.Line(it.role, it.text) }
 }
 
-/** 详情页只展开思考折叠，不把整段对话搬进来。 */
+/** 详情只看最近一轮。上一轮的思考留在对话记录。 */
+fun detailCurrentRound(items: List<ChatItemDto>): List<ChatItemDto> {
+    val start = items.indexOfLast { it is ChatItemDto.Line && it.role == "user" }
+    if (start <= 0) return items
+    return items.subList(start, items.size)
+}
+
 fun detailProcessFolds(page: ChatPageDto, pending: String): List<ChatItemDto.Process> =
     chatDisplayItems(page, pending).filterIsInstance<ChatItemDto.Process>().filter { it.steps.isNotEmpty() }
 

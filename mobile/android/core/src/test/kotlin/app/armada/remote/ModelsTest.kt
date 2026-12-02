@@ -275,6 +275,20 @@ class ModelsTest {
         assertEquals(1, folds.size)
         assertEquals("想一下", (folds.single().steps.single() as ChatStepDto.Thought).text)
         assertTrue(detailProcessFolds(ChatPageDto(listOf(ChatTurnDto("assistant", "答")), null), "").isEmpty())
+        val history = listOf(
+            ChatItemDto.Line("user", "上一句"),
+            ChatItemDto.Process("思考过程 · 1 步", listOf(ChatStepDto.Thought("上一轮"))),
+            ChatItemDto.Line("assistant", "上一答"),
+            ChatItemDto.Line("user", "这一句"),
+            ChatItemDto.Process("思考过程 · 1 步", listOf(ChatStepDto.Thought("这一轮"))),
+        )
+        val round = detailCurrentRound(history)
+        assertEquals("这一句", (round.first() as ChatItemDto.Line).text)
+        assertEquals("这一轮", ((round[1] as ChatItemDto.Process).steps.single() as ChatStepDto.Thought).text)
+        assertEquals(3, detailCurrentRound(history.take(3)).size)
+        val sent = detailCurrentRound(chatItemsWithPending(history.take(3), "这一句"))
+        assertEquals("这一句", (sent.first() as ChatItemDto.Line).text)
+        assertTrue(sent.none { it is ChatItemDto.Process && (it.steps.single() as ChatStepDto.Thought).text == "上一轮" })
     }
 
     @Test
