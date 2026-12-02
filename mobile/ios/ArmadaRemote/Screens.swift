@@ -1996,16 +1996,16 @@ struct ChatTurnBubble: View {
         MarkdownWebView(text: turn.text, height: $height)
             .frame(height: max(height, 20), alignment: .topLeading)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.horizontal, isUser ? 14 : 2)
+            .padding(.horizontal, isUser ? 14 : 0)
             .padding(.vertical, isUser ? 8 : 0)
             .background {
                 if isUser {
                     RoundedRectangle(cornerRadius: 16, style: .continuous).fill(hub.muted)
                 }
             }
-            .containerRelativeFrame(.horizontal, alignment: isUser ? .trailing : .leading) { width, _ in
-                isUser ? width * 0.78 : width
-            }
+            // 宽度用列表给出的（已经扣过 16pt 内边距）。按整屏算会从右侧溢出，文字贴边。
+            .padding(.leading, isUser ? 48 : 0)
+            .frame(maxWidth: .infinity, alignment: isUser ? .trailing : .leading)
     }
 }
 
