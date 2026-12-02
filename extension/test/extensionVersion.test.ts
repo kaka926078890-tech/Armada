@@ -6,7 +6,7 @@ import { EXTENSION_VERSION, extensionVersionFromPackage } from "../src/extension
 describe("extension version reported to the hub", () => {
   test("matches extension/package.json", () => {
     const pkg = JSON.parse(readFileSync(join(import.meta.dir, "../package.json"), "utf8")) as { version: string };
-    expect(pkg.version).toBe("0.4.82");
+    expect(pkg.version).toBe("0.4.83");
     expect(EXTENSION_VERSION).toBe(pkg.version);
     expect(extensionVersionFromPackage(pkg)).toBe(pkg.version);
   });

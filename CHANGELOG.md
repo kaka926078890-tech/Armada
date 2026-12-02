@@ -1,3 +1,10 @@
+## 2026-12-02 — 扩展 0.4.83 · iOS TF 53 · Android 0.1.20 · 桌面 0.1.0
+
+- 多窗口续聊选窗改为按工作区标题切段，并核对本窗 `data-armada-window-id`。不再把 `vscodeWindowId` 当成 `sessionId`，也不再在标题 contains 失败或只 activate「Cursor」之后继续发键。
+- 选不中目标窗时直接 `FOCUS_LOST`，避免 Cmd-V / 回车打进另一扇窗后空等 20 秒报 `FOLLOWUP_NOT_STARTED`。同文重试仍须 transcript 变大或本轮 hook。
+
+装扩展 **0.4.83**。同号 0.4.82 不会覆盖。中台须 overlay 到含 `REQUIRED_EXTENSION_VERSION=0.4.83` 的包装 hub，覆盖安装后用 now 强制 Reload。桌面仍是 **0.1.0**。iOS 仍是 TestFlight **53**。Android 仍是 **0.1.20**，这一轮不用升。中转这一轮不用升。
+
 ## 2026-12-02 — 扩展 0.4.82 · iOS TF 53 · Android 0.1.20 · 桌面 0.1.0
 
 - 续聊开始判定不再把上一轮 hook 或后来找到的旧 transcript 当成这一轮已发出。
@@ -32,6 +39,20 @@ Armada 按 **面** 发版：扩展、桌面、iOS、Android 可以不同号。RE
 ---
 
 ## Unreleased
+
+---
+
+## 2026-12-02 — 扩展 0.4.83 · iOS TF 53 · Android 0.1.20 · 桌面 0.1.0
+
+### 修复
+
+- 已绑定对话的续聊在多窗口下，按官方窗口标题切段选中目标工作区，并核对本窗写入的 `data-armada-window-id`（即 `vscode.env.sessionId`）。不再用 `globalThis.vscodeWindowId` 去对 sessionId：前者是数字窗号，后者是 UUID，两扇窗时永远对不上，按键就会打进刚在前台的另一扇窗。
+- AppleScript 后备路径先列出窗口、再精确 raise 命中的那一扇；选不中就 `FOCUS_LOST`，不再 `contains` 文件夹名，也不再 activate 整个「Cursor」应用后继续发键。
+- 按键即使发出去，仍须本轮 `beforeSubmitPrompt` 或 transcript 变大且最后一句就是这次要发的内容，才算开始。同文重试（例如再发「你好」）在文件没变大时仍是 `FOLLOWUP_NOT_STARTED`。
+
+### 操作员注意
+
+扩展装 **0.4.83**。同号 **0.4.82** 不会被覆盖。中台须是含 `REQUIRED_EXTENSION_VERSION=0.4.83` 的包装 hub，覆盖安装后用 now 强制 Reload。桌面仍是 **0.1.0**。iOS 仍是 TestFlight **53**。Android 仍是 **0.1.20**，不用装新包。中转这一轮不用升。
 
 ---
 

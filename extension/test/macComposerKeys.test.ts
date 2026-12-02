@@ -1,5 +1,15 @@
 import { describe, expect, test } from "bun:test";
-import { createMacKeySender, macKeyScript, macRaiseWindowScript, readFrontmostName, safeWindowTitle } from "../src/macComposerKeys";
+import {
+  appleScriptString,
+  createMacKeySender,
+  macKeyScript,
+  macListCursorWindowNamesScript,
+  macRaiseWindowScript,
+  parseCursorWindowNames,
+  pickCursorWindowName,
+  readFrontmostName,
+  safeWindowTitle,
+} from "../src/macComposerKeys";
 
 function harness(front: Array<string | Error>) {
   const calls: string[][] = [];
@@ -9,7 +19,7 @@ function harness(front: Array<string | Error>) {
     exec: (args) => {
       calls.push(args);
       const script = args[1] ?? "";
-      if (script.includes("frontmost")) {
+      if (script.includes("frontmost") && !script.includes("every window") && !script.includes("set frontmost to true")) {
         const next = i < front.length ? front[i++] : front.at(-1);
         if (next instanceof Error) throw next;
         return next ?? "";
@@ -96,14 +106,13 @@ describe("mac composer keys", () => {
       sleep: async () => {},
       exec: (args) => {
         const script = args[1] ?? "";
-        if (script.includes("frontmost")) throw new Error("osascript: -1719");
+        if (script.includes("frontmost") && !script.includes("set frontmost to true")) throw new Error("osascript: -1719");
         if (script.includes("activate")) throw new Error("osa failed");
         return "";
       },
     });
     await expect(sender.focusWindow()).rejects.toThrow("FOCUS_LOST");
   });
-
 
   test("raises a specific window even when another Cursor window is already frontmost", async () => {
     const raised: string[] = [];
@@ -122,28 +131,73 @@ describe("mac composer keys", () => {
     expect(calls.map((c) => c[1])).toEqual([macKeyScript("V")]);
   });
 
-  test("falls back to a title match when electron raise fails", async () => {
+  test("falls back to an exact title match when electron raise fails", async () => {
     const calls: string[][] = [];
     const sender = createMacKeySender({
       sleep: async () => {},
-      windowTitle: "chatkit-middleware",
+      windowTitle: "finclip",
       raise: async () => false,
       exec: (args) => {
         calls.push(args);
-        return "Cursor";
+        const script = args[1] ?? "";
+        if (script.includes("character id 10") || script.includes("every window")) {
+          return "index.ts - chatkit-middleware - Cursor\nREADME.md - finclip - Cursor\n";
+        }
+        return "";
       },
     });
     await sender.focusWindow();
-    expect(calls).toHaveLength(1);
-    expect(calls[0]?.[1]).toBe(macRaiseWindowScript("chatkit-middleware"));
-    expect(calls[0]?.[1]).toContain("AXRaise");
-    expect(calls[0]?.[1]).not.toContain('tell application "Cursor" to activate');
+    expect(calls[0]?.[1]).toBe(macListCursorWindowNamesScript());
+    expect(calls[1]?.[1]).toBe(macRaiseWindowScript("README.md - finclip - Cursor"));
+    expect(calls[1]?.[1]).toContain("AXRaise");
+    expect(calls[1]?.[1]).toContain('name of w is "README.md - finclip - Cursor"');
+    expect(calls[1]?.[1]).not.toContain('name of w contains');
+    expect(calls[1]?.[1]).not.toContain('tell application "Cursor" to activate');
+  });
+
+  test("07:48 style: does not send keys when only the other Cursor window can be raised", async () => {
+    const calls: string[][] = [];
+    const sender = createMacKeySender({
+      sleep: async () => {},
+      windowTitle: "finclip",
+      raise: async () => false,
+      exec: (args) => {
+        calls.push(args);
+        const script = args[1] ?? "";
+        if (script.includes("character id 10") || script.includes("every window")) {
+          return "index.ts - chatkit-middleware - Cursor\n";
+        }
+        return "";
+      },
+    });
+    await expect(sender.paste()).rejects.toThrow("FOCUS_LOST");
+    expect(calls.map((c) => c[1])).toEqual([macListCursorWindowNamesScript()]);
+    expect(calls.some((c) => c[1] === macKeyScript("V"))).toBe(false);
+    expect(calls.some((c) => (c[1] ?? "").includes("activate"))).toBe(false);
+  });
+
+  test("a contains hit on finclip-genui is not a finclip window", () => {
+    expect(pickCursorWindowName([
+      "src - finclip-genui - Cursor",
+      "index.ts - chatkit-middleware - Cursor",
+    ], "finclip")).toBeNull();
+    expect(pickCursorWindowName([
+      "src - finclip-genui - Cursor",
+      "README.md - finclip - Cursor",
+    ], "finclip")).toBe("README.md - finclip - Cursor");
+  });
+
+  test("parseCursorWindowNames keeps full titles", () => {
+    expect(parseCursorWindowNames("index.ts - chatkit-middleware - Cursor\nREADME.md - finclip - Cursor\n")).toEqual([
+      "index.ts - chatkit-middleware - Cursor",
+      "README.md - finclip - Cursor",
+    ]);
   });
 
   test("safeWindowTitle drops characters that would break AppleScript", () => {
     expect(safeWindowTitle('chatkit"middleware')).toBe("chatkitmiddleware");
-    expect(macRaiseWindowScript('foo"bar')).toContain("foobar");
-    expect(macRaiseWindowScript('foo"bar')).not.toContain('foo"bar');
+    expect(appleScriptString('foo"bar')).toBe('foo\\"bar');
+    expect(macRaiseWindowScript('foo"bar')).toContain('foo\\"bar');
+    expect(macRaiseWindowScript('foo"bar')).not.toContain('name of w is "foo"bar"');
   });
-
 });

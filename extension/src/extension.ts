@@ -407,12 +407,16 @@ export function activate(context: vscode.ExtensionContext): void {
             ? opts.workspaceRoot.split(/[\\/]/).filter(Boolean).at(-1) ?? ""
             : (vscode.workspace.name ?? "");
           const keys = createDesktopKeySender({
-            raise: () => focusWorkbenchWindow(windowId),
+            raise: async () => {
+              const ok = await focusWorkbenchWindow(windowId, windowTitle);
+              log(`followup raise workbench=${ok} folder=${windowTitle}`);
+              return ok;
+            },
             windowTitle,
           });
           const writer = createOsClipboardWriter();
           try {
-            return await submitFollowupByKeys({
+            const submitted = await submitFollowupByKeys({
               executeCommand: (command, ...args) => Promise.resolve(vscode.commands.executeCommand(command, ...args)),
               writeText: (text) => vscode.env.clipboard.writeText(text),
               writeImage: (bytes, mime) => writer.write(bytes, mime),
@@ -429,6 +433,8 @@ export function activate(context: vscode.ExtensionContext): void {
               shouldAbort: opts?.shouldAbort,
               ...(opts?.model ? { model: opts.model, modelParams: opts.modelParams, previousModel: readCursorModelCatalog().current } : {}),
             });
+            log(`followup keys run conversation=${conversationId} ok=${submitted.ok}${submitted.reason ? ` reason=${submitted.reason}` : ""}`);
+            return submitted;
           } catch (e) {
             const reason = e instanceof Error ? e.message : String(e);
             log(`key send failed: ${reason}`);
@@ -495,7 +501,7 @@ export function activate(context: vscode.ExtensionContext): void {
         if (opts?.workspaceRoot) watchWorkspaceTranscripts(opts.workspaceRoot);
         else if (roots[0]) watchWorkspaceTranscripts(roots[0]);
       }
-      return waitForFollowupStart({
+      const started = await waitForFollowupStart({
         timeoutMs: FOLLOWUP_START_TIMEOUT_MS,
         sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
         shouldAbort: opts?.shouldAbort,
@@ -520,6 +526,8 @@ export function activate(context: vscode.ExtensionContext): void {
           }
         },
       });
+      log(`followup start run=${runId} ok=${started.ok}${started.reason ? ` reason=${started.reason}` : ""} hook=${followupStarted.has(runId)}`);
+      return started;
     },
     autoSubmit: cdpSubmit
       ? async (workspaceRoot, prompt, opts) => {
