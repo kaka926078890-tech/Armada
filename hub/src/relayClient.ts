@@ -62,6 +62,10 @@ export type RunSnap = {
   updatedAt: number;
   /** 最近一条 run_events 的时间。运行中长时间不更新时，看板写「已无活动」。 */
   activityAt?: number;
+  /** 本轮开始。手机用它算时长，不用中转每次写入的 updatedAt。 */
+  startedAt?: number;
+  /** 本轮结束。未结束时不带，手机用当前时间。 */
+  endedAt?: number;
   /** Hub activity time both clients compare against the read watermark. */
   readBasis?: number;
 };
@@ -248,6 +252,8 @@ export function runToSnap(run: any, events: RunEvent[]): RunSnap {
     : null;
   const attachments = snapAttachmentsOf(run);
   const activityAt = Number(run.last_event_at ?? run.started_at ?? run.created_at ?? 0);
+  const startedAt = Number(run.started_at ?? run.created_at ?? 0);
+  const endedAt = Number(run.ended_at ?? 0);
   return {
     runId: run.id,
     machineId: run.machine_id,
@@ -271,6 +277,8 @@ export function runToSnap(run: any, events: RunEvent[]): RunSnap {
     updatedAt: Number(run.ended_at ?? run.started_at ?? run.created_at ?? Date.now()),
     readBasis: snapReadBasis(run),
     ...(activityAt > 0 ? { activityAt } : {}),
+    ...(startedAt > 0 ? { startedAt } : {}),
+    ...(endedAt > 0 ? { endedAt } : {}),
   };
 }
 

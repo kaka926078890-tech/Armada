@@ -69,6 +69,8 @@ class ChromeLogicTest {
         assertEquals("已无活动 2m", boardCardClock(1_000L, 1_000L, "running", false, 121_000L))
         assertEquals("2m", boardCardClock(1_000L, 1_000L, "running", true, 121_000L))
         assertEquals("8s", boardCardClock(1_000L, 1_000L, "completed", false, 9_000L))
+        assertEquals("12s", boardCardClock(9_000L, 13_000L, "running", false, 13_000L, startedAt = 1_000L))
+        assertEquals("4s", boardCardClock(9_000L, 5_000L, "completed", false, 20_000L, startedAt = 1_000L, endedAt = 5_000L))
     }
 
     @Test

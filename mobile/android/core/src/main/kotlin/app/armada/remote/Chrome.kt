@@ -60,10 +60,18 @@ fun boardCardClock(
     status: String,
     pendingAsk: Boolean,
     nowMs: Long,
+    startedAt: Long? = null,
+    endedAt: Long? = null,
 ): String? {
-    val elapsed = boardCardElapsed(updatedAt, nowMs) ?: return null
+    val start = startedAt?.takeIf { it > 0L }
+    val elapsed = if (start != null) {
+        val end = endedAt?.takeIf { it > 0L } ?: nowMs
+        boardCardElapsed(start, end)
+    } else {
+        boardCardElapsed(updatedAt, nowMs)
+    } ?: return null
     if (status != "running" || pendingAsk) return elapsed
-    val activity = activityAt ?: updatedAt ?: return elapsed
+    val activity = activityAt ?: start ?: updatedAt ?: return elapsed
     if (activity <= 0L || nowMs - activity < CARD_IDLE_AFTER_MS) return elapsed
     val idle = boardCardElapsed(activity, nowMs) ?: return elapsed
     return "已无活动 $idle"

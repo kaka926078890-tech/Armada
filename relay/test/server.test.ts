@@ -2597,6 +2597,45 @@ describe("relay HTTP map and snap fingerprint", () => {
     ws.close();
   });
 
+  test("startedAt stays the run start while updatedAt is the last write", async () => {
+    const s = start();
+    const fleet = s.createFleet();
+    const ws = await connectHub(s, fleet.fleet, fleet.hubSecret);
+    const headers = { authorization: `Bearer ${fleet.operatorToken}` };
+    ws.send(JSON.stringify({ type: "snap.run", run: {
+      runId: "r-clock", machineId: "m-1", workspaceRoot: "/ws/a", prompt: "hi", status: "running",
+      startedAt: 1_000, activityAt: 1_500, updatedAt: 1_000,
+    } }));
+    await Bun.sleep(80);
+    const running = await (await fetch(url(s, "/mobile/runs/r-clock"), { headers })).json() as {
+      startedAt?: number; endedAt?: number; updatedAt: number;
+    };
+    expect(running.startedAt).toBe(1_000);
+    expect(running.endedAt).toBeUndefined();
+    expect(running.updatedAt).toBeGreaterThan(1_000);
+    ws.send(JSON.stringify({ type: "snap.run", run: {
+      runId: "r-clock", machineId: "m-1", workspaceRoot: "/ws/a", prompt: "hi", status: "completed",
+      startedAt: 1_000, endedAt: 4_000, activityAt: 4_000, updatedAt: 4_000,
+    } }));
+    await Bun.sleep(80);
+    const done = await (await fetch(url(s, "/mobile/runs/r-clock"), { headers })).json() as {
+      startedAt?: number; endedAt?: number;
+    };
+    expect(done.startedAt).toBe(1_000);
+    expect(done.endedAt).toBe(4_000);
+    ws.send(JSON.stringify({ type: "snap.run", run: {
+      runId: "r-clock", machineId: "m-1", workspaceRoot: "/ws/a", prompt: "again", status: "running",
+      startedAt: 9_000, activityAt: 9_000, updatedAt: 9_000,
+    } }));
+    await Bun.sleep(80);
+    const again = await (await fetch(url(s, "/mobile/runs/r-clock"), { headers })).json() as {
+      startedAt?: number; endedAt?: number;
+    };
+    expect(again.startedAt).toBe(9_000);
+    expect(again.endedAt).toBeUndefined();
+    ws.close();
+  });
+
   test("pendingAsk request_id change bumps updated_at", async () => {
     const s = start();
     const fleet = s.createFleet();

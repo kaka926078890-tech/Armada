@@ -329,6 +329,10 @@ data class RunDto(
     val updatedAt: Long? = null,
     /** 最近一条事件的时间。运行中长时间不更新时，卡片写「已无活动」。 */
     val activityAt: Long? = null,
+    /** 本轮开始。时长从这里算，不从中转的 updatedAt 算。 */
+    val startedAt: Long? = null,
+    /** 本轮结束。没有时用当前时间，有了就停住。 */
+    val endedAt: Long? = null,
     val readBasis: Long? = null,
     val title: String? = null,
     val conversationId: String? = null,
