@@ -2,9 +2,13 @@ import { describe, expect, test } from "bun:test";
 import {
   appleScriptString,
   createMacKeySender,
+  CURSOR_BUNDLE_ID,
   macKeyScript,
   macListCursorWindowNamesScript,
+  macOpenCursorWorkspaceArgs,
   macRaiseWindowScript,
+  macResolveCursorProcessNameScript,
+  parseCursorProcessName,
   parseCursorWindowNames,
   pickCursorWindowName,
   readFrontmostName,
@@ -28,6 +32,14 @@ function harness(front: Array<string | Error>) {
     },
   });
   return { calls, sender };
+}
+
+function isResolveScript(script: string): boolean {
+  return script.includes("bundle identifier");
+}
+
+function isListScript(script: string): boolean {
+  return script.includes("character id 10");
 }
 
 describe("mac composer keys", () => {
@@ -63,6 +75,7 @@ describe("mac composer keys", () => {
     await sender.paste();
     expect(calls.map((c) => c[1])).toEqual([
       expect.stringContaining("frontmost"),
+      macResolveCursorProcessNameScript(),
       expect.stringContaining("activate"),
       expect.stringContaining("frontmost"),
       macKeyScript("V"),
@@ -140,19 +153,21 @@ describe("mac composer keys", () => {
       exec: (args) => {
         calls.push(args);
         const script = args[1] ?? "";
-        if (script.includes("character id 10") || script.includes("every window")) {
+        if (isResolveScript(script)) return "Cursor";
+        if (isListScript(script) || script.includes("every window")) {
           return "index.ts - chatkit-middleware - Cursor\nREADME.md - finclip - Cursor\n";
         }
         return "";
       },
     });
     await sender.focusWindow();
-    expect(calls[0]?.[1]).toBe(macListCursorWindowNamesScript());
-    expect(calls[1]?.[1]).toBe(macRaiseWindowScript("README.md - finclip - Cursor"));
-    expect(calls[1]?.[1]).toContain("AXRaise");
-    expect(calls[1]?.[1]).toContain('name of w is "README.md - finclip - Cursor"');
-    expect(calls[1]?.[1]).not.toContain('name of w contains');
-    expect(calls[1]?.[1]).not.toContain('tell application "Cursor" to activate');
+    expect(calls[0]?.[1]).toBe(macResolveCursorProcessNameScript());
+    expect(calls[1]?.[1]).toBe(macListCursorWindowNamesScript("Cursor"));
+    expect(calls[2]?.[1]).toBe(macRaiseWindowScript("README.md - finclip - Cursor", "Cursor"));
+    expect(calls[2]?.[1]).toContain("AXRaise");
+    expect(calls[2]?.[1]).toContain('name of w is "README.md - finclip - Cursor"');
+    expect(calls[2]?.[1]).not.toContain('name of w contains');
+    expect(calls[2]?.[1]).not.toContain('tell application "Cursor" to activate');
   });
 
   test("07:48 style: does not send keys when only the other Cursor window can be raised", async () => {
@@ -164,14 +179,18 @@ describe("mac composer keys", () => {
       exec: (args) => {
         calls.push(args);
         const script = args[1] ?? "";
-        if (script.includes("character id 10") || script.includes("every window")) {
+        if (isResolveScript(script)) return "Cursor";
+        if (isListScript(script) || script.includes("every window")) {
           return "index.ts - chatkit-middleware - Cursor\n";
         }
         return "";
       },
     });
     await expect(sender.paste()).rejects.toThrow("FOCUS_LOST");
-    expect(calls.map((c) => c[1])).toEqual([macListCursorWindowNamesScript()]);
+    expect(calls.map((c) => c[1])).toEqual([
+      macResolveCursorProcessNameScript(),
+      macListCursorWindowNamesScript("Cursor"),
+    ]);
     expect(calls.some((c) => c[1] === macKeyScript("V"))).toBe(false);
     expect(calls.some((c) => (c[1] ?? "").includes("activate"))).toBe(false);
   });
@@ -199,5 +218,70 @@ describe("mac composer keys", () => {
     expect(appleScriptString('foo"bar')).toBe('foo\\"bar');
     expect(macRaiseWindowScript('foo"bar')).toContain('foo\\"bar');
     expect(macRaiseWindowScript('foo"bar')).not.toContain('name of w is "foo"bar"');
+  });
+
+  test("resolves the System Events process by Cursor bundle id", () => {
+    const script = macResolveCursorProcessNameScript();
+    expect(script).toContain(CURSOR_BUNDLE_ID);
+    expect(script).toContain("bundle identifier");
+    expect(parseCursorProcessName("Grok Build\n")).toBe("Grok Build");
+    expect(macListCursorWindowNamesScript("Grok Build")).toContain('tell process "Grok Build"');
+    expect(macListCursorWindowNamesScript("Grok Build")).not.toContain('tell process "Cursor"');
+    expect(macRaiseWindowScript("README.md - finclip - Cursor", "Grok Build")).toContain('tell process "Grok Build"');
+    expect(macOpenCursorWorkspaceArgs("/tmp/finclip.code-workspace")).toEqual([
+      "-b",
+      CURSOR_BUNDLE_ID,
+      "/tmp/finclip.code-workspace",
+    ]);
+  });
+
+  test("08:22 style: raises finclip when the process is localized as Grok Build", async () => {
+    const calls: string[][] = [];
+    const sender = createMacKeySender({
+      sleep: async () => {},
+      windowTitle: "finclip",
+      raise: async () => false,
+      exec: (args) => {
+        calls.push(args);
+        const script = args[1] ?? "";
+        if (isResolveScript(script)) return "Grok Build";
+        if (script.includes('tell process "Cursor"') && !script.includes("bundle identifier")) {
+          throw new Error("System Events: Can’t get process \"Cursor\"");
+        }
+        if (isListScript(script)) {
+          expect(script).toContain('tell process "Grok Build"');
+          return "index.ts - chatkit-middleware - Cursor\nREADME.md - finclip.code-workspace - Cursor\n";
+        }
+        return "";
+      },
+    });
+    await sender.focusWindow();
+    expect(calls[0]?.[1]).toBe(macResolveCursorProcessNameScript());
+    expect(calls[1]?.[1]).toBe(macListCursorWindowNamesScript("Grok Build"));
+    expect(calls[2]?.[1]).toBe(macRaiseWindowScript("README.md - finclip.code-workspace - Cursor", "Grok Build"));
+    expect(calls.some((c) => (c[1] ?? "").includes('tell process "Cursor"') && !(c[1] ?? "").includes("bundle identifier"))).toBe(false);
+  });
+
+  test("opens the workspace file when System Events cannot resolve the process", async () => {
+    const opened: string[] = [];
+    const calls: string[][] = [];
+    const sender = createMacKeySender({
+      sleep: async () => {},
+      windowTitle: "finclip",
+      raise: async () => false,
+      openWorkspace: async () => {
+        opened.push("open");
+        return true;
+      },
+      exec: (args) => {
+        calls.push(args);
+        const script = args[1] ?? "";
+        if (isResolveScript(script)) throw new Error("osascript: -609");
+        return "";
+      },
+    });
+    await sender.focusWindow();
+    expect(opened).toEqual(["open"]);
+    expect(calls.some((c) => c[1] === macKeyScript("V"))).toBe(false);
   });
 });

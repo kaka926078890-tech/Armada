@@ -11,7 +11,7 @@ Mac 和 Windows 上新建任务（文字、文件、图片）、同一条对话�
 | 面 | 当前发版 | 权威文件 |
 | --- | --- | --- |
 | 桌面 Armada.app | **0.1.0** | `desktop/src-tauri/tauri.conf.json` |
-| 扩展 armada-agent | **0.4.83** | `extension/package.json` |
+| 扩展 armada-agent | **0.4.84** | `extension/package.json` |
 | iOS ArmadaRemote | **0.1.0** · TestFlight **53** | `mobile/ios` `MARKETING_VERSION` / `CURRENT_PROJECT_VERSION` |
 | Android | **0.1.20**（versionCode 21） | `mobile/android/app/build.gradle.kts` |
 
@@ -78,7 +78,7 @@ Mac 和 Windows 上新建任务（文字、文件、图片）、同一条对话�
 
 被控侧看到的就是普通 Cursor 窗口：文件树、Agent 对话、该机自己的账号与模型选择。派发和续聊可以选这台 Cursor 报上来的模型，以及该模型的 Fast、Context、Effort。不选模型则沿用该窗口当前模型；选了模型但没改参数，用该模型的默认档。
 
-同一机器可并行多条任务（默认每机 32、每工作区 32，中台「设置 → 并发上限」可改成 1–256，保存后马上生效；没保存过时才看环境变量。手机 App 这一版不能改这两个数，但 App 派发同样受它们约束）。整机同时只有 1 条处于派发/绑定（注入串行）。同工作区再派新任务时，已打开的窗走 `composer.createNew`，**不再**再开一扇 Untitled 工作区。注入槽空了就可以并发。未答选择题留在原来的对话上，不再把同窗新任务排成排队。超出限额 → `429 RUN_LIMIT`。同工作区相同 prompt → `409 PROMPT_COLLISION`。关着的工作区不能派（`400 WORKSPACE_NOT_OPEN`）。收口与续聊请用 **armada-agent ≥ 0.4.19**；**文件附件请用 ≥ 0.4.22**（Windows `@` 菜单会等 typeahead）。**当前请装 0.4.83**（桌面在 macOS / Linux / Windows 创建或恢复舰队时，把包内 vsix 解包到 `~/.cursor/extensions`。空闲 Reload 只在这个目录里已经有目标版本时才执行；没有新包不会因为窗口空闲就 Reload。有包时还要等未收口 composer jsonl，且收口后再等 2 分钟）。
+同一机器可并行多条任务（默认每机 32、每工作区 32，中台「设置 → 并发上限」可改成 1–256，保存后马上生效；没保存过时才看环境变量。手机 App 这一版不能改这两个数，但 App 派发同样受它们约束）。整机同时只有 1 条处于派发/绑定（注入串行）。同工作区再派新任务时，已打开的窗走 `composer.createNew`，**不再**再开一扇 Untitled 工作区。注入槽空了就可以并发。未答选择题留在原来的对话上，不再把同窗新任务排成排队。超出限额 → `429 RUN_LIMIT`。同工作区相同 prompt → `409 PROMPT_COLLISION`。关着的工作区不能派（`400 WORKSPACE_NOT_OPEN`）。收口与续聊请用 **armada-agent ≥ 0.4.19**；**文件附件请用 ≥ 0.4.22**（Windows `@` 菜单会等 typeahead）。**当前请装 0.4.84**（桌面在 macOS / Linux / Windows 创建或恢复舰队时，把包内 vsix 解包到 `~/.cursor/extensions`。空闲 Reload 只在这个目录里已经有目标版本时才执行；没有新包不会因为窗口空闲就 Reload。有包时还要等未收口 composer jsonl，且收口后再等 2 分钟）。
 
 完成、失败、需要处理选择题时，桌面会弹系统通知，浏览器会闪标题；点通知可回到那张卡。
 
@@ -276,7 +276,7 @@ RELAY_FCM_SERVICE_ACCOUNT_PATH=/Users/you/.armada-relay/fcm-sa.json
 | 扩展 + hooks | 本机当受控时由桌面代装 | **必须**（桌面加入时代装） |
 | 日常 | 看板里派发 / 取消 / 续聊 / 答选择题 | 保持目标工作区窗口开着。Mac 和 Windows 的文字、文件、图片、续聊和问询卡片不需要调试口。Created Plan 的 Build 仍要调试口 |
 
-**中台端不要做：** 把 `hubUrl` 配成受控机 IP；在受控端另起 hub。  
+**中台端不要做：** 把 `hubUrl` 配成受控机 IP；在受控端另起 hub。
 **受控端不要做：** `bun run hub/src/index.ts`；`hubUrl` 填 `127.0.0.1` 或加 `http://`；用图标点开 Cursor 还指望全自动提交。
 
 下面命令里的 `192.168.1.10` 请换成中台机局域网 IP（`ipconfig getifaddr en0`）。
@@ -324,7 +324,7 @@ npx tsup
 npx vsce package --no-dependencies    # 没有 vsce：npm i -g @vscode/vsce
 ```
 
-受控端也可 clone 后自己打包。当前包名 `armada-agent-0.4.83.vsix`。
+受控端也可 clone 后自己打包。当前包名 `armada-agent-0.4.84.vsix`。
 
 6. **日常：打开控制台**（任意电脑浏览器均可，同一令牌）
 
@@ -358,8 +358,8 @@ curl -sS http://192.168.1.10:7380/api/health
 sh hooks/install.sh
 ```
 
-4. **安装扩展** `armada-agent` **0.4.83**（能力下限 ≥ 0.4.19）  
-   Cursor → 扩展 → **Install from VSIX** → `extension/armada-agent-*.vsix`  
+4. **安装扩展** `armada-agent` **0.4.84**（能力下限 ≥ 0.4.19）
+   Cursor → 扩展 → **Install from VSIX** → `extension/armada-agent-*.vsix`
    （没有现成 vsix 且这台有 Node 时：`cd extension && npx tsup && npx vsce package --no-dependencies`）
 
 5. **指向中台**（`Cmd+Shift+P` → **Armada: Configure Hub Connection**）
@@ -387,7 +387,7 @@ chmod +x scripts/armada-cursor.sh
 | 要带上 Windows 的 | 从哪来 | 说明 |
 | --- | --- | --- |
 | 本仓库 | `git clone` 本仓，或把整个 `Armada` 文件夹拷过去 | 用来跑 `hooks\install.ps1` 和启动器 |
-| `armada-agent-0.4.83.vsix` | 中台 `extension\armada-agent-0.4.83.vsix`，或 Windows 自己 `npm install && npx tsup && npx --yes @vscode/vsce package --no-dependencies`（当前 **0.4.83**，能力下限 ≥ 0.4.19） | 0.4.11 Reload 会把 `ext_seq` 重数到已占用号段，hub 丢掉 `stop`。0.4.16 续聊 fromEnd 会清掉 hub 签发的 `generation_id`。**0.4.17 只在 Windows 合成 stop**；**0.4.18 起全平台合成**。请不要用更旧的 vsix。 |
+| `armada-agent-0.4.84.vsix` | 中台 `extension\armada-agent-0.4.84.vsix`，或 Windows 自己 `npm install && npx tsup && npx --yes @vscode/vsce package --no-dependencies`（当前 **0.4.84**，能力下限 ≥ 0.4.19） | 0.4.11 Reload 会把 `ext_seq` 重数到已占用号段，hub 丢掉 `stop`。0.4.16 续聊 fromEnd 会清掉 hub 签发的 `generation_id`。**0.4.17 只在 Windows 合成 stop**；**0.4.18 起全平台合成**。请不要用更旧的 vsix。 |
 | 中台 IP + token | 中台 `ipconfig getifaddr en0` 和 `~/.armada/token` | token 不要换行；不要在 Windows 上新生成 |
 
 下面把 `192.168.1.10` 换成你的中台局域网 IP。所有命令都在 **PowerShell** 里执行，先 `cd` 到仓库根目录（里面能看到 `hooks` 和 `scripts` 文件夹）。
@@ -416,7 +416,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File hooks\install.ps1
 **4. 安装扩展**
 
 1. 先打开一次 Cursor。
-2. 左侧扩展 → `...` → **Install from VSIX** → 选中 `armada-agent-0.4.83.vsix`。
+2. 左侧扩展 → `...` → **Install from VSIX** → 选中 `armada-agent-0.4.84.vsix`。
 3. 装完先不要关。
 
 **5. 指向中台**（`Ctrl+Shift+P` → 输入 **Armada: Configure Hub Connection**）
@@ -426,7 +426,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File hooks\install.ps1
 | hub | `192.168.1.10:7380` | `http://`、`https://`、`127.0.0.1`、本机 IP |
 | token | 中台 `~/.armada/token` **原文** | 在 Windows 上跑 hub 新生成的 |
 
-保存后：**Developer: Reload Window**。  
+保存后：**Developer: Reload Window**。
 `View` → **Output** → 下拉选 **Armada**，应看到 `config loaded, hub=192.168.1.10:7380`。没有这行 = 没配上，不要继续。
 
 #### 每天派发前：打开要派发的工作区
@@ -466,7 +466,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\armada-cursor.ps1 C:
 | `OUTBOUND_LIMIT` | **中台**：该卡待消化续发已达 8 条 |
 | `OUTBOUND_TEXT_ONLY` | **中台**：旧版本拒绝运行中发图。当前中台运行中续发可以附图 |
 | `WINDOW_BUSY` | **中台**：关了 `ARMADA_MULTI_RUN_PER_WINDOW` 时，该窗口已有占用项则 409。默认会开新窗再注入。同卡 running 续聊仍走 followup |
-| 一直「待本机回车」但黄字是「绑定中」，超时后进异常 | **受控**：须装 **armada-agent ≥ 0.4.19**（当前 **0.4.83**）并 Reload。0.4.10 扫描窗 20s 会 BIND_TIMEOUT。Windows 从 **0.4.54** 起读本机 `state.vscdb` 绑定，**0.4.55** 补上步骤里的回复和思考。更旧的扩展无 hook，仍等 jsonl，约 **3 分钟**。macOS 约 **1 分钟** |
+| 一直「待本机回车」但黄字是「绑定中」，超时后进异常 | **受控**：须装 **armada-agent ≥ 0.4.19**（当前 **0.4.84**）并 Reload。0.4.10 扫描窗 20s 会 BIND_TIMEOUT。Windows 从 **0.4.54** 起读本机 `state.vscdb` 绑定，**0.4.55** 补上步骤里的回复和思考。更旧的扩展无 hook，仍等 jsonl，约 **3 分钟**。macOS 约 **1 分钟** |
 | 本机对话已结束，看板仍「运行中」 | **受控**：须 ≥ 0.4.18。日志：`stop synthesized` / `adopt r-…`。Hub 须把 `status: success` 收成 completed |
 | 一直「待本机回车」且蓝字是「已预填,待本机回车」 | **受控**：旧扩展在调试口不通时只预填。装当前 **0.4.79** 并 Reload。日常派发走 composer 命令 |
 | 详情串了别的对话 | **受控**：扩展 ≥ 0.4.3，不要用旧 vsix |
@@ -606,7 +606,7 @@ bun run relay/src/index.ts --create-fleet   # 仅新建远程舰队时
 bun run dev:relay-attach                   # 包装版 hub 不会出站时
 ```
 
-工作区：`hub`、`extension`、`hub/web`、`relay`（见根 `package.json`）。  
+工作区：`hub`、`extension`、`hub/web`、`relay`（见根 `package.json`）。
 hub 静态托管路径相对 `hub/src`，**请从仓库根**执行 `bun run dev:hub`。
 
 ## 后续计划

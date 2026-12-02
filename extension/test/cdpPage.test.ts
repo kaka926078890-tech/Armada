@@ -68,6 +68,14 @@ describe("titleMatchesWorkspace", () => {
     expect(titleMatchesWorkspace("Untitled (Workspace)", "desk")).toBe(false);
     expect(titleMatchesWorkspace("● Untitled (Workspace)", "desk")).toBe(false);
   });
+
+  test("finclip.code-workspace title segments match folder finclip, not finclip-genui", () => {
+    expect(titleMatchesWorkspace("README.md - finclip.code-workspace - Cursor", "finclip")).toBe(true);
+    expect(titleMatchesWorkspace("README.md — finclip.code-workspace — Cursor", "finclip")).toBe(true);
+    expect(titleMatchesWorkspace("finclip.code-workspace (Workspace) — Cursor", "finclip")).toBe(true);
+    expect(titleMatchesWorkspace("src - finclip-genui.code-workspace - Cursor", "finclip")).toBe(false);
+    expect(titleMatchesWorkspace("src - finclip-genui - Cursor", "finclip")).toBe(false);
+  });
 });
 
 describe("pickCdpPage", () => {

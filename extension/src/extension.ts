@@ -12,17 +12,18 @@ import { TranscriptTailer } from "./transcript";
 import { Executor, CancelWatcher } from "./executor";
 import { createCdpSubmitter, createImagePaster, createFileMentionPaster, createComposerFinisher, createAskQuestionDriver, cdpReadyReport, probeCdpReadyForInject, type AskCdpInspect } from "./cdpInject";
 import { submitAskByKeys } from "./commandAsk";
+import { execFileSync } from "child_process";
 import { submitFollowupByKeys } from "./commandFollowup";
 import { beginComposerCreateNew } from "./commandSubmit";
 import { readCursorModelCatalog } from "./cursorModels";
-import { createMacKeySender } from "./macComposerKeys";
+import { createMacKeySender, macOpenCursorWorkspaceArgs, type MacKeyDeps } from "./macComposerKeys";
 import { focusWorkbenchWindow } from "./workbenchEval";
 import { createOsClipboardWriter } from "./osClipboard";
 import { createWinKeySender, type WinKeySender } from "./winComposerKeys";
 
 let sharedWinKeys: WinKeySender | null = null;
 
-function createDesktopKeySender(over: { raise?: () => Promise<boolean>; windowTitle?: string } = {}) {
+function createDesktopKeySender(over: Partial<MacKeyDeps> = {}) {
   if (process.platform === "win32") {
     if (!sharedWinKeys) sharedWinKeys = createWinKeySender();
     return sharedWinKeys;
@@ -413,6 +414,22 @@ export function activate(context: vscode.ExtensionContext): void {
               return ok;
             },
             windowTitle,
+            log,
+            openWorkspace: async () => {
+              const target = vscode.workspace.workspaceFile?.fsPath
+                || opts?.workspaceRoot
+                || vscode.workspace.workspaceFolders?.[0]?.uri.fsPath
+                || "";
+              if (!target) return false;
+              try {
+                execFileSync("open", macOpenCursorWorkspaceArgs(target), { encoding: "utf8", timeout: 8_000 });
+                log(`followup raise open workspace=${target}`);
+                return true;
+              } catch (e) {
+                log(`followup raise open workspace failed: ${e instanceof Error ? e.message : String(e)}`);
+                return false;
+              }
+            },
           });
           const writer = createOsClipboardWriter();
           try {

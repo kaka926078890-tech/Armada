@@ -36,17 +36,33 @@ export function workspaceFolderName(workspaceRoot: string): string {
   return workspaceRoot.split(/[\\/]/).filter(Boolean).pop() ?? workspaceRoot;
 }
 
+/** 文件夹名，以及同名的 `.code-workspace` / `… (Workspace)` 标题段。 */
+export function workspaceTitleAliases(folder: string): string[] {
+  const trimmed = folder.trim();
+  if (!trimmed) return [];
+  const aliases = [trimmed];
+  const suffix = ".code-workspace";
+  if (trimmed.endsWith(suffix) && trimmed.length > suffix.length) {
+    aliases.push(trimmed.slice(0, -suffix.length));
+  } else {
+    aliases.push(`${trimmed}${suffix}`);
+  }
+  return aliases;
+}
+
 function segmentIsFolder(segment: string, folder: string): boolean {
-  if (segment === folder) return true;
+  const aliases = new Set(workspaceTitleAliases(folder));
+  if (aliases.has(segment)) return true;
   const wrapped = /^(.*) \(Workspace\)$/.exec(segment);
-  return !!wrapped && wrapped[1] === folder;
+  return !!wrapped && aliases.has(wrapped[1] ?? "");
 }
 
 export function titleMatchesWorkspace(title: string, folder: string): boolean {
   if (!folder) return false;
   const trimmed = title.trim();
+  const aliases = new Set(workspaceTitleAliases(folder));
   const workspaceTitle = /^(.*) \(Workspace\)$/.exec(trimmed);
-  if (workspaceTitle && workspaceTitle[1] === folder) return true;
+  if (workspaceTitle && aliases.has(workspaceTitle[1] ?? "")) return true;
   const parts = splitTitleSegments(trimmed);
   if (!parts.length) return false;
   const product = findProductRange(parts);

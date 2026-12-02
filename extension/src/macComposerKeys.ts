@@ -7,6 +7,9 @@ const ACTIVATE = `tell application "Cursor" to activate`;
 const FRONT_RETRIES = 5;
 const FRONT_RETRY_MS = 50;
 
+/** 官方 Cursor 的 bundle id。本地化显示名可能不是 “Cursor”（本机 en/zh_CN 的 InfoPlist.strings 是 “Grok Build”）。 */
+export const CURSOR_BUNDLE_ID = "com.todesktop.230313mzl4w4u92";
+
 export type MacKeyDeps = {
   exec: (args: string[]) => string;
   sleep?: (ms: number) => Promise<void>;
@@ -14,6 +17,9 @@ export type MacKeyDeps = {
   raise?: () => Promise<boolean>;
   /** 工作区文件夹名，用官方窗口标题切段匹配那一扇 Cursor 窗。 */
   windowTitle?: string;
+  /** System Events 失败时，用 `open -b` 打开本窗工作区以提到前台。 */
+  openWorkspace?: () => Promise<boolean>;
+  log?: (message: string) => void;
 };
 
 export type MacKeySender = {
@@ -43,16 +49,36 @@ export function appleScriptString(raw: string): string {
   return raw.replace(/\\/g, "\\\\").replace(/"/g, '\\"');
 }
 
-/** 列出 Cursor 每一扇窗的标题，一行一个，避免逗号切段。 */
-export function macListCursorWindowNamesScript(): string {
+/** 按 bundle id 解析 System Events 进程名，找不到再试名字 “Cursor”。 */
+export function macResolveCursorProcessNameScript(bundleId: string = CURSOR_BUNDLE_ID): string {
+  const id = appleScriptString(bundleId);
   return [
-    'tell application "System Events" to tell process "Cursor"',
+    'tell application "System Events"',
+    `  set procs to every process whose bundle identifier is "${id}"`,
+    "  if (count of procs) > 0 then return name of item 1 of procs",
+    '  set named to every process whose name is "Cursor"',
+    "  if (count of named) > 0 then return name of item 1 of named",
+    '  error "CURSOR_PROCESS_NOT_FOUND"',
+    "end tell",
+  ].join("\n");
+}
+
+export function parseCursorProcessName(raw: string): string | null {
+  const name = raw.trim().split(/\r?\n/)[0]?.trim() ?? "";
+  return name || null;
+}
+
+/** 列出目标进程每一扇窗的标题，一行一个，避免逗号切段。 */
+export function macListCursorWindowNamesScript(processName: string = "Cursor"): string {
+  const proc = appleScriptString(processName.trim() || "Cursor");
+  return [
+    `tell application "System Events" to tell process "${proc}"`,
     '  set out to ""',
-    '  repeat with w in windows',
-    '    set out to out & name of w & character id 10',
-    '  end repeat',
-    '  return out',
-    'end tell',
+    "  repeat with w in windows",
+    "    set out to out & name of w & character id 10",
+    "  end repeat",
+    "  return out",
+    "end tell",
   ].join("\n");
 }
 
@@ -67,30 +93,37 @@ export function pickCursorWindowName(names: string[], folder: string): string | 
 }
 
 /**
- * 按完整窗口标题把那一扇 Cursor 窗提到前台。
+ * 按完整窗口标题把那一扇窗提到前台。
  * 选不中就报错，调用方不得把它当成已经聚焦。
  * 不能先 set frontmost of process，那会把最近一扇窗（可能是另一工作区）先拉到前面。
+ * 进程名必须是 System Events 里的名字（可能是本地化的 “Grok Build”），不能写死 “Cursor”。
  */
-export function macRaiseWindowScript(windowName: string): string {
+export function macRaiseWindowScript(windowName: string, processName: string = "Cursor"): string {
   const exact = appleScriptString(windowName);
+  const proc = appleScriptString(processName.trim() || "Cursor");
   if (!exact) return ACTIVATE;
   return [
-    'tell application "System Events" to tell process "Cursor"',
-    '  set ok to false',
-    '  repeat with w in windows',
+    `tell application "System Events" to tell process "${proc}"`,
+    "  set ok to false",
+    "  repeat with w in windows",
     `    if name of w is "${exact}" then`,
     '      perform action "AXRaise" of w',
-    '      try',
+    "      try",
     '        set value of attribute "AXMain" of w to true',
-    '      end try',
-    '      set frontmost to true',
-    '      set ok to true',
-    '      exit repeat',
-    '    end if',
-    '  end repeat',
+    "      end try",
+    "      set frontmost to true",
+    "      set ok to true",
+    "      exit repeat",
+    "    end if",
+    "  end repeat",
     '  if not ok then error "WINDOW_TARGET_NOT_FOUND"',
-    'end tell',
+    "end tell",
   ].join("\n");
+}
+
+/** `open -b <Cursor bundle> <workspace>` 会复用已打开的那一扇窗并提到前台。 */
+export function macOpenCursorWorkspaceArgs(workspacePath: string): string[] {
+  return ["-b", CURSOR_BUNDLE_ID, workspacePath];
 }
 
 function defaultExec(args: string[]): string {
@@ -118,6 +151,7 @@ export function readFrontmostName(exec: (args: string[]) => string): string | nu
  * 续聊是 Command-V 和回车。问询是字母、Tab、Esc、回车。不打开 9222。
  * 多窗口时不能只看前台进程是不是 Cursor，否则按键会打进另一扇窗。
  * 指定了工作区时，选不中那一扇窗就失败，不要 activate 整个应用或在标题 contains 失败后继续发键。
+ * System Events 进程名以 bundle id 为准；写死 process "Cursor" 会在显示名为 “Grok Build” 时立刻 FOCUS_LOST。
  * 未指定工作区时，前台列表为空（AppleScript -1719）且刚刚 activate 过，才继续发键。
  */
 export function createMacKeySender(over: Partial<MacKeyDeps> = {}): MacKeySender {
@@ -125,21 +159,58 @@ export function createMacKeySender(over: Partial<MacKeyDeps> = {}): MacKeySender
   const sleep = over.sleep ?? defaultSleep;
   const raise = over.raise;
   const windowTitle = over.windowTitle?.trim() || "";
+  const openWorkspace = over.openWorkspace;
+  const log = over.log ?? (() => {});
 
-  async function raiseByFolder(folder: string): Promise<boolean> {
-    let raw = "";
+  async function resolveProcessName(): Promise<string | null> {
     try {
-      raw = exec(["-e", macListCursorWindowNamesScript()]);
-    } catch {
+      return parseCursorProcessName(exec(["-e", macResolveCursorProcessNameScript()]));
+    } catch (e) {
+      log(`followup raise resolve process failed: ${e instanceof Error ? e.message : String(e)}`);
+      return null;
+    }
+  }
+
+  async function tryOpenWorkspace(): Promise<boolean> {
+    if (!openWorkspace) return false;
+    try {
+      return await openWorkspace();
+    } catch (e) {
+      log(`followup raise open workspace failed: ${e instanceof Error ? e.message : String(e)}`);
       return false;
     }
-    const name = pickCursorWindowName(parseCursorWindowNames(raw), folder);
-    if (!name) return false;
+  }
+
+  async function raiseByFolder(folder: string): Promise<boolean> {
+    const processName = await resolveProcessName();
+    if (!processName) {
+      const opened = await tryOpenWorkspace();
+      log(`followup raise process unresolved openWorkspace=${opened}`);
+      return opened;
+    }
+    let raw = "";
     try {
-      exec(["-e", macRaiseWindowScript(name)]);
+      raw = exec(["-e", macListCursorWindowNamesScript(processName)]);
+    } catch (e) {
+      const opened = await tryOpenWorkspace();
+      log(`followup raise list windows failed process=${processName} openWorkspace=${opened} err=${e instanceof Error ? e.message : String(e)}`);
+      return opened;
+    }
+    const names = parseCursorWindowNames(raw);
+    const name = pickCursorWindowName(names, folder);
+    if (!name) {
+      const opened = await tryOpenWorkspace();
+      log(`followup raise no unique title process=${processName} folder=${folder} windows=${names.join(" | ") || "(none)"} openWorkspace=${opened}`);
+      return opened;
+    }
+    try {
+      exec(["-e", macRaiseWindowScript(name, processName)]);
+      log(`followup raise appleScript ok process=${processName} window=${name}`);
       return true;
-    } catch {
-      return false;
+    } catch (e) {
+      const opened = await tryOpenWorkspace();
+      log(`followup raise AXRaise failed process=${processName} window=${name} openWorkspace=${opened} err=${e instanceof Error ? e.message : String(e)}`);
+      return opened;
     }
   }
 
@@ -161,11 +232,16 @@ export function createMacKeySender(over: Partial<MacKeyDeps> = {}): MacKeySender
     } catch {
       throw new Error("FOCUS_LOST");
     }
+    let expected: string | null = null;
     let last: string | null = null;
     for (let i = 0; i < FRONT_RETRIES; i++) {
       await sleep(FRONT_RETRY_MS);
       last = readFrontmostName(exec);
       if (last === "Cursor") return;
+      if (last) {
+        if (expected === null) expected = await resolveProcessName();
+        if (expected && last === expected) return;
+      }
     }
     if (last === null) return;
     throw new Error("FOCUS_LOST");
@@ -177,7 +253,12 @@ export function createMacKeySender(over: Partial<MacKeyDeps> = {}): MacKeySender
       if (await raiseSpecific()) return;
       throw new Error("FOCUS_LOST");
     }
-    if (readFrontmostName(exec) === "Cursor") return;
+    const front = readFrontmostName(exec);
+    if (front === "Cursor") return;
+    if (front) {
+      const resolved = await resolveProcessName();
+      if (resolved && front === resolved) return;
+    }
     await activateApp();
   }
 

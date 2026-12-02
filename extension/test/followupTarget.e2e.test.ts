@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { followupTurnStarted } from "../src/followupStart";
-import { createMacKeySender, macKeyScript, pickCursorWindowName } from "../src/macComposerKeys";
+import { createMacKeySender, macKeyScript, macListCursorWindowNamesScript, macRaiseWindowScript, macResolveCursorProcessNameScript, pickCursorWindowName } from "../src/macComposerKeys";
 import { pickWorkbenchPage } from "../src/workbenchEval";
 
 /**
@@ -71,11 +71,45 @@ describe("07:48 finclip FOLLOWUP_NOT_STARTED regression", () => {
       exec: (args) => {
         calls.push(args);
         const script = args[1] ?? "";
+        if (script.includes("bundle identifier")) return "Cursor";
         if (script.includes("character id 10")) return `${CHATKIT_TITLE}\n`;
         throw new Error("should not raise or type");
       },
     });
     await expect(sender.paste()).rejects.toThrow("FOCUS_LOST");
     expect(calls.some((c) => c[1] === macKeyScript("V") || c[1] === macKeyScript("ENTER"))).toBe(false);
+  });
+});
+
+describe("08:22 finclip FOCUS_LOST regression", () => {
+  test("localized process name Grok Build still raises the finclip.code-workspace window", async () => {
+    const titles = [
+      "index.ts - chatkit-middleware - Cursor",
+      "README.md - finclip.code-workspace - Cursor",
+    ];
+    expect(pickCursorWindowName(titles, "finclip")).toBe("README.md - finclip.code-workspace - Cursor");
+    const calls: string[][] = [];
+    const sender = createMacKeySender({
+      sleep: async () => {},
+      windowTitle: "finclip",
+      raise: async () => false,
+      exec: (args) => {
+        calls.push(args);
+        const script = args[1] ?? "";
+        if (script.includes("bundle identifier")) return "Grok Build";
+        if (script.includes("character id 10")) {
+          if (!script.includes('tell process "Grok Build"')) throw new Error("listed the wrong process");
+          return titles.join("\n") + "\n";
+        }
+        if (script === macKeyScript("V")) return "";
+        if (script.includes("AXRaise")) return "";
+        throw new Error(`unexpected script: ${script}`);
+      },
+    });
+    await sender.paste();
+    expect(calls[0]?.[1]).toBe(macResolveCursorProcessNameScript());
+    expect(calls[1]?.[1]).toBe(macListCursorWindowNamesScript("Grok Build"));
+    expect(calls[2]?.[1]).toBe(macRaiseWindowScript("README.md - finclip.code-workspace - Cursor", "Grok Build"));
+    expect(calls.at(-1)?.[1]).toBe(macKeyScript("V"));
   });
 });

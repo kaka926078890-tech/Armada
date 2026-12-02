@@ -1,3 +1,10 @@
+## 2026-12-02 — 扩展 0.4.84 · iOS TF 53 · Android 0.1.20 · 桌面 0.1.0
+
+- Mac 续聊按 Cursor 的 bundle id 解析 System Events 进程名，不再写死 `process "Cursor"`。本机 Cursor 3.32 的本地化显示名是 “Grok Build”，0.4.83 会立刻 `FOCUS_LOST`。
+- 同时认 `finclip.code-workspace` / `finclip.code-workspace (Workspace)` 这类标题段；System Events 失败时用 `open -b` 打开本窗工作区文件提到前台，仍不 activate 整个应用后乱发键。
+
+装扩展 **0.4.84**。同号 0.4.83 不会覆盖。中台须 overlay 到含 `REQUIRED_EXTENSION_VERSION=0.4.84` 的包装 hub，覆盖安装后用 now 强制 Reload。桌面仍是 **0.1.0**。iOS 仍是 TestFlight **53**。Android 仍是 **0.1.20**，这一轮不用升。中转这一轮不用升。
+
 ## 2026-12-02 — 扩展 0.4.83 · iOS TF 53 · Android 0.1.20 · 桌面 0.1.0
 
 - 多窗口续聊选窗改为按工作区标题切段，并核对本窗 `data-armada-window-id`。不再把 `vscodeWindowId` 当成 `sessionId`，也不再在标题 contains 失败或只 activate「Cursor」之后继续发键。
@@ -39,6 +46,20 @@ Armada 按 **面** 发版：扩展、桌面、iOS、Android 可以不同号。RE
 ---
 
 ## Unreleased
+
+---
+
+## 2026-12-02 — 扩展 0.4.84 · iOS TF 53 · Android 0.1.20 · 桌面 0.1.0
+
+### 修复
+
+- Mac 续聊的 AppleScript 后备路径按官方 Cursor bundle id `com.todesktop.230313mzl4w4u92` 解析 System Events 进程名。0.4.83 写死 `process "Cursor"`，但 Cursor 3.32 在 en/zh_CN 等本地化 `InfoPlist.strings` 里把显示名改成了 “Grok Build”，列窗和 AXRaise 会立刻失败，已绑定的 finclip 续聊报 `FOCUS_LOST`（2026-12-02 08:22）。
+- 窗口标题切段同时接受 `{folder}.code-workspace` 和 `{folder}.code-workspace (Workspace)`，不会把 `finclip-genui` 当成 `finclip`。
+- System Events 解析进程或列窗失败时，用 `open -b` 打开本扩展所在窗的 `.code-workspace` / 文件夹，复用已打开的那一扇窗。仍然禁止只 activate 整个应用后发键。
+
+### 操作员注意
+
+扩展装 **0.4.84**。同号 **0.4.83** 不会被覆盖。中台须是含 `REQUIRED_EXTENSION_VERSION=0.4.84` 的包装 hub，覆盖安装后用 now 强制 Reload。桌面仍是 **0.1.0**。iOS 仍是 TestFlight **53**。Android 仍是 **0.1.20**，不用装新包。中转这一轮不用升。
 
 ---
 
