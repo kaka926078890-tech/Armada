@@ -1104,37 +1104,45 @@ export function planComposerTick(
     const owned = turnSlice(snap.bubbles, next.generationId);
     const earlierHasBody = owned.owner > 0 && snap.bubbles.slice(0, owned.owner).some(bubbleIsBody);
     const freshWork = owned.slice.some((b) => bubbleIsBody(b) && !bodyAlreadyEmitted(b, cursor));
+    const settled = settledOpenTurn(snap, next.generationId);
     // Idle composer status belongs to the turn that already has bubbles.
     // A newer user with no new body has not finished, so that status must not close it.
     // A step that already recorded turnDurationMs is this turn's reply, even if that
     // text was flushed on an earlier tick.
-    if (!freshWork && earlierHasBody && !settledOpenTurn(snap, next.generationId).ok) {
+    if (!freshWork && earlierHasBody && !settled.ok) {
       return { events, cursor: next };
     }
-    for (const b of owned.slice) flushText(b, next.generationId);
-    // Cursor leaves composer status at "aborted" after a normal Windows turn.
-    // A reply of this generation is completion. Aborted with no reply stays aborted.
-    const hadText = owned.slice.some((b) => b.type === 2 && !!b.text.trim() && !b.toolName && next.assistants.includes(b.id));
-    const stopStatus = hadText || doneStatus(snap.status) ? "completed"
-      : turnError || snap.status === "error" ? "error"
-      : snap.status === "aborted" ? "aborted"
-      : "completed";
-    if (!next.armedGen) next.armedGen = openReq || snap.lastGenerationId || null;
-    const closeGen = next.armedGen || next.generationId;
-    next.stopped = true;
-    emit({
-      source: "db",
-      hook: "stop",
-      conversationId: snap.cid,
-      payload: {
-        status: stopStatus,
-        conversation_id: snap.cid,
-        // r-ac71f2e4: a later thought can carry an older turn's requestId.
-        // The armed submit is the generation decideStop compares to live.
-        ...(closeGen ? { generation_id: closeGen } : {}),
-        ...(stopStatus === "error" ? { error: "COMPOSER_ERROR" } : {}),
-      },
-    });
+    // r-e07d45c5: the user row is stored before chatGenerationUUID. Status is still
+    // "", "none", or "completed". That is not a finished turn. A reply, an error,
+    // or a uuid this feed already saw still closes.
+    const idleBeforeStart = !freshWork && !settled.ok && !turnError
+      && !cursor.generationId && snap.status !== "aborted" && snap.status !== "error";
+    if (!idleBeforeStart) {
+      for (const b of owned.slice) flushText(b, next.generationId);
+      // Cursor leaves composer status at "aborted" after a normal Windows turn.
+      // A reply of this generation is completion. Aborted with no reply stays aborted.
+      const hadText = owned.slice.some((b) => b.type === 2 && !!b.text.trim() && !b.toolName && next.assistants.includes(b.id));
+      const stopStatus = hadText || doneStatus(snap.status) ? "completed"
+        : turnError || snap.status === "error" ? "error"
+        : snap.status === "aborted" ? "aborted"
+        : "completed";
+      if (!next.armedGen) next.armedGen = openReq || snap.lastGenerationId || null;
+      const closeGen = next.armedGen || next.generationId;
+      next.stopped = true;
+      emit({
+        source: "db",
+        hook: "stop",
+        conversationId: snap.cid,
+        payload: {
+          status: stopStatus,
+          conversation_id: snap.cid,
+          // r-ac71f2e4: a later thought can carry an older turn's requestId.
+          // The armed submit is the generation decideStop compares to live.
+          ...(closeGen ? { generation_id: closeGen } : {}),
+          ...(stopStatus === "error" ? { error: "COMPOSER_ERROR" } : {}),
+        },
+      });
+    }
   }
   if (!stillGenerating && !next.stopped && !childBusy && !heldForContinuation) {
     const gen = snap.generationId ?? next.generationId;

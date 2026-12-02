@@ -48,6 +48,38 @@ describe("composer table plan", () => {
     expect(cursor.stopped).toBe(false);
   });
 
+  // r-e07d45c5: Windows bind reads the user row before chatGenerationUUID exists.
+  // Status is still "", "none", or "completed". That snapshot is not a finished turn.
+  test("a new user with no chatGenerationUUID does not stop while status is still idle", () => {
+    const user = bubble({
+      id: "8e50237c-372e-4d64-87a6-60bfc37e3f08",
+      type: 1,
+      text: "任务明明已经派发成功并在正常执行，但为什么显示了异常？原因是什么？",
+      requestId: "95556b84-5c23-485b-aab6-8e5d0cc77372",
+    });
+    for (const status of ["", "none", "completed"]) {
+      const first = planComposerTick(snap({
+        cid: "0ed11b82-8b27-4e72-a133-bd388fc5cd2c",
+        status,
+        generationId: null,
+        bubbles: [user],
+      }), [], emptyCursor());
+      expect(first.events.map((e) => e.hook)).toEqual(["beforeSubmitPrompt"]);
+      expect(first.cursor.stopped).toBe(false);
+      const live = planComposerTick(snap({
+        cid: "0ed11b82-8b27-4e72-a133-bd388fc5cd2c",
+        status: "aborted",
+        generationId: "95556b84-5c23-485b-aab6-8e5d0cc77372",
+        bubbles: [
+          user,
+          bubble({ id: "tool", toolName: "glob_file_search", toolStatus: "loading" }),
+        ],
+      }), [], first.cursor);
+      expect(live.events.map((e) => e.hook)).toEqual(["preToolUse"]);
+      expect(live.cursor.stopped).toBe(false);
+    }
+  });
+
   test("clearing the uuid with status completed emits the assistant text and stop for that generation", () => {
     const live = snap({
       cid: "cid-1",
