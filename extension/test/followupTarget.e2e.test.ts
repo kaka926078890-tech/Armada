@@ -89,6 +89,7 @@ describe("08:22 finclip FOCUS_LOST regression", () => {
     ];
     expect(pickCursorWindowName(titles, "finclip")).toBe("README.md - finclip.code-workspace - Cursor");
     const calls: string[][] = [];
+    let focused = titles[0]!;
     const sender = createMacKeySender({
       sleep: async () => {},
       windowTitle: "finclip",
@@ -97,19 +98,30 @@ describe("08:22 finclip FOCUS_LOST regression", () => {
         calls.push(args);
         const script = args[1] ?? "";
         if (script.includes("bundle identifier")) return "Grok Build";
+        if (script.includes("AXFocusedWindow")) {
+          if (!script.includes('tell process "Grok Build"')) throw new Error("read focus on the wrong process");
+          return `Grok Build\n${focused}`;
+        }
         if (script.includes("character id 10")) {
           if (!script.includes('tell process "Grok Build"')) throw new Error("listed the wrong process");
           return titles.join("\n") + "\n";
         }
-        if (script === macKeyScript("V")) return "";
-        if (script.includes("AXRaise")) return "";
+        if (script === macKeyScript("V")) {
+          expect(focused).toBe(titles[1]!);
+          return "";
+        }
+        if (script.includes("AXRaise")) {
+          focused = titles[1]!;
+          return "";
+        }
         throw new Error(`unexpected script: ${script}`);
       },
     });
     await sender.paste();
-    expect(calls[0]?.[1]).toBe(macResolveCursorProcessNameScript());
-    expect(calls[1]?.[1]).toBe(macListCursorWindowNamesScript("Grok Build"));
-    expect(calls[2]?.[1]).toBe(macRaiseWindowScript("README.md - finclip.code-workspace - Cursor", "Grok Build"));
-    expect(calls.at(-1)?.[1]).toBe(macKeyScript("V"));
+    const scripts = calls.map((c) => c[1]);
+    expect(scripts[0]).toBe(macResolveCursorProcessNameScript());
+    expect(scripts).toContain(macListCursorWindowNamesScript("Grok Build"));
+    expect(scripts).toContain(macRaiseWindowScript("README.md - finclip.code-workspace - Cursor", "Grok Build"));
+    expect(scripts.at(-1)).toBe(macKeyScript("V"));
   });
 });

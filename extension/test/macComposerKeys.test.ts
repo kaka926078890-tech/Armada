@@ -7,6 +7,7 @@ import {
   appleScriptString,
   createMacKeySender,
   CURSOR_BUNDLE_ID,
+  macFocusedWindowScript,
   macKeyScript,
   macListCursorWindowNamesScript,
   macOpenCursorWorkspaceArgs,
@@ -36,6 +37,65 @@ function harness(front: Array<string | Error>) {
     },
   });
   return { calls, sender };
+}
+
+/** 模拟系统的前台应用和键盘焦点窗。AXRaise / open -b 是否真的挪动焦点由用例决定。 */
+function focusSim(opts: {
+  process?: string;
+  windows: string[];
+  front: string;
+  focused: string;
+  raiseMoves?: boolean;
+  openMoves?: string | null;
+}) {
+  const proc = opts.process ?? "Cursor";
+  const state = { front: opts.front, focused: opts.focused };
+  const calls: string[] = [];
+  const keys: string[] = [];
+  const keyFocus: string[] = [];
+  let opened = 0;
+  const exec = (args: string[]) => {
+    const script = args[1] ?? "";
+    calls.push(script);
+    if (isResolveScript(script)) return proc;
+    if (script.includes("AXFocusedWindow")) return `${state.front}\n${state.focused}`;
+    if (isListScript(script)) return opts.windows.join("\n") + "\n";
+    if (script.includes("AXRaise")) {
+      const hit = /name of w is "([^"]+)"/.exec(script)?.[1];
+      if (opts.raiseMoves && hit) {
+        state.front = proc;
+        state.focused = hit;
+      }
+      return "";
+    }
+    keys.push(script);
+    keyFocus.push(state.focused);
+    return "";
+  };
+  return {
+    calls,
+    keys,
+    keyFocus,
+    get opened() { return opened; },
+    sender(folder: string, o: { open?: boolean } = {}) {
+      return createMacKeySender({
+        sleep: async () => {},
+        windowTitle: folder,
+        raise: async () => false,
+        exec,
+        ...(o.open === false ? {} : {
+          openWorkspace: async () => {
+            opened++;
+            if (opts.openMoves) {
+              state.front = proc;
+              state.focused = opts.openMoves;
+            }
+            return true;
+          },
+        }),
+      });
+    },
+  };
 }
 
 function isResolveScript(script: string): boolean {
@@ -122,6 +182,7 @@ describe("mac composer keys", () => {
       macResolveCursorProcessNameScript(),
       macListCursorWindowNamesScript("Grok Build"),
       macRaiseWindowScript("README.md - desk - Cursor", "Grok Build"),
+      macFocusedWindowScript("Grok Build"),
     ]) {
       expect(() => execFileSync("osacompile", ["-e", script, "-o", out], { stdio: "pipe" })).not.toThrow();
     }
@@ -156,72 +217,66 @@ describe("mac composer keys", () => {
     await expect(sender.focusWindow()).rejects.toThrow("FOCUS_LOST");
   });
 
-  test("raises a specific window even when another Cursor window is already frontmost", async () => {
-    const raised: string[] = [];
-    const calls: string[][] = [];
-    const sender = createMacKeySender({
-      sleep: async () => {},
-      windowTitle: "chatkit-middleware",
-      raise: async () => { raised.push("electron"); return true; },
-      exec: (args) => {
-        calls.push(args);
-        return "Cursor";
-      },
-    });
+  test("sends at once when the target window already has keyboard focus", async () => {
+    const sim = focusSim({ windows: ["Grok Build Settings — desk", "Browser Tab — Aris"], front: "Cursor", focused: "Grok Build Settings — desk" });
+    const sender = sim.sender("desk");
     await sender.paste();
-    expect(raised).toEqual(["electron"]);
-    expect(calls.map((c) => c[1])).toEqual([macKeyScript("V")]);
+    expect(sim.keys).toEqual([macKeyScript("V")]);
+    expect(sim.opened).toBe(0);
   });
 
-  test("falls back to an exact title match when electron raise fails", async () => {
-    const calls: string[][] = [];
-    const sender = createMacKeySender({
-      sleep: async () => {},
-      windowTitle: "finclip",
-      raise: async () => false,
-      exec: (args) => {
-        calls.push(args);
-        const script = args[1] ?? "";
-        if (isResolveScript(script)) return "Cursor";
-        if (isListScript(script) || script.includes("every window")) {
-          return "index.ts - chatkit-middleware - Cursor\nREADME.md - finclip - Cursor\n";
-        }
-        return "";
-      },
+  test("10:51 style: AXRaise reports ok but focus stays on Aris, so open -b moves it before any key", async () => {
+    const sim = focusSim({
+      windows: ["Grok Build Settings — desk", "Browser Tab — Aris"],
+      front: "desktop",
+      focused: "Browser Tab — Aris",
+      raiseMoves: false,
+      openMoves: "Grok Build Settings — desk",
     });
-    await sender.focusWindow();
-    expect(calls[0]?.[1]).toBe(macResolveCursorProcessNameScript());
-    expect(calls[1]?.[1]).toBe(macListCursorWindowNamesScript("Cursor"));
-    expect(calls[2]?.[1]).toBe(macRaiseWindowScript("README.md - finclip - Cursor", "Cursor"));
-    expect(calls[2]?.[1]).toContain("AXRaise");
-    expect(calls[2]?.[1]).toContain('name of w is "README.md - finclip - Cursor"');
-    expect(calls[2]?.[1]).not.toContain('name of w contains');
-    expect(calls[2]?.[1]).not.toContain('tell application "Cursor" to activate');
+    const sender = sim.sender("desk");
+    await sender.paste();
+    await sender.enter();
+    expect(sim.opened).toBe(1);
+    expect(sim.keys).toEqual([macKeyScript("V"), macKeyScript("ENTER")]);
+    expect(sim.keyFocus).toEqual(["Grok Build Settings — desk", "Grok Build Settings — desk"]);
   });
 
-  test("07:48 style: does not send keys when only the other Cursor window can be raised", async () => {
-    const calls: string[][] = [];
-    const sender = createMacKeySender({
-      sleep: async () => {},
-      windowTitle: "finclip",
-      raise: async () => false,
-      exec: (args) => {
-        calls.push(args);
-        const script = args[1] ?? "";
-        if (isResolveScript(script)) return "Cursor";
-        if (isListScript(script) || script.includes("every window")) {
-          return "index.ts - chatkit-middleware - Cursor\n";
-        }
-        return "";
-      },
+  test("no key is sent when neither open -b nor AXRaise moves focus to the target", async () => {
+    const sim = focusSim({
+      windows: ["Grok Build Settings — desk", "Browser Tab — Aris"],
+      front: "Cursor",
+      focused: "Browser Tab — Aris",
+      raiseMoves: false,
+      openMoves: null,
     });
-    await expect(sender.paste()).rejects.toThrow("FOCUS_LOST");
-    expect(calls.map((c) => c[1])).toEqual([
-      macResolveCursorProcessNameScript(),
-      macListCursorWindowNamesScript("Cursor"),
-    ]);
-    expect(calls.some((c) => c[1] === macKeyScript("V"))).toBe(false);
-    expect(calls.some((c) => (c[1] ?? "").includes("activate"))).toBe(false);
+    await expect(sim.sender("desk").paste()).rejects.toThrow("FOCUS_LOST");
+    expect(sim.keys).toEqual([]);
+  });
+
+  test("falls back to an exact-title AXRaise when open -b is unavailable", async () => {
+    const sim = focusSim({
+      windows: ["index.ts - chatkit-middleware - Cursor", "README.md - finclip - Cursor"],
+      front: "Cursor",
+      focused: "index.ts - chatkit-middleware - Cursor",
+      raiseMoves: true,
+    });
+    await sim.sender("finclip", { open: false }).focusWindow();
+    const raiseScript = sim.calls.find((s) => s.includes("AXRaise")) ?? "";
+    expect(raiseScript).toBe(macRaiseWindowScript("README.md - finclip - Cursor", "Cursor"));
+    expect(raiseScript).not.toContain("name of w contains");
+    expect(raiseScript).not.toContain('tell application "Cursor" to activate');
+  });
+
+  test("07:48 style: does not send keys when only the other Cursor window exists", async () => {
+    const sim = focusSim({
+      windows: ["index.ts - chatkit-middleware - Cursor"],
+      front: "Cursor",
+      focused: "index.ts - chatkit-middleware - Cursor",
+      raiseMoves: true,
+    });
+    await expect(sim.sender("finclip", { open: false }).paste()).rejects.toThrow("FOCUS_LOST");
+    expect(sim.keys).toEqual([]);
+    expect(sim.calls.some((s) => s.includes("activate"))).toBe(false);
   });
 
   test("a contains hit on finclip-genui is not a finclip window", () => {
@@ -265,52 +320,36 @@ describe("mac composer keys", () => {
   });
 
   test("08:22 style: raises finclip when the process is localized as Grok Build", async () => {
-    const calls: string[][] = [];
-    const sender = createMacKeySender({
-      sleep: async () => {},
-      windowTitle: "finclip",
-      raise: async () => false,
-      exec: (args) => {
-        calls.push(args);
-        const script = args[1] ?? "";
-        if (isResolveScript(script)) return "Grok Build";
-        if (script.includes('tell process "Cursor"') && !script.includes("bundle identifier")) {
-          throw new Error("System Events: Can’t get process \"Cursor\"");
-        }
-        if (isListScript(script)) {
-          expect(script).toContain('tell process "Grok Build"');
-          return "index.ts - chatkit-middleware - Cursor\nREADME.md - finclip.code-workspace - Cursor\n";
-        }
-        return "";
-      },
+    const sim = focusSim({
+      process: "Grok Build",
+      windows: ["index.ts - chatkit-middleware - Cursor", "README.md - finclip.code-workspace - Cursor"],
+      front: "Grok Build",
+      focused: "index.ts - chatkit-middleware - Cursor",
+      raiseMoves: true,
     });
-    await sender.focusWindow();
-    expect(calls[0]?.[1]).toBe(macResolveCursorProcessNameScript());
-    expect(calls[1]?.[1]).toBe(macListCursorWindowNamesScript("Grok Build"));
-    expect(calls[2]?.[1]).toBe(macRaiseWindowScript("README.md - finclip.code-workspace - Cursor", "Grok Build"));
-    expect(calls.some((c) => (c[1] ?? "").includes('tell process "Cursor"') && !(c[1] ?? "").includes("bundle identifier"))).toBe(false);
+    await sim.sender("finclip", { open: false }).paste();
+    expect(sim.calls).toContain(macListCursorWindowNamesScript("Grok Build"));
+    expect(sim.calls).toContain(macRaiseWindowScript("README.md - finclip.code-workspace - Cursor", "Grok Build"));
+    expect(sim.calls.some((s) => s.includes('tell process "Cursor"'))).toBe(false);
+    expect(sim.keys).toEqual([macKeyScript("V")]);
   });
 
-  test("opens the workspace file when System Events cannot resolve the process", async () => {
-    const opened: string[] = [];
-    const calls: string[][] = [];
+  test("no key is sent when System Events cannot resolve the process, because focus cannot be checked", async () => {
+    let opened = 0;
+    const calls: string[] = [];
     const sender = createMacKeySender({
       sleep: async () => {},
       windowTitle: "finclip",
       raise: async () => false,
-      openWorkspace: async () => {
-        opened.push("open");
-        return true;
-      },
+      openWorkspace: async () => { opened++; return true; },
       exec: (args) => {
-        calls.push(args);
         const script = args[1] ?? "";
+        calls.push(script);
         if (isResolveScript(script)) throw new Error("osascript: -609");
         return "";
       },
     });
-    await sender.focusWindow();
-    expect(opened).toEqual(["open"]);
-    expect(calls.some((c) => c[1] === macKeyScript("V"))).toBe(false);
+    await expect(sender.paste()).rejects.toThrow("FOCUS_LOST");
+    expect(calls.some((s) => s === macKeyScript("V"))).toBe(false);
   });
 });

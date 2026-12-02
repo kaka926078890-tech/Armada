@@ -49,6 +49,19 @@ Armada 按 **面** 发版：扩展、桌面、iOS、Android 可以不同号。RE
 
 ---
 
+## 2026-12-02 — 扩展 0.4.86 · iOS TF 53 · Android 0.1.20 · 桌面 0.1.0
+
+### 修复
+
+- Mac 续聊不再把按键打进另一扇 Cursor 窗。Cursor 不在前台时（例如操作员正在 Armada 里点发送），AXRaise 目标窗后激活应用，macOS 会把键盘焦点还给上一扇焦点窗：desk 的续聊「测试：你好2」被 Aris 窗口提交（2026-12-02 10:51）。现在每次发 Cmd+V、回车之前都读系统焦点窗，标题必须属于目标工作区。不是时先用 `open -b` 打开这个工作区，再退回精确标题 AXRaise，每步最多等 3 秒；仍不是就 `FOCUS_LOST`，一个键都不发。
+- System Events 解析不到 Cursor 进程时无法核对焦点，直接 `FOCUS_LOST`，不再盲发。
+
+### 操作员注意
+
+扩展装 **0.4.86**。中台须是含 `REQUIRED_EXTENSION_VERSION=0.4.86` 的包装 hub。续聊会把目标 Cursor 窗切到前台，约 1.5 秒。桌面仍是 **0.1.0**。iOS 仍是 TestFlight **53**。Android 仍是 **0.1.20**。
+
+---
+
 ## 2026-12-02 — 扩展 0.4.85 · iOS TF 53 · Android 0.1.20 · 桌面 0.1.0
 
 ### 修复

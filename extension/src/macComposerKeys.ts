@@ -6,6 +6,8 @@ const FRONT = `tell application "System Events" to get name of first application
 const ACTIVATE = `tell application "Cursor" to activate`;
 const FRONT_RETRIES = 5;
 const FRONT_RETRY_MS = 50;
+const FOCUS_POLL_MS = 100;
+const FOCUS_WAIT_MS = 3_000;
 
 /** 官方 Cursor 的 bundle id。本地化显示名可能不是 “Cursor”（本机 en/zh_CN 的 InfoPlist.strings 是 “Grok Build”）。 */
 export const CURSOR_BUNDLE_ID = "com.todesktop.230313mzl4w4u92";
@@ -121,6 +123,23 @@ export function macRaiseWindowScript(windowName: string, processName: string = "
   ].join("\n");
 }
 
+/** 读前台应用名和目标进程的键盘焦点窗口标题，两行。 */
+export function macFocusedWindowScript(processName: string = "Cursor"): string {
+  const proc = appleScriptString(processName.trim() || "Cursor");
+  return [
+    'tell application "System Events"',
+    "  set fp to name of first application process whose frontmost is true",
+    `  tell process "${proc}" to set fw to name of (value of attribute "AXFocusedWindow")`,
+    "  return fp & character id 10 & fw",
+    "end tell",
+  ].join("\n");
+}
+
+export function parseFocusedWindow(raw: string): { front: string; window: string } | null {
+  const [front = "", window = ""] = raw.split(/\r?\n/).map((line) => line.trim());
+  return front && window ? { front, window } : null;
+}
+
 /** `open -b <Cursor bundle> <workspace>` 会复用已打开的那一扇窗并提到前台。 */
 export function macOpenCursorWorkspaceArgs(workspacePath: string): string[] {
   return ["-b", CURSOR_BUNDLE_ID, workspacePath];
@@ -171,6 +190,12 @@ export function createMacKeySender(over: Partial<MacKeyDeps> = {}): MacKeySender
     }
   }
 
+  let cachedProcess: string | null = null;
+  async function processNameOnce(): Promise<string | null> {
+    if (!cachedProcess) cachedProcess = await resolveProcessName();
+    return cachedProcess;
+  }
+
   async function tryOpenWorkspace(): Promise<boolean> {
     if (!openWorkspace) return false;
     try {
@@ -181,49 +206,84 @@ export function createMacKeySender(over: Partial<MacKeyDeps> = {}): MacKeySender
     }
   }
 
-  async function raiseByFolder(folder: string): Promise<boolean> {
-    const processName = await resolveProcessName();
-    if (!processName) {
-      const opened = await tryOpenWorkspace();
-      log(`followup raise process unresolved openWorkspace=${opened}`);
-      return opened;
-    }
-    let raw = "";
+  let lastFocus = "";
+  /** 前台是 Cursor，且键盘焦点窗口的标题属于目标工作区。AXRaise 成功不代表焦点到了这一扇窗。 */
+  async function targetFocused(folder: string): Promise<boolean> {
+    const processName = await processNameOnce();
+    if (!processName) return false;
+    let focus: { front: string; window: string } | null = null;
     try {
-      raw = exec(["-e", macListCursorWindowNamesScript(processName)]);
-    } catch (e) {
-      const opened = await tryOpenWorkspace();
-      log(`followup raise list windows failed process=${processName} openWorkspace=${opened} err=${e instanceof Error ? e.message : String(e)}`);
-      return opened;
+      focus = parseFocusedWindow(exec(["-e", macFocusedWindowScript(processName)]));
+    } catch {
+      focus = null;
     }
-    const names = parseCursorWindowNames(raw);
-    const name = pickCursorWindowName(names, folder);
-    if (!name) {
-      const opened = await tryOpenWorkspace();
-      log(`followup raise no unique title process=${processName} folder=${folder} windows=${names.join(" | ") || "(none)"} openWorkspace=${opened}`);
-      return opened;
-    }
-    try {
-      exec(["-e", macRaiseWindowScript(name, processName)]);
-      log(`followup raise appleScript ok process=${processName} window=${name}`);
-      return true;
-    } catch (e) {
-      const opened = await tryOpenWorkspace();
-      log(`followup raise AXRaise failed process=${processName} window=${name} openWorkspace=${opened} err=${e instanceof Error ? e.message : String(e)}`);
-      return opened;
+    lastFocus = focus ? `${focus.front} / ${focus.window}` : "(none)";
+    return !!focus && focus.front === processName && titleMatchesWorkspace(focus.window, folder);
+  }
+
+  async function waitFocused(folder: string): Promise<boolean> {
+    for (let waited = 0; ; waited += FOCUS_POLL_MS) {
+      if (await targetFocused(folder)) return true;
+      if (waited >= FOCUS_WAIT_MS) return false;
+      await sleep(FOCUS_POLL_MS);
     }
   }
 
-  async function raiseSpecific(): Promise<boolean> {
-    if (raise) {
-      try {
-        if (await raise()) return true;
-      } catch {
-        /* 再试标题切段 */
-      }
+  async function raiseByFolder(folder: string): Promise<boolean> {
+    const processName = await processNameOnce();
+    if (!processName) return false;
+    let names: string[] = [];
+    try {
+      names = parseCursorWindowNames(exec(["-e", macListCursorWindowNamesScript(processName)]));
+    } catch (e) {
+      log(`followup raise list windows failed process=${processName} err=${e instanceof Error ? e.message : String(e)}`);
+      return false;
     }
-    if (!windowTitle) return false;
-    return raiseByFolder(windowTitle);
+    const name = pickCursorWindowName(names, folder);
+    if (!name) {
+      log(`followup raise no unique title process=${processName} folder=${folder} windows=${names.join(" | ") || "(none)"}`);
+      return false;
+    }
+    try {
+      exec(["-e", macRaiseWindowScript(name, processName)]);
+      return true;
+    } catch (e) {
+      log(`followup raise AXRaise failed process=${processName} window=${name} err=${e instanceof Error ? e.message : String(e)}`);
+      return false;
+    }
+  }
+
+  /**
+   * Cursor 不在前台时，AXRaise 之后激活应用，macOS 会把焦点还给上一扇焦点窗（2026-12-02 10:51 按键打进 Aris）。
+   * `open -b` 打开工作区才能切到那一扇窗。每一步之后都要读到焦点窗属于目标工作区才发键。
+   */
+  async function focusTarget(folder: string): Promise<boolean> {
+    if (await targetFocused(folder)) return true;
+    if (raise) {
+      let raised = false;
+      try { raised = await raise(); } catch { raised = false; }
+      if (raised && await waitFocused(folder)) return true;
+    }
+    if (await tryOpenWorkspace() && await waitFocused(folder)) {
+      log(`followup raise open workspace focused folder=${folder} window=${lastFocus}`);
+      return true;
+    }
+    if (await raiseByFolder(folder) && await waitFocused(folder)) {
+      log(`followup raise appleScript focused folder=${folder} window=${lastFocus}`);
+      return true;
+    }
+    log(`followup raise focus not on target folder=${folder} focused=${lastFocus}`);
+    return false;
+  }
+
+  async function raiseSpecific(): Promise<boolean> {
+    if (windowTitle) return focusTarget(windowTitle);
+    if (!raise) return false;
+    try {
+      return await raise();
+    } catch {
+      return false;
+    }
   }
 
   async function activateApp(): Promise<void> {
