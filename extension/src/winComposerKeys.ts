@@ -27,8 +27,18 @@ export type WinKeySender = {
   /** Put a PNG or JPEG on the clipboard through the same resident process. */
   putImage(path: string): Promise<void>;
   key(token: AskKey): Promise<void>;
+  /** Type a mention query such as `@report.md`. The helper rejects newlines, so this cannot press Enter. */
+  typeText(text: string): Promise<void>;
   close(): Promise<void>;
 };
+
+/** `@` plus a file name. Letters, digits, dot, underscore, hyphen, and space only. */
+export function mentionTypeText(fileName: string): string {
+  if (!/^[A-Za-z0-9][A-Za-z0-9._ -]{0,160}$/.test(fileName)) {
+    throw new Error("FILE_MENTION_FAILED");
+  }
+  return `@${fileName}`;
+}
 
 export function createWinKeySender(over: Partial<WinKeyDeps> = {}): WinKeySender {
   const opTimeout = over.timeoutMs ?? WIN_KEY_TIMEOUT_MS;
@@ -57,6 +67,16 @@ export function createWinKeySender(over: Partial<WinKeyDeps> = {}): WinKeySender
     enter: () => send("E"),
     putImage: (path) => send(`IMG\t${path}`, WIN_CLIP_TIMEOUT_MS, "CLIPBOARD_TIMEOUT"),
     key: (token) => send(token === "ENTER" ? "E" : /^[A-Z]$/.test(token) ? `L${token}` : token),
+    typeText: (text) => {
+      const name = text.startsWith("@") ? text.slice(1) : text;
+      let query: string;
+      try {
+        query = mentionTypeText(name);
+      } catch (err) {
+        return Promise.reject(err);
+      }
+      return send(`TEXT\t${query}`);
+    },
     close: async () => {
       if (owned) await owned.close();
       else retireWinResident();

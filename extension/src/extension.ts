@@ -13,11 +13,11 @@ import { Executor, CancelWatcher } from "./executor";
 import { createCdpSubmitter, createImagePaster, createFileMentionPaster, createComposerFinisher, createAskQuestionDriver, cdpReadyReport, probeCdpReadyForInject, type AskCdpInspect } from "./cdpInject";
 import { submitAskByKeys } from "./commandAsk";
 import { execFileSync } from "child_process";
-import { followupKeyFailureReason, submitFollowupByKeys } from "./commandFollowup";
+import { followupKeyFailureReason, MENTION_MENU_EXPRESSION, submitFollowupByKeys } from "./commandFollowup";
 import { beginComposerCreateNew } from "./commandSubmit";
 import { readCursorModelCatalog } from "./cursorModels";
 import { createMacKeySender, macOpenCursorWorkspaceArgs, type MacKeyDeps } from "./macComposerKeys";
-import { focusWorkbenchWindow } from "./workbenchEval";
+import { evaluateInWorkbench, focusWorkbenchWindow } from "./workbenchEval";
 import { createOsClipboardWriter } from "./osClipboard";
 import { createWinKeySender, type WinKeySender } from "./winComposerKeys";
 
@@ -446,6 +446,13 @@ export function activate(context: vscode.ExtensionContext): void {
               enter: () => keys.enter(),
               sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
               uriFile: (path) => vscode.Uri.file(path),
+              typeText: (text) => keys.typeText(text),
+              tab: () => keys.key("TAB"),
+              escape: () => keys.key("ESC"),
+              readMentionMenu: () => evaluateInWorkbench(MENTION_MENU_EXPRESSION, {
+                windowId,
+                workspaceFolder: windowTitle,
+              }),
             }, {
               conversationId,
               prompt,

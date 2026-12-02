@@ -1,5 +1,5 @@
 import { execFileSync } from "child_process";
-import type { AskKey } from "./winComposerKeys";
+import { mentionTypeText, type AskKey } from "./winComposerKeys";
 import { titleMatchesWorkspace } from "./cdpPage";
 
 const FRONT = `tell application "System Events" to get name of first application process whose frontmost is true`;
@@ -31,6 +31,8 @@ export type MacKeySender = {
   paste(): Promise<void>;
   enter(): Promise<void>;
   key(token: AskKey): Promise<void>;
+  /** Type a mention query such as `@report.md`. The script is a keystroke, not Enter. */
+  typeText(text: string): Promise<void>;
   close(): Promise<void>;
 };
 
@@ -352,6 +354,16 @@ export function createMacKeySender(over: Partial<MacKeyDeps> = {}): MacKeySender
     paste: () => send(macKeyScript("V")),
     enter: () => send(macKeyScript("ENTER")),
     key: (token) => send(macKeyScript(token)),
+    typeText: (text) => {
+      const name = text.startsWith("@") ? text.slice(1) : text;
+      let query: string;
+      try {
+        query = appleScriptString(mentionTypeText(name));
+      } catch (err) {
+        return Promise.reject(err);
+      }
+      return send(`tell application "System Events" to keystroke "${query}"`);
+    },
     close: async () => {},
   };
 }

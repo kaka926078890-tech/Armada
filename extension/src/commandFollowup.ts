@@ -1,4 +1,5 @@
-import { COMPOSER_ADD_FILES, COMPOSER_FOCUS, COMPOSER_OPEN, type CommandAttachment } from "./commandSubmit";
+import { COMPOSER_FOCUS, COMPOSER_OPEN, type CommandAttachment } from "./commandSubmit";
+import { mentionTypeText } from "./winComposerKeys";
 
 export const SWITCH_TO_MODEL_SLUG = "cursorai.action.switchToModelSlug";
 export const SWITCH_TO_MODEL = "cursorai.action.switchToModel";
@@ -40,7 +41,29 @@ export type FollowupDeps = {
   enter: () => Promise<void>;
   sleep: (ms: number) => Promise<void>;
   uriFile: (path: string) => unknown;
+  /** 逐字输入 `@文件名`。粘贴不会打开 @ 菜单。 */
+  typeText?: (text: string) => Promise<void>;
+  tab?: () => Promise<void>;
+  escape?: () => Promise<void>;
+  /** 读 `.mentions-menu` 的可见文本。菜单没开时返回空字符串。 */
+  readMentionMenu?: () => Promise<string>;
 };
+
+/** 工作台页面里 @ 菜单的可见文本。菜单节点不在时返回空字符串。 */
+export const MENTION_MENU_EXPRESSION =
+  '(()=>{const menu=document.querySelector(".mentions-menu");return menu?(menu.innerText||""):"";})()';
+
+/**
+ * 菜单里文件名出现的次数。
+ * 一行正好是文件名，或一行以「文件名 + 空格」开头（名字和目录写在同一行）都算一次。
+ * 精确行优先，避免同一项被算两次。
+ */
+export function mentionMenuHits(menuText: string, fileName: string): number {
+  const lines = menuText.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+  const exact = lines.filter((line) => line === fileName).length;
+  if (exact > 0) return exact;
+  return lines.filter((line) => line.startsWith(`${fileName} `)).length;
+}
 
 function imageMime(path: string): string {
   return path.toLowerCase().endsWith(".jpg") || path.toLowerCase().endsWith(".jpeg")
@@ -62,10 +85,56 @@ export function followupKeyFailureReason(err: unknown): string {
   return `FOLLOWUP_FAILED:${reason}`;
 }
 
+async function attachFileByMention(
+  deps: FollowupDeps,
+  conversationId: string,
+  file: CommandAttachment,
+  shouldAbort?: () => boolean,
+): Promise<{ ok: boolean; reason?: string }> {
+  const name = (file.relPath || file.absPath).split(/[/\\]/).filter(Boolean).pop() ?? "";
+  let query: string;
+  try {
+    query = mentionTypeText(name);
+  } catch (err) {
+    const reason = err instanceof Error ? err.message : String(err);
+    if (KEY_REASONS.has(reason)) throw err;
+    return { ok: false, reason: "FILE_MENTION_FAILED" };
+  }
+  if (!deps.typeText || !deps.tab || !deps.escape || !deps.readMentionMenu) {
+    return { ok: false, reason: "FILE_MENTION_FAILED" };
+  }
+  await deps.executeCommand(COMPOSER_FOCUS, conversationId);
+  if (deps.focusWindow) await deps.focusWindow();
+  await deps.typeText(query);
+  if (shouldAbort?.()) {
+    await deps.escape();
+    return { ok: false, reason: "CANCELLED" };
+  }
+  await deps.sleep(400);
+  let menu = await deps.readMentionMenu();
+  if (mentionMenuHits(menu, name) !== 1) {
+    await deps.sleep(400);
+    menu = await deps.readMentionMenu();
+  }
+  if (mentionMenuHits(menu, name) !== 1) {
+    await deps.escape();
+    return { ok: false, reason: "FILE_MENTION_FAILED" };
+  }
+  await deps.tab();
+  await deps.sleep(200);
+  const still = await deps.readMentionMenu();
+  if (mentionMenuHits(still, name) > 0) {
+    await deps.escape();
+    return { ok: false, reason: "FILE_MENTION_FAILED" };
+  }
+  return { ok: true };
+}
+
 /**
  * 同一条对话续聊。先聚焦这条 composer，把目标窗抢回键盘焦点，全选删掉上次没发出去的草稿，再粘贴并回车。
- * 抢不回目标窗就不清空、不粘贴、不回车。图片用系统粘贴，文件用 addfilestocomposer。
- * 挂文件这条命令失败时不回车。不打开 9222，不新开对话。
+ * 抢不回目标窗就不清空、不粘贴、不回车。图片用系统粘贴。
+ * 非图片文件走输入框的 @ 菜单：逐字输入文件名，菜单里这个名字只出现一次才按 Tab。
+ * 菜单没有、名字重复，或 Tab 之后菜单还在，就按 Esc，不回车。不调用 addfilestocomposer，不打开 9222，不新开对话。
  */
 export async function submitFollowupByKeys(
   deps: FollowupDeps,
@@ -124,17 +193,8 @@ export async function submitFollowupByKeys(
   }
 
   for (const file of files) {
-    try {
-      await deps.executeCommand(COMPOSER_ADD_FILES, deps.uriFile(file.absPath), { useExactResource: true });
-    } catch (err) {
-      const reason = err instanceof Error ? err.message : String(err);
-      if (KEY_REASONS.has(reason)) throw err;
-      return { ok: false, reason: followupKeyFailureReason(err) };
-    }
-  }
-  if (files.length) {
-    await deps.executeCommand(COMPOSER_FOCUS, input.conversationId);
-    await deps.sleep(150);
+    const attached = await attachFileByMention(deps, input.conversationId, file, input.shouldAbort);
+    if (!attached.ok) return attached;
   }
   if (input.shouldAbort?.()) return { ok: false, reason: "CANCELLED" };
   if (deps.focusWindow) await deps.focusWindow();

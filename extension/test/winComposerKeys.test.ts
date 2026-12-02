@@ -35,6 +35,9 @@ describe("windows composer keys", () => {
     expect(program).toContain("SetClipboardImage");
     expect(program).toContain("\"SA\"");
     expect(program).toContain("\"DEL\"");
+    expect(program).toContain("TypeMention");
+    expect(program).toContain("TEXT\\t");
+    expect(program).toContain("KeyEventUnicode");
     expect(program).not.toContain("Get-CimInstance");
     expect(program).not.toContain("SendKeys");
     expect(program).not.toContain("powershell");
@@ -52,6 +55,19 @@ describe("windows composer keys", () => {
     await sender.clearDraft();
     await sender.paste();
     expect(ops).toEqual(["F", "F", "SA", "F", "DEL", "V"]);
+  });
+
+  test("a mention query is one TEXT line and does not press enter", async () => {
+    const ops: string[] = [];
+    const sender = createWinKeySender({
+      spawn: () => scriptChild((op) => {
+        ops.push(op);
+        return "OK";
+      }),
+    });
+    await sender.typeText("@finsafe-directory-access-list.md");
+    expect(ops).toEqual(["TEXT\t@finsafe-directory-access-list.md"]);
+    await expect(sender.typeText("@a\nb")).rejects.toThrow("FILE_MENTION_FAILED");
   });
 
   test("paste waits for ready, then accepts OK", async () => {

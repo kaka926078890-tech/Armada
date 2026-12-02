@@ -1,6 +1,15 @@
 import { describe, expect, test } from "bun:test";
-import { COMPOSER_ADD_FILES, COMPOSER_FOCUS, COMPOSER_OPEN } from "../src/commandSubmit";
-import { followupKeyFailureReason, modelSlugArgs, submitFollowupByKeys, SWITCH_TO_MODEL, SWITCH_TO_MODEL_SLUG } from "../src/commandFollowup";
+import { COMPOSER_FOCUS, COMPOSER_OPEN } from "../src/commandSubmit";
+import { followupKeyFailureReason, mentionMenuHits, modelSlugArgs, submitFollowupByKeys, SWITCH_TO_MODEL, SWITCH_TO_MODEL_SLUG } from "../src/commandFollowup";
+
+describe("mentionMenuHits", () => {
+  test("counts one exact file name and treats duplicates as several hits", () => {
+    expect(mentionMenuHits("a.md\ninbox", "a.md")).toBe(1);
+    expect(mentionMenuHits("AGENTS.md armada", "AGENTS.md")).toBe(1);
+    expect(mentionMenuHits("AGENTS.md\narmada\nAGENTS.md\nfinclaw", "AGENTS.md")).toBe(2);
+    expect(mentionMenuHits("", "a.md")).toBe(0);
+  });
+});
 
 describe("followupKeyFailureReason", () => {
   test("keeps focus, key, and cancel reasons and suffixes every other message", () => {
@@ -33,30 +42,22 @@ describe("submitFollowupByKeys", () => {
     expect(keys).toEqual(["CLR", "V", "E"]);
   });
 
-  test("missing fileSelections keeps the Cursor error and does not press enter", async () => {
+  test("a single mention hit types the file name, tabs, and does not call addfilestocomposer", async () => {
+    const commands: string[] = [];
     const keys: string[] = [];
-    const commands: unknown[][] = [];
-    const composer: { fileSelections?: unknown } = {};
+    const typed: string[] = [];
     const result = await submitFollowupByKeys({
-      executeCommand: async (command, ...args) => {
-        commands.push([command, ...args]);
-        if (command !== COMPOSER_ADD_FILES) return;
-        const uri = args[0];
-        const opts = args[1] as { useExactResource?: boolean } | undefined;
-        if (!(opts?.useExactResource === true && uri && typeof uri === "object" && "fsPath" in uri)) {
-          throw new TypeError("unexpected add files args");
-        }
-        // Cursor 1.147: fileSelections updater is `D => [...D, ...T]` with no default.
-        // V8 reports that as "D is not iterable" when the array was never created.
-        if (!Array.isArray(composer.fileSelections)) throw new TypeError("D is not iterable");
-        composer.fileSelections = [...composer.fileSelections, { uri }];
-      },
+      executeCommand: async (command) => { commands.push(command); },
       writeText: async () => {},
       writeImage: async () => {},
       readFile: () => Buffer.from("x"),
       clearDraft: async () => { keys.push("CLR"); },
       paste: async () => { keys.push("V"); },
       enter: async () => { keys.push("E"); },
+      typeText: async (text) => { typed.push(text); },
+      tab: async () => { keys.push("TAB"); },
+      escape: async () => { keys.push("ESC"); },
+      readMentionMenu: async () => (keys.includes("TAB") ? "" : "a.md\ninbox"),
       sleep: async () => {},
       uriFile: (path) => ({ fsPath: path }),
     }, {
@@ -64,34 +65,39 @@ describe("submitFollowupByKeys", () => {
       prompt: "看文件",
       attachments: [{ kind: "file", absPath: "C:/ws/a.md", relPath: ".armada/inbox/a.md" }],
     });
-    expect(result).toEqual({ ok: false, reason: "FOLLOWUP_FAILED:D is not iterable" });
-    expect(keys).toEqual(["CLR", "V"]);
-    expect(commands.map((row) => row[0])).toEqual([
-      COMPOSER_OPEN, COMPOSER_FOCUS, COMPOSER_FOCUS, COMPOSER_ADD_FILES,
-    ]);
-    expect(commands[3]?.slice(1)).toEqual([{ fsPath: "C:/ws/a.md" }, { useExactResource: true }]);
-    expect(commands.map((row) => row[0])).not.toContain("composer.createNew");
+    expect(result).toEqual({ ok: true });
+    expect(typed).toEqual(["@a.md"]);
+    expect(keys).toEqual(["CLR", "V", "TAB", "E"]);
+    expect(commands).toEqual([COMPOSER_OPEN, COMPOSER_FOCUS, COMPOSER_FOCUS, COMPOSER_FOCUS]);
+    expect(commands).not.toContain("composer.addfilestocomposer");
+    expect(commands).not.toContain("composer.createNew");
   });
 
-  test("adds a file on the same conversation and does not open a new chat", async () => {
+  test("an ambiguous or missing mention menu does not tab or press enter", async () => {
+    const keys: string[] = [];
     const commands: string[] = [];
     const result = await submitFollowupByKeys({
       executeCommand: async (command) => { commands.push(command); },
       writeText: async () => {},
       writeImage: async () => {},
       readFile: () => Buffer.from("x"),
-      clearDraft: async () => {},
-      paste: async () => {},
-      enter: async () => {},
+      clearDraft: async () => { keys.push("CLR"); },
+      paste: async () => { keys.push("V"); },
+      enter: async () => { keys.push("E"); },
+      typeText: async () => {},
+      tab: async () => { keys.push("TAB"); },
+      escape: async () => { keys.push("ESC"); },
+      readMentionMenu: async () => "AGENTS.md\narmada\nAGENTS.md\nfinclaw",
       sleep: async () => {},
       uriFile: (path) => ({ fsPath: path }),
     }, {
       conversationId: "cid-9",
       prompt: "看文件",
-      attachments: [{ kind: "file", absPath: "C:/ws/a.txt", relPath: ".armada/inbox/a.txt" }],
+      attachments: [{ kind: "file", absPath: "C:/ws/AGENTS.md", relPath: "AGENTS.md" }],
     });
-    expect(result.ok).toBe(true);
-    expect(commands).toEqual([COMPOSER_OPEN, COMPOSER_FOCUS, COMPOSER_FOCUS, COMPOSER_ADD_FILES, COMPOSER_FOCUS]);
+    expect(result).toEqual({ ok: false, reason: "FILE_MENTION_FAILED" });
+    expect(keys).toEqual(["CLR", "V", "ESC"]);
+    expect(commands).not.toContain("composer.addfilestocomposer");
     expect(commands).not.toContain("composer.createNew");
   });
 

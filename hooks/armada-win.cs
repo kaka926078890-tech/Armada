@@ -11,6 +11,7 @@ using System.Windows.Forms;
 internal static class ArmadaWinMain
 {
     const uint KeyUp = 0x0002;
+    const uint KeyEventUnicode = 0x0004;
 
     [DllImport("user32.dll")]
     static extern IntPtr GetForegroundWindow();
@@ -185,6 +186,39 @@ internal static class ArmadaWinMain
         throw new InvalidOperationException("BAD");
     }
 
+    static bool MentionChar(char ch)
+    {
+        if (ch >= 'a' && ch <= 'z') return true;
+        if (ch >= 'A' && ch <= 'Z') return true;
+        if (ch >= '0' && ch <= '9') return true;
+        return ch == '@' || ch == '.' || ch == '_' || ch == '-' || ch == ' ';
+    }
+
+    // KEYEVENTF_UNICODE types one character. wVk stays 0. No newline, so this cannot press Enter.
+    static void TypeMention(string text)
+    {
+        if (text.Length == 0 || text.Length > 180) throw new InvalidOperationException("BAD");
+        foreach (char ch in text)
+        {
+            if (!MentionChar(ch)) throw new InvalidOperationException("BAD");
+            INPUTUNION downUnion = new INPUTUNION();
+            downUnion.ki.wScan = ch;
+            downUnion.ki.dwFlags = KeyEventUnicode;
+            INPUT down = new INPUT();
+            down.type = 1;
+            down.u = downUnion;
+            INPUTUNION upUnion = new INPUTUNION();
+            upUnion.ki.wScan = ch;
+            upUnion.ki.dwFlags = KeyEventUnicode | KeyUp;
+            INPUT up = new INPUT();
+            up.type = 1;
+            up.u = upUnion;
+            INPUT[] keys = new INPUT[] { down, up };
+            uint sent = SendInput((uint)keys.Length, keys, Marshal.SizeOf(typeof(INPUT)));
+            if (sent != (uint)keys.Length) throw new InvalidOperationException("SEND");
+        }
+    }
+
     static IntPtr FindHwnd(int start)
     {
         int id = start;
@@ -260,6 +294,18 @@ internal static class ArmadaWinMain
                 if (hwnd == IntPtr.Zero) Say("NOHWND");
                 else if (!Focus(hwnd)) Say("FOCUS");
                 else Say("OK");
+                continue;
+            }
+            if (line.StartsWith("TEXT\t"))
+            {
+                if (hwnd == IntPtr.Zero) { Say("NOHWND"); continue; }
+                if (!IsForeground(hwnd)) { Say("FOCUS"); continue; }
+                try
+                {
+                    TypeMention(line.Substring(5));
+                    Say("OK");
+                }
+                catch { Say("BAD"); }
                 continue;
             }
             if (hwnd == IntPtr.Zero) { Say("NOHWND"); continue; }
