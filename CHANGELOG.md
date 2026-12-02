@@ -45,11 +45,16 @@ Armada 按 **面** 发版：扩展、桌面、iOS、Android 可以不同号。RE
 
 ---
 
-## Unreleased
+## 2026-12-02 — 扩展 0.4.87 · iOS TF 55 · Android 0.1.20 · 桌面 0.1.0
 
 ### 修复
 
+- 卡片是否还在跑，跟 Cursor 的在途判断一致：`status` 为 `generating`，或 `chatGenerationUUID` 还在，或 `queueItems` 没空。崩溃重启后这些字段由 Cursor 自己改写或清掉，清掉之后才收口。续聊等待用同一条，点还在时不再报 `FOLLOWUP_NOT_STARTED`。Mac 中台和 Windows 扩展走同一段判定。
 - Windows 续聊的按键和贴图改走同一个预编译常驻进程。扩展激活时先加载 WinForms，READY 最多等 30 秒；之后按键仍是 8 秒、贴图仍是 15 秒。不再每次派发新开 PowerShell，避免冷启动超时后第一次失败、重试才成功。
+
+### 操作员注意
+
+扩展装 **0.4.87**。中台须是含 `REQUIRED_EXTENSION_VERSION=0.4.87` 的包装 hub。Mac 覆盖安装后空闲 Reload。Windows 把 `armada-agent-0.4.87.vsix` 解开到扩展目录后再 Reload。桌面仍是 **0.1.0**。iOS 仍是 TestFlight **55**。Android 仍是 **0.1.20**。
 
 ---
 
