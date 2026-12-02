@@ -1237,6 +1237,16 @@ fun RunDetailScreen(vm: SessionVm, state: UiState, runId: String, onBack: () -> 
             ) {
                 HorizontalDivider(color = MaterialTheme.colorScheme.outline)
                 DetailActionBar(
+                chat = onOpenChat,
+                cancel = if (r.isLive) {
+                    {
+                        scope.launch {
+                            runCatching { vm.api().cancel(runId) }
+                            runCatching { adopt(vm.api().run(runId)) }
+                            vm.refresh()
+                        }
+                    }
+                } else null,
                 copy = {
                     val cm = ctx.getSystemService(ClipboardManager::class.java)
                     cm.setPrimaryClip(ClipData.newPlainText("finalText", r.finalText ?: ""))
@@ -1330,12 +1340,6 @@ fun RunDetailScreen(vm: SessionVm, state: UiState, runId: String, onBack: () -> 
                 r.displayError?.let { Text(operatorMessage(it), color = StatusRed) }
                 if (slot?.canDispatch == false && r.displayError != "CDP_NOT_READY") Text(operatorMessage("CDP_NOT_READY"), color = StatusRed)
                 DetailReplyBlock(detailVisibleReply(r.isLive, r.finalText), r.isLive, onOpenFile)
-                Text(
-                    "查看对话记录",
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    fontSize = 13.sp,
-                    modifier = Modifier.clickable { onOpenChat() },
-                )
                 r.pendingAsk?.let { AskBlock(vm, runId, it) { runCatching { adopt(vm.api().run(runId)) } } }
                 if (r.heldOutbound.isNotEmpty()) {
                     Column(
@@ -1355,16 +1359,9 @@ fun RunDetailScreen(vm: SessionVm, state: UiState, runId: String, onBack: () -> 
                         r.queuedOutbound.forEach { Text(outboundQueueLabel(it.prompt, it.attachmentIds.size), fontSize = 13.sp) }
                     }
                 }
-                if (r.isLive || r.showsRetry) {
+                if (r.showsRetry) {
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        if (r.isLive) BarButton("取消任务", danger = true, compact = true, onClick = {
-                            scope.launch {
-                                runCatching { vm.api().cancel(runId) }
-                                runCatching { adopt(vm.api().run(runId)) }
-                                vm.refresh()
-                            }
-                        })
-                        if (r.showsRetry) BarButton("重试", filled = true, compact = true, enabled = slot?.canDispatch == true, onClick = {
+                        BarButton("重试", filled = true, compact = true, enabled = slot?.canDispatch == true, onClick = {
                             scope.launch {
                                 try {
                                     vm.api().retry(runId)

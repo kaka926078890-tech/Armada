@@ -314,13 +314,14 @@ struct VolumeButton: View {
     }
 }
 
-/// 详情页次要动作：复制 / 未读 / 隐藏。横排图标+文案，避免三个全宽描边按钮叠成表单。
+/// 详情页底部动作：复制 / 对话记录 / 取消 / 未读 / 隐藏。横排图标+文案。
 struct DetailActionBar: View {
     @Environment(\.hub) private var hub
     struct Item: Identifiable {
         let id: String
         let title: String
         let systemImage: String
+        var destructive: Bool = false
         let action: () -> Void
     }
 
@@ -347,7 +348,7 @@ struct DetailActionBar: View {
                                 .minimumScaleFactor(0.75)
                         }
                         .frame(maxWidth: .infinity, minHeight: 52)
-                        .foregroundStyle(hub.foreground)
+                        .foregroundStyle(item.destructive ? hub.destructive : hub.foreground)
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
@@ -1724,10 +1725,6 @@ struct RunDetailView: View {
                         Text(RelayAPIError.operatorMessage("CDP_NOT_READY")).foregroundStyle(hub.destructive)
                     }
                     DetailReplyBlock(text: detailVisibleReply(isLive: run.isLive, finalText: run.finalText), isLive: run.isLive, height: $mdHeight, onWorkspaceFile: { filePath = $0 })
-                    Button("查看对话记录") { showChat = true }
-                        .font(.system(size: 13, weight: .medium))
-                        .foregroundStyle(hub.mutedForeground)
-                        .buttonStyle(.plain)
                     if let ask = run.pendingAsk {
                         AskView(runId: runId, ask: ask) { await reload() }
                     }
@@ -1769,28 +1766,17 @@ struct RunDetailView: View {
                                 .strokeBorder(hub.border, lineWidth: 1)
                         }
                     }
-                    if run.isLive || run.showsRetry {
+                    if run.showsRetry {
                         HStack(spacing: 8) {
-                            if run.isLive {
-                                VolumeButton(title: "取消任务", kind: .danger, compact: true, expand: false) {
-                                    Task {
-                                        try? await session.api().cancel(runId: runId)
+                            VolumeButton(title: "重试", compact: true, expand: false, enabled: slot?.canDispatch ?? false) {
+                                Task {
+                                    do {
+                                        _ = try await session.api().retry(runId: runId)
+                                        err = nil
                                         await reload()
                                         await session.refresh()
-                                    }
-                                }
-                            }
-                            if run.showsRetry {
-                                VolumeButton(title: "重试", compact: true, expand: false, enabled: slot?.canDispatch ?? false) {
-                                    Task {
-                                        do {
-                                            _ = try await session.api().retry(runId: runId)
-                                            err = nil
-                                            await reload()
-                                            await session.refresh()
-                                        } catch {
-                                            if let message = shownFailure(error) { err = message }
-                                        }
+                                    } catch {
+                                        if let message = shownFailure(error) { err = message }
                                     }
                                 }
                             }
@@ -1894,8 +1880,29 @@ struct RunDetailView: View {
                 title: copied ? "已复制" : "复制正文",
                 systemImage: copied ? "checkmark" : "doc.on.doc",
                 action: { copyBody(run) }
-            )
+            ),
+            DetailActionBar.Item(
+                id: "chat",
+                title: "对话记录",
+                systemImage: "text.bubble",
+                action: { showChat = true }
+            ),
         ]
+        if run.isLive {
+            items.append(DetailActionBar.Item(
+                id: "cancel",
+                title: "取消任务",
+                systemImage: "xmark.circle",
+                destructive: true,
+                action: {
+                    Task {
+                        try? await session.api().cancel(runId: runId)
+                        await reload()
+                        await session.refresh()
+                    }
+                }
+            ))
+        }
         if session.canMarkUnread(run) {
             items.append(DetailActionBar.Item(
                 id: "unread",
