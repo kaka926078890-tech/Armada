@@ -80,6 +80,25 @@ describe("followupTurnStarted", () => {
     })).toBe(true);
   });
 
+  test("Cursor still holding the composer counts as started", () => {
+    expect(followupTurnStarted({
+      hookStarted: false,
+      lastPrompt: "上一轮",
+      size: 406,
+      originSize: 406,
+      want: "刚才Windows派发任务失败了",
+      composerInFlight: true,
+    })).toBe(true);
+    expect(followupTurnStarted({
+      hookStarted: false,
+      lastPrompt: "上一轮",
+      size: 406,
+      originSize: 406,
+      want: "刚才Windows派发任务失败了",
+      composerInFlight: false,
+    })).toBe(false);
+  });
+
   test("a hook recorded after reset counts even if the transcript has not flushed", () => {
     expect(followupTurnStarted({
       hookStarted: true,

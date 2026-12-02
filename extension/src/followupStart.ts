@@ -17,6 +17,8 @@ export type FollowupStartEvidence = {
   originSize?: number | null;
   /** 这一轮要发出去的提示词。 */
   want?: string | null;
+  /** Cursor 仍把这个 composer 当成在途：generating、生成号还在、或队列没空。 */
+  composerInFlight?: boolean;
 };
 
 /**
@@ -31,6 +33,8 @@ export function followupTurnStarted(ev: FollowupStartEvidence): boolean {
   if (want && last && last === want && grew) return true;
   // hookStarted 必须是本轮 reset 之后才记下的 beforeSubmitPrompt。
   if (ev.hookStarted) return true;
+  // 崩溃重启后的生成号由 Cursor 自己清。库里还在途就不判成没提交。
+  if (ev.composerInFlight) return true;
   if (want) return false;
   // 没有文字（只有附件）时，才用「文件变大且已有用户句」兜底。
   return grew && !!last;

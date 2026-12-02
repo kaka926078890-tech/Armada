@@ -50,6 +50,7 @@ import { noteOwnerBsp, clearGeneration, synthesizedStopPayload, noteHubGeneratio
 import { parseAskInspect, askPollMany, askQuestionsKey, coalesceAskInspect, isAskUnknown, ASK_MISS_LIMIT } from "./askDetect";
 import { closeAskReader, mergeVisibleAndStoredAsks, readStoredAsks } from "./askStore";
 import { createWindowsComposerFeed, openWindowsComposerDb } from "./windowsComposerFeed";
+import { readComposerTurnInFlight } from "../../hub/src/composerDb";
 import { enrichPlanAsk, planDirsFor } from "./planFile";
 import { PENDING_RELOAD_ATTEMPT_NAME, PENDING_RELOAD_NAME, decideReloadFire, decideWindowReload, highestInstalledArmadaAgent, highestInstalledVsix, mergeReloadAttempt, noteReloadCommandSettled, parsePendingReload, parseReloadAttempt, reloadAttemptBlocksWindow, windowHasInFlightArmadaRun, windowHasOpenComposerTurn, windowHasRecentSettle, type ReloadFireState } from "../../desktop-core/src/cursorReload";
 import { readWorkspaceFile } from "./workspaceFileRead";
@@ -353,6 +354,7 @@ export function activate(context: vscode.ExtensionContext): void {
       }, "composer-db");
     },
     onEvent: (runId, ev) => {
+      if (ev.hook === "beforeSubmitPrompt") followupStarted.add(runId);
       core.enqueue({
         type: "run.event",
         runId,
@@ -518,31 +520,43 @@ export function activate(context: vscode.ExtensionContext): void {
         if (opts?.workspaceRoot) watchWorkspaceTranscripts(opts.workspaceRoot);
         else if (roots[0]) watchWorkspaceTranscripts(roots[0]);
       }
-      const started = await waitForFollowupStart({
-        timeoutMs: FOLLOWUP_START_TIMEOUT_MS,
-        sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
-        shouldAbort: opts?.shouldAbort,
-        hasStarted: () => {
-          const hookStarted = followupStarted.has(runId);
-          if (!cid) return followupTurnStarted({ hookStarted, want });
-          const path = findTranscriptForConversation(homedir(), roots, cid);
-          if (!path) return followupTurnStarted({ hookStarted, want });
-          try {
-            const size = statSync(path).size;
-            const turns = extractUserTurns(readFileSync(path, "utf8"));
-            const last = turns[turns.length - 1];
-            return followupTurnStarted({
-              hookStarted,
-              lastPrompt: last?.prompt,
-              size,
-              originSize,
-              want,
-            });
-          } catch {
-            return followupTurnStarted({ hookStarted, want });
-          }
-        },
-      });
+      const composerDb = cid ? await openWindowsComposerDb() : null;
+      const composerInFlight = (): boolean => {
+        if (!composerDb || !cid) return false;
+        return readComposerTurnInFlight(composerDb.db, cid);
+      };
+      let started: { ok: true } | { ok: false; reason: string };
+      try {
+        started = await waitForFollowupStart({
+          timeoutMs: FOLLOWUP_START_TIMEOUT_MS,
+          sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
+          shouldAbort: opts?.shouldAbort,
+          hasStarted: () => {
+            const hookStarted = followupStarted.has(runId);
+            const inFlight = composerInFlight();
+            if (!cid) return followupTurnStarted({ hookStarted, want, composerInFlight: inFlight });
+            const path = findTranscriptForConversation(homedir(), roots, cid);
+            if (!path) return followupTurnStarted({ hookStarted, want, composerInFlight: inFlight });
+            try {
+              const size = statSync(path).size;
+              const turns = extractUserTurns(readFileSync(path, "utf8"));
+              const last = turns[turns.length - 1];
+              return followupTurnStarted({
+                hookStarted,
+                lastPrompt: last?.prompt,
+                size,
+                originSize,
+                want,
+                composerInFlight: inFlight,
+              });
+            } catch {
+              return followupTurnStarted({ hookStarted, want, composerInFlight: inFlight });
+            }
+          },
+        });
+      } finally {
+        try { composerDb?.close(); } catch { /* already closed */ }
+      }
       log(`followup start run=${runId} ok=${started.ok}${started.reason ? ` reason=${started.reason}` : ""} hook=${followupStarted.has(runId)}`);
       return started;
     },

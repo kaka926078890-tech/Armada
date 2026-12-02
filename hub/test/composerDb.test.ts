@@ -80,6 +80,62 @@ describe("composer table plan", () => {
     }
   });
 
+  // Cursor SDu: status generating, chatGenerationUUID, or a non-empty queueItems
+  // means the composer is still in flight. Restart rewrites generating to aborted
+  // and leaves the uuid for Cursor to clear. A step duration must not close the card
+  // while that uuid is still the one Cursor holds.
+  test("an aborted composer with chatGenerationUUID still set does not stop", () => {
+    const user = bubble({ id: "u", type: 1, text: "那就测试", requestId: "gen-1" });
+    const held = planComposerTick(snap({
+      cid: "cid-1",
+      status: "aborted",
+      generationId: "gen-1",
+      bubbles: [
+        user,
+        bubble({ id: "tool", toolName: "Shell", toolStatus: "completed", toolInput: { command: "echo" } }),
+        bubble({ id: "s32", type: 2, text: "补测跑完了。", turnDurationMs: 219447 }),
+      ],
+    }), [], emptyCursor());
+    expect(held.events.some((e) => e.hook === "afterAgentResponse" && e.payload.text === "补测跑完了。")).toBe(true);
+    expect(held.events.some((e) => e.hook === "stop")).toBe(false);
+    expect(held.cursor.stopped).toBe(false);
+
+    const queued = planComposerTick(snap({
+      cid: "cid-1",
+      status: "aborted",
+      generationId: null,
+      queueCount: 1,
+      bubbles: [
+        user,
+        bubble({ id: "s32", type: 2, text: "补测跑完了。", turnDurationMs: 219447 }),
+      ],
+    }), [], held.cursor);
+    expect(queued.events.some((e) => e.hook === "stop")).toBe(false);
+
+    const released = planComposerTick(snap({
+      cid: "cid-1",
+      status: "aborted",
+      generationId: null,
+      queueCount: 0,
+      bubbles: [
+        user,
+        bubble({ id: "s32", type: 2, text: "补测跑完了。", turnDurationMs: 219447 }),
+      ],
+    }), [], queued.cursor);
+    const stop = released.events.find((e) => e.hook === "stop")
+      ?? planComposerTick(snap({
+        cid: "cid-1",
+        status: "completed",
+        generationId: null,
+        queueCount: 0,
+        bubbles: [
+          user,
+          bubble({ id: "s32", type: 2, text: "补测跑完了。", turnDurationMs: 219447 }),
+        ],
+      }), [], released.cursor).events.find((e) => e.hook === "stop");
+    expect(stop?.payload).toMatchObject({ status: "completed", generation_id: "gen-1" });
+  });
+
   test("clearing the uuid with status completed emits the assistant text and stop for that generation", () => {
     const live = snap({
       cid: "cid-1",
@@ -103,8 +159,8 @@ describe("composer table plan", () => {
   });
 
   // r-4900ac33: the reply step has turnDurationMs while chatGenerationUUID stays.
-  // Waiting for the uuid to clear left the card spinning and finalText empty.
-  test("a reply step with turnDurationMs stops while chatGenerationUUID remains", () => {
+  // The body still flushes. Cursor has not cleared the uuid, so the card stays running.
+  test("a reply step with turnDurationMs flushes while chatGenerationUUID remains", () => {
     const armed = planComposerTick(snap({
       cid: "cid-1",
       status: "aborted",
@@ -128,17 +184,29 @@ describe("composer table plan", () => {
         bubble({ id: "s32", type: 2, text: "补测跑完了。", turnDurationMs: 219447 }),
       ],
     }), [], armed);
-    const bodyAt = done.events.findIndex((e) => e.hook === "afterAgentResponse" && e.payload.text === "补测跑完了。");
-    const stopAt = done.events.findIndex((e) => e.hook === "stop");
-    expect(bodyAt).toBeGreaterThanOrEqual(0);
-    expect(stopAt).toBeGreaterThan(bodyAt);
-    expect(done.events[stopAt]?.payload).toMatchObject({ status: "completed", generation_id: "gen-1" });
-    expect(done.cursor.stopped).toBe(true);
+    expect(done.events.some((e) => e.hook === "afterAgentResponse" && e.payload.text === "补测跑完了。")).toBe(true);
+    expect(done.events.some((e) => e.hook === "stop")).toBe(false);
+    expect(done.cursor.stopped).toBe(false);
+    const released = planComposerTick(snap({
+      cid: "cid-1",
+      status: "completed",
+      generationId: null,
+      bubbles: [
+        bubble({ id: "u", type: 1, text: "那就测试", requestId: "gen-1" }),
+        bubble({ id: "tool", toolName: "Shell", toolStatus: "completed", toolInput: { command: "echo" } }),
+        bubble({ id: "s12", type: 2, text: "先看一眼" }),
+        bubble({ id: "s32", type: 2, text: "补测跑完了。", turnDurationMs: 219447 }),
+      ],
+    }), [], done.cursor);
+    expect(released.events.find((e) => e.hook === "stop")?.payload).toMatchObject({
+      status: "completed",
+      generation_id: "gen-1",
+    });
   });
 
   // r-17a94c8c: chatGenerationUUID stayed a different id from the user requestId.
-  // BSP armed the requestId; stop carried the uuid and decideStop dropped it,
-  // so the card kept spinning after the reply was already on screen.
+  // BSP arms the requestId. The stop waits until Cursor clears the uuid, and
+  // then carries the requestId so decideStop does not drop STOP_GEN_MISMATCH.
   test("stop uses the user requestId when chatGenerationUUID is a different id", () => {
     const requestId = "76558d8d-a104-459a-85bb-50e57ce1edc4";
     const uuid = "f5ac0d9f-6652-41e1-ac25-f4f9b8fc2f08";
@@ -154,26 +222,26 @@ describe("composer table plan", () => {
     expect(armed.cursor.armedGen).toBe(requestId);
     expect(armed.events.some((e) => e.hook === "stop")).toBe(false);
 
-    const done = planComposerTick(snap({
+    const held = planComposerTick(snap({
       cid: "cid-1",
       status: "aborted",
       generationId: uuid,
       bubbles: [...bubbles, bubble({ id: "s386", type: 2, text: "这一轮已经结束", turnDurationMs: 166890 })],
     }), [], armed.cursor);
+    expect(held.events.some((e) => e.hook === "afterAgentResponse" && e.payload.text === "这一轮已经结束")).toBe(true);
+    expect(held.events.some((e) => e.hook === "stop")).toBe(false);
+
+    const done = planComposerTick(snap({
+      cid: "cid-1",
+      status: "completed",
+      generationId: null,
+      bubbles: [...bubbles, bubble({ id: "s386", type: 2, text: "这一轮已经结束", turnDurationMs: 166890 })],
+    }), [], held.cursor);
     expect(done.events.find((e) => e.hook === "stop")?.payload).toMatchObject({
       status: "completed",
       generation_id: requestId,
     });
     expect(done.cursor.stopped).toBe(true);
-
-    const again = planComposerTick(snap({
-      cid: "cid-1",
-      status: "aborted",
-      generationId: uuid,
-      bubbles: [...bubbles, bubble({ id: "s386", type: 2, text: "这一轮已经结束", turnDurationMs: 166890 })],
-    }), [], done.cursor);
-    expect(again.events.some((e) => e.hook === "stop")).toBe(false);
-    expect(again.cursor.stopped).toBe(true);
   });
 
   test("an in-progress step without turnDurationMs does not stop", () => {
@@ -236,11 +304,20 @@ describe("composer table plan", () => {
     }), [], cursor);
     const bodies = grown.events.filter((e) => e.hook === "afterAgentResponse" && e.payload.bubble_id === "s29");
     expect(bodies.map((e) => e.payload.text)).toEqual([full]);
-    const bodyAt = grown.events.findIndex((e) => e.payload.text === full);
-    const stopAt = grown.events.findIndex((e) => e.hook === "stop");
-    expect(bodyAt).toBeGreaterThanOrEqual(0);
-    expect(stopAt).toBeGreaterThan(bodyAt);
-    expect(grown.events[stopAt]?.payload).toMatchObject({ status: "completed", generation_id: "gen-1" });
+    expect(grown.events.some((e) => e.hook === "stop")).toBe(false);
+    const released = planComposerTick(snap({
+      cid: "cid-1",
+      status: "completed",
+      generationId: null,
+      bubbles: [
+        bubble({ id: "u", type: 1, text: "以前如果处理过", requestId: "gen-1" }),
+        bubble({ id: "s29", type: 2, text: full, turnDurationMs: 96762 }),
+      ],
+    }), [], grown.cursor);
+    expect(released.events.find((e) => e.hook === "stop")?.payload).toMatchObject({
+      status: "completed",
+      generation_id: "gen-1",
+    });
   });
 
   test("a generation swap does not stop on the previous turn's turnDurationMs", () => {
@@ -452,27 +529,24 @@ describe("composer table plan", () => {
     expect(continued.cursor.stopped).toBe(false);
 
     const informed = `${shell}\n<user_query>Briefly inform the user about the task result and perform any follow-up actions (if needed).</user_query>`;
+    const repliedBubbles = [
+      ...open,
+      bubble({ id: "u2", type: 1, text: shell, requestId: "" }),
+      bubble({ id: "u3", type: 1, text: informed, requestId: "gen-2" }),
+      bubble({ id: "tail", type: 2, text: "已经核对过。", turnDurationMs: 8000 }),
+    ];
     const replied = planComposerTick(snap({
       cid: "cid-1",
       status: "aborted",
       generationId: "gen-2",
-      bubbles: [
-        ...open,
-        bubble({ id: "u2", type: 1, text: shell, requestId: "" }),
-        bubble({ id: "u3", type: 1, text: informed, requestId: "gen-2" }),
-        bubble({ id: "tail", type: 2, text: "已经核对过。", turnDurationMs: 8000 }),
-      ],
+      bubbles: repliedBubbles,
     }), [], continued.cursor);
-    const done = replied.events.some((e) => e.hook === "stop") ? replied : planComposerTick(snap({
+    expect(replied.events.some((e) => e.hook === "stop")).toBe(false);
+    const done = planComposerTick(snap({
       cid: "cid-1",
-      status: "aborted",
-      generationId: "gen-2",
-      bubbles: [
-        ...open,
-        bubble({ id: "u2", type: 1, text: shell, requestId: "" }),
-        bubble({ id: "u3", type: 1, text: informed, requestId: "gen-2" }),
-        bubble({ id: "tail", type: 2, text: "已经核对过。", turnDurationMs: 8000 }),
-      ],
+      status: "completed",
+      generationId: null,
+      bubbles: repliedBubbles,
     }), [], replied.cursor);
     expect(done.events.find((e) => e.hook === "stop")?.payload).toMatchObject({
       status: "completed",
