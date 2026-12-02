@@ -56,8 +56,8 @@ export function macResolveCursorProcessNameScript(bundleId: string = CURSOR_BUND
     'tell application "System Events"',
     `  set procs to every process whose bundle identifier is "${id}"`,
     "  if (count of procs) > 0 then return name of item 1 of procs",
-    '  set named to every process whose name is "Cursor"',
-    "  if (count of named) > 0 then return name of item 1 of named",
+    '  set hits to every process whose name is "Cursor"',
+    "  if (count of hits) > 0 then return name of item 1 of hits",
     '  error "CURSOR_PROCESS_NOT_FOUND"',
     "end tell",
   ].join("\n");
@@ -268,6 +268,8 @@ export function createMacKeySender(over: Partial<MacKeyDeps> = {}): MacKeySender
       exec(["-e", script]);
     } catch (e) {
       if (e instanceof Error && e.message === "FOCUS_LOST") throw e;
+      // 1002 = 该 Cursor 版本没有「设备控制和数据访问」（辅助功能）授权。
+      log(`followup key send osascript failed: ${e instanceof Error ? e.message : String(e)}`);
       throw new Error("KEY_SEND_FAILED");
     }
   }

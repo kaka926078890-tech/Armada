@@ -1,4 +1,8 @@
 import { describe, expect, test } from "bun:test";
+import { execFileSync } from "child_process";
+import { mkdtempSync } from "fs";
+import { tmpdir } from "os";
+import { join } from "path";
 import {
   appleScriptString,
   createMacKeySender,
@@ -96,6 +100,31 @@ describe("mac composer keys", () => {
       },
     });
     await expect(sender.paste()).rejects.toThrow("KEY_SEND_FAILED");
+  });
+
+  test("a refused keystroke keeps the osascript error in the log", async () => {
+    const lines: string[] = [];
+    const sender = createMacKeySender({
+      sleep: async () => {},
+      log: (line) => lines.push(line),
+      exec: (args) => {
+        if ((args[1] ?? "").includes("frontmost")) return "Cursor";
+        throw new Error("“osascript”不允许发送按键。 (1002)");
+      },
+    });
+    await expect(sender.paste()).rejects.toThrow("KEY_SEND_FAILED");
+    expect(lines.some((l) => l.includes("(1002)"))).toBe(true);
+  });
+
+  test.skipIf(process.platform !== "darwin")("generated AppleScript compiles", () => {
+    const out = join(mkdtempSync(join(tmpdir(), "armada-osa-")), "x.scpt");
+    for (const script of [
+      macResolveCursorProcessNameScript(),
+      macListCursorWindowNamesScript("Grok Build"),
+      macRaiseWindowScript("README.md - desk - Cursor", "Grok Build"),
+    ]) {
+      expect(() => execFileSync("osacompile", ["-e", script, "-o", out], { stdio: "pipe" })).not.toThrow();
+    }
   });
 
   test("an empty or invalid frontmost list is not thrown as a raw osascript error", () => {

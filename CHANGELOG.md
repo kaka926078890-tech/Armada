@@ -49,6 +49,19 @@ Armada 按 **面** 发版：扩展、桌面、iOS、Android 可以不同号。RE
 
 ---
 
+## 2026-12-02 — 扩展 0.4.85 · iOS TF 53 · Android 0.1.20 · 桌面 0.1.0
+
+### 修复
+
+- Mac 续聊按 bundle id 找 Cursor 进程的 AppleScript 用了保留字 `named` 当变量，每次都编译失败（-2741），只能靠 `open -b` 退路聚焦。变量改名，并在测试里用 `osacompile` 真编译生成的脚本。
+- 发 Cmd+V / 回车被系统拒绝时，扩展日志写出 osascript 原始错误。`(1002)`「不允许发送按键」表示这一版 Cursor 没有授权：macOS 27 在「隐私与安全 → 设备控制和数据访问」，旧版叫「辅助功能」。
+
+### 操作员注意
+
+扩展装 **0.4.85**。中台须是含 `REQUIRED_EXTENSION_VERSION=0.4.85` 的包装 hub。续聊报 `KEY_SEND_FAILED` 且日志有 `(1002)` 时：在「设备控制和数据访问」里用「−」删掉 Cursor（本地化名可能是 Grok Build），再用「+」加回 `/Applications/Cursor.app`，⌘Q 退出 Cursor 后重开。Cursor 是 ad-hoc 签名，每次更新都可能让旧授权失效，开关仍显示打开。桌面仍是 **0.1.0**。iOS 仍是 TestFlight **53**。Android 仍是 **0.1.20**。
+
+---
+
 ## 2026-12-02 — 扩展 0.4.84 · iOS TF 53 · Android 0.1.20 · 桌面 0.1.0
 
 ### 修复
