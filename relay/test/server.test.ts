@@ -408,7 +408,68 @@ describe("relay serve", () => {
     });
     const detail = await (await fetch(url(s, "/mobile/runs/r-1"), { headers })).json() as Record<string, unknown>;
     expect(detail.turns).toBeUndefined();
+    expect(detail.items).toBeUndefined();
     expect((await fetch(url(s, "/mobile/runs/nope/chat"), { headers })).status).toBe(404);
+    ws.close();
+  });
+
+  test("GET /mobile/runs/:id/chat forwards collapsed thinking", async () => {
+    const s = start();
+    const fleet = s.createFleet();
+    const ws = await connectHub(s, fleet.fleet, fleet.hubSecret);
+    autoHub(ws);
+    ws.addEventListener("message", (e) => {
+      const msg = JSON.parse(String(e.data));
+      if (msg.type === "cmd.chatGet") {
+        ws.send(JSON.stringify({
+          type: "cmd.result",
+          requestId: msg.requestId,
+          ok: true,
+          turns: [{ role: "user", text: "第一问" }, { role: "assistant", text: "第一答" }],
+          items: [
+            { kind: "user", text: "第一问" },
+            { kind: "note", text: "丢掉" },
+            {
+              kind: "process",
+              label: "思考过程 · 2 步",
+              steps: [
+                { kind: "thought", text: "先看检查还在不在跑。" },
+                { kind: "noise" },
+                { kind: "tool", summary: "读取 README" },
+              ],
+            },
+            { kind: "assistant", text: "第一答" },
+          ],
+        }));
+      }
+    });
+    await Bun.sleep(50);
+    const headers = { authorization: `Bearer ${fleet.operatorToken}` };
+    const d = await fetch(url(s, "/mobile/runs"), {
+      method: "POST",
+      headers: { ...headers, "content-type": "application/json" },
+      body: JSON.stringify({ workspaceId: "m-1|/Users/me/proj", prompt: "hi" }),
+    });
+    expect(d.status).toBe(201);
+    const got = await (await fetch(url(s, "/mobile/runs/r-1/chat"), { headers })).json();
+    expect(got).toEqual({
+      turns: [
+        { role: "user", text: "第一问" },
+        { role: "assistant", text: "第一答" },
+      ],
+      items: [
+        { kind: "user", text: "第一问" },
+        {
+          kind: "process",
+          label: "思考过程 · 2 步",
+          steps: [
+            { kind: "thought", text: "先看检查还在不在跑。" },
+            { kind: "tool", summary: "读取 README" },
+          ],
+        },
+        { kind: "assistant", text: "第一答" },
+      ],
+    });
     ws.close();
   });
 
@@ -2594,6 +2655,39 @@ describe("relay HTTP map and snap fingerprint", () => {
     expect(second.updatedAt).toBe(first.updatedAt);
     ac.abort();
     await sse.cancel();
+    ws.close();
+  });
+
+  test("progress is one short line and clears when the run ends", async () => {
+    const s = start();
+    const fleet = s.createFleet();
+    const ws = await connectHub(s, fleet.fleet, fleet.hubSecret);
+    const headers = { authorization: `Bearer ${fleet.operatorToken}` };
+    const long = "前".repeat(80) + "在等 pr-risk-review 变绿";
+    ws.send(JSON.stringify({ type: "snap.run", run: {
+      runId: "r-think", machineId: "m-1", workspaceRoot: "/ws/a", prompt: "hi", status: "running",
+      progress: long, updatedAt: 1_000,
+    } }));
+    await Bun.sleep(80);
+    const running = await (await fetch(url(s, "/mobile/runs/r-think"), { headers })).json() as { progress?: string };
+    expect(running.progress?.startsWith("…")).toBe(true);
+    expect(running.progress?.endsWith("在等 pr-risk-review 变绿")).toBe(true);
+    expect((running.progress ?? "").length).toBeLessThanOrEqual(72);
+    ws.send(JSON.stringify({ type: "snap.run", run: {
+      runId: "r-think", machineId: "m-1", workspaceRoot: "/ws/a", prompt: "hi", status: "running",
+      updatedAt: 1_500,
+    } }));
+    await Bun.sleep(80);
+    const kept = await (await fetch(url(s, "/mobile/runs/r-think"), { headers })).json() as { progress?: string };
+    expect(kept.progress).toBe(running.progress);
+    ws.send(JSON.stringify({ type: "snap.run", run: {
+      runId: "r-think", machineId: "m-1", workspaceRoot: "/ws/a", prompt: "hi", status: "completed",
+      finalText: "好了", progress: long, updatedAt: 2_000,
+    } }));
+    await Bun.sleep(80);
+    const done = await (await fetch(url(s, "/mobile/runs/r-think"), { headers })).json() as { progress?: string; finalText?: string };
+    expect(done.progress).toBeUndefined();
+    expect(done.finalText).toBe("好了");
     ws.close();
   });
 

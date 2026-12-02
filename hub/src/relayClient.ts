@@ -66,6 +66,11 @@ export type RunSnap = {
   startedAt?: number;
   /** 本轮结束。未结束时不带，手机用当前时间。 */
   endedAt?: number;
+  /**
+   * 本轮最近一条思考的结尾。只在进行中带，给手机详情看。
+   * 短句，不进终态正文。结束时显式 null，中转据此清掉。
+   */
+  progress?: string | null;
   /** Hub activity time both clients compare against the read watermark. */
   readBasis?: number;
 };
@@ -141,6 +146,36 @@ export function hubWsUrl(cfg: RelayConfig): string {
   u.searchParams.set("fleet", cfg.fleet);
   u.searchParams.set("secret", cfg.secret);
   return u.toString();
+}
+
+/** 手机详情大约三行。取思考结尾，开头用省略号。 */
+export const PHONE_PROGRESS_CHARS = 72;
+
+export function phoneProgressText(raw: unknown): string | null {
+  if (typeof raw !== "string") return null;
+  const text = raw.replace(/\s+/g, " ").trim();
+  if (!text) return null;
+  if (text.length <= PHONE_PROGRESS_CHARS) return text;
+  return `…${text.slice(-(PHONE_PROGRESS_CHARS - 1))}`;
+}
+
+/** 进行中的任务只取本轮最后一条思考。终态不带，避免和正文叠在一起。 */
+export function latestThoughtProgress(db: Database, run: { id: string; status?: string; started_at?: number | null; created_at?: number | null }): string | null {
+  const status = String(run.status ?? "");
+  if (!(LIVE_STATUSES as readonly string[]).includes(status)) return null;
+  const since = Number(run.started_at ?? run.created_at ?? 0);
+  const row = db.query(
+    `SELECT payload FROM run_events
+     WHERE run_id=?1 AND hook_event_name='afterAgentThought' AND ts>=?2
+     ORDER BY seq DESC LIMIT 1`,
+  ).get(run.id, since) as { payload?: string } | null;
+  if (!row?.payload) return null;
+  try {
+    const body = JSON.parse(row.payload) as { text?: unknown };
+    return phoneProgressText(body.text);
+  } catch {
+    return null;
+  }
 }
 
 /** Live snaps must not scan transcript jsonl. Terminal + unknown cards may need finalText. */
@@ -235,7 +270,7 @@ export function snapReadBasis(run: any): number {
   return activity;
 }
 
-export function runToSnap(run: any, events: RunEvent[]): RunSnap {
+export function runToSnap(run: any, events: RunEvent[], progress: string | null = null): RunSnap {
   const body = lastTurnAssistantBody(eventsToChat(events));
   const status = String(run.status ?? "unknown");
   const error = (run.end_reason as string | null) ?? null;
@@ -279,6 +314,7 @@ export function runToSnap(run: any, events: RunEvent[]): RunSnap {
     ...(activityAt > 0 ? { activityAt } : {}),
     ...(startedAt > 0 ? { startedAt } : {}),
     ...(endedAt > 0 ? { endedAt } : {}),
+    progress: terminal ? null : (progress ?? null),
   };
 }
 
@@ -311,7 +347,8 @@ export function startRelayClient(opts: {
   const snapOf = (runId: string): RunSnap | null => {
     const run = opts.runs.get(runId);
     if (!run) return null;
-    return runToSnap(run, loadEventsForSnap(String(run.status ?? "")) ? eventsFor(runId) : []);
+    const progress = latestThoughtProgress(opts.db, run);
+    return runToSnap(run, loadEventsForSnap(String(run.status ?? "")) ? eventsFor(runId) : [], progress);
   };
 
   const send = (msg: object) => {
@@ -346,13 +383,14 @@ export function startRelayClient(opts: {
     if (!row) return;
     const status = String(row.status ?? "");
     const needsBody = loadEventsForSnap(status);
+    const progress = latestThoughtProgress(opts.db, row);
     if (mode === "status" && needsBody) {
-      const { finalText: _body, ...statusSnap } = runToSnap(row, []);
+      const { finalText: _body, ...statusSnap } = runToSnap(row, [], progress);
       send({ type: "snap.run", run: statusSnap });
       schedulePush(runId);
       return;
     }
-    send({ type: "snap.run", run: runToSnap(row, needsBody ? eventsFor(runId) : []) });
+    send({ type: "snap.run", run: runToSnap(row, needsBody ? eventsFor(runId) : [], progress) });
   };
 
   const dumpRuns = () => {
@@ -399,7 +437,12 @@ export function startRelayClient(opts: {
     if (t === "run.status" || t === "run.ask" || t === "run.outbound" || t === "run.archived") pushRun(runId, "status");
     if (t === "run.event") {
       const run = opts.runs.get(runId);
-      if (run && (TERMINAL_STATUSES as readonly string[]).includes(String(run.status ?? ""))) {
+      if (!run) return;
+      const status = String(run.status ?? "");
+      const hook = (event as { hookEventName?: string }).hookEventName;
+      if ((TERMINAL_STATUSES as readonly string[]).includes(status)) {
+        schedulePush(runId);
+      } else if (hook === "afterAgentThought" && (LIVE_STATUSES as readonly string[]).includes(status)) {
         schedulePush(runId);
       }
     }

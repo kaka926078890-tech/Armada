@@ -1339,6 +1339,25 @@ fun RunDetailScreen(vm: SessionVm, state: UiState, runId: String, onBack: () -> 
                 if (r.latestPromptBody.isNotBlank()) DetailPromptCard("最近", r.latestPromptBody)
                 r.displayError?.let { Text(operatorMessage(it), color = StatusRed) }
                 if (slot?.canDispatch == false && r.displayError != "CDP_NOT_READY") Text(operatorMessage("CDP_NOT_READY"), color = StatusRed)
+                val progress = r.progress?.trim().orEmpty()
+                if (r.isLive && progress.isNotEmpty()) {
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text("思考过程", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text(
+                            progress,
+                            fontSize = 13.sp,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 3,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+                Text(
+                    "查看思考过程",
+                    fontSize = 12.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.clickable { onOpenChat() },
+                )
                 DetailReplyBlock(detailVisibleReply(r.isLive, r.finalText), r.isLive, onOpenFile)
                 r.pendingAsk?.let { AskBlock(vm, runId, it) { runCatching { adopt(vm.api().run(runId)) } } }
                 if (r.heldOutbound.isNotEmpty()) {
@@ -1712,22 +1731,22 @@ fun MarkdownFrame(text: String, heightDp: Float? = null, onHeight: ((Float) -> U
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ChatHistoryScreen(vm: SessionVm, runId: String, onBack: () -> Unit) {
-    var turns by remember(runId) { mutableStateOf<List<ChatTurnDto>?>(null) }
+    var page by remember(runId) { mutableStateOf<ChatPageDto?>(null) }
     var err by remember(runId) { mutableStateOf<String?>(null) }
     var refreshing by remember(runId) { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     suspend fun reload() {
         try {
-            turns = vm.api().chat(runId)
+            page = vm.api().chat(runId)
             err = null
         } catch (e: Exception) {
             err = e.uiMessage()
-            if (turns == null) turns = emptyList()
+            if (page == null) page = ChatPageDto(emptyList(), null)
         }
     }
     val ui by vm.state.collectAsState()
     val watched = ui.board.runs.firstOrNull { it.runId == runId } ?: ui.board.hidden.firstOrNull { it.runId == runId }
-    LaunchedEffect(runId, watched?.status, watched?.hasFinalText, watched?.alertPrompt) {
+    LaunchedEffect(runId, watched?.status, watched?.hasFinalText, watched?.alertPrompt, watched?.progress) {
         reload()
     }
     Scaffold(
@@ -1753,14 +1772,17 @@ fun ChatHistoryScreen(vm: SessionVm, runId: String, onBack: () -> Unit) {
             },
             modifier = Modifier.padding(pad).fillMaxSize(),
         ) {
-        Column(
+        val rows = page?.let { chatRows(it, watched?.latestPromptBody.orEmpty()) }
+        if (rows == null && err == null) {
+            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                CircularProgressIndicator()
+            }
+        } else Column(
             Modifier.fillMaxSize().padding(16.dp).verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
             err?.let { Text(it, color = StatusRed) }
-            val rows = turns?.let { chatTurnsWithPending(it, watched?.latestPromptBody.orEmpty()) }
-            if (rows == null && err == null) CircularProgressIndicator()
-            else if (rows.isNullOrEmpty() && err == null) {
+            if (rows.isNullOrEmpty() && err == null) {
                 Text(
                     "还没有对话",
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -1769,9 +1791,55 @@ fun ChatHistoryScreen(vm: SessionVm, runId: String, onBack: () -> Unit) {
                     modifier = Modifier.fillMaxWidth().padding(vertical = 32.dp),
                 )
             } else {
-                rows.orEmpty().forEach { ChatTurnBubble(it) }
+                rows.orEmpty().forEach { item ->
+                    when (item) {
+                        is ChatItemDto.Line -> ChatTurnBubble(ChatTurnDto(item.role, item.text))
+                        is ChatItemDto.Process -> ProcessFold(item)
+                    }
+                }
             }
         }
+        }
+    }
+}
+
+fun chatRows(page: ChatPageDto, pending: String): List<ChatItemDto> {
+    val items = page.items
+    if (items != null && (items.isNotEmpty() || page.turns.isEmpty())) return chatItemsWithPending(items, pending)
+    return chatTurnsWithPending(page.turns, pending).map { ChatItemDto.Line(it.role, it.text) }
+}
+
+@Composable
+fun ProcessFold(item: ChatItemDto.Process) {
+    var open by remember { mutableStateOf(false) }
+    val muted = MaterialTheme.colorScheme.onSurfaceVariant
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(
+            Modifier.fillMaxWidth().clickable { open = !open },
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Text(if (open) "▾" else "▸", fontSize = 12.sp, color = muted)
+            Text(item.label, fontSize = 12.sp, color = muted)
+        }
+        if (open) {
+            Column(Modifier.padding(start = 14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                item.steps.forEach { step ->
+                    when (step) {
+                        is ChatStepDto.Thought -> Text(step.text, fontSize = 12.sp, color = muted, lineHeight = 18.sp)
+                        is ChatStepDto.Tool -> {
+                            val times = if (step.count > 1) " × ${step.count}" else ""
+                            Text("${step.summary}$times", fontSize = 12.sp, fontFamily = FontFamily.Monospace, color = MaterialTheme.colorScheme.onSurface)
+                        }
+                        is ChatStepDto.FileEdit -> Text("已编辑 ${step.name}", fontSize = 12.sp, color = muted)
+                        is ChatStepDto.Subagent -> {
+                            val title = if (step.title.isBlank()) "" else " · ${step.title}"
+                            Text("子代理 ${step.status}$title", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurface)
+                            if (step.text.isNotBlank()) Text(step.text, fontSize = 12.sp, color = muted, lineHeight = 18.sp)
+                        }
+                    }
+                }
+            }
         }
     }
 }

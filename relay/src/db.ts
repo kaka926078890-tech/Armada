@@ -102,6 +102,7 @@ export function openRelayDb(home: string): Database {
   ensureColumn(db, "runs", "activity_at", "activity_at INTEGER");
   ensureColumn(db, "runs", "started_at", "started_at INTEGER");
   ensureColumn(db, "runs", "ended_at", "ended_at INTEGER");
+  ensureColumn(db, "runs", "progress", "progress TEXT");
   ensureColumn(db, "fleets", "max_attachments", "max_attachments INTEGER");
   db.exec(`CREATE TABLE IF NOT EXISTS push_tokens (
     token TEXT NOT NULL,

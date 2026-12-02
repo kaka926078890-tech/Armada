@@ -111,15 +111,25 @@ export type RunSnap = {
   activityAt?: number;
   startedAt?: number;
   endedAt?: number;
+  /** 手机详情上的最近一句思考。进行中才有；结束时为 null。 */
+  progress?: string | null;
 };
 
 type PromptSnippet = { id: string; title: string; body: string };
 type BlobSnap = { id: string; sha256: string; mime: string; name: string; size: number };
 
 type ChatTurnSnap = { role: "user" | "assistant"; text: string };
+export type PhoneChatStep =
+  | { kind: "thought"; text: string }
+  | { kind: "tool"; summary: string; count?: number }
+  | { kind: "file"; name: string }
+  | { kind: "subagent"; title: string; status: string; text?: string };
+export type PhoneChatItem =
+  | { kind: "user" | "assistant"; text: string }
+  | { kind: "process"; label: string; steps: PhoneChatStep[] };
 
 type Pending = {
-  resolve: (v: { ok: boolean; error?: string; run?: RunSnap; snippets?: PromptSnippet[]; cursorReload?: unknown; blob?: BlobSnap; file?: { path: string; name: string; mime: string; text: string }; turns?: ChatTurnSnap[]; read?: { seq: number; readRuns: Record<string, number> } }) => void;
+  resolve: (v: { ok: boolean; error?: string; run?: RunSnap; snippets?: PromptSnippet[]; cursorReload?: unknown; blob?: BlobSnap; file?: { path: string; name: string; mime: string; text: string };   turns?: ChatTurnSnap[]; items?: PhoneChatItem[]; read?: { seq: number; readRuns: Record<string, number> } }) => void;
 };
 
 export function chatTurnsOf(raw: unknown): ChatTurnSnap[] {
@@ -131,6 +141,49 @@ export function chatTurnsOf(raw: unknown): ChatTurnSnap[] {
     const text = (item as { text?: unknown }).text;
     if ((role !== "user" && role !== "assistant") || typeof text !== "string" || !text.trim()) continue;
     out.push({ role, text });
+  }
+  return out;
+}
+
+function phoneStepOf(raw: unknown): PhoneChatStep | null {
+  if (!raw || typeof raw !== "object") return null;
+  const step = raw as { kind?: unknown; text?: unknown; summary?: unknown; count?: unknown; name?: unknown; title?: unknown; status?: unknown };
+  if (step.kind === "thought" && typeof step.text === "string" && step.text.trim()) return { kind: "thought", text: step.text };
+  if (step.kind === "tool" && typeof step.summary === "string" && step.summary.trim()) {
+    const count = typeof step.count === "number" && step.count > 1 ? Math.floor(step.count) : undefined;
+    return count ? { kind: "tool", summary: step.summary, count } : { kind: "tool", summary: step.summary };
+  }
+  if (step.kind === "file" && typeof step.name === "string" && step.name.trim()) return { kind: "file", name: step.name };
+  if (step.kind === "subagent" && typeof step.status === "string" && step.status.trim()) {
+    const text = typeof step.text === "string" && step.text.trim() ? step.text : undefined;
+    return {
+      kind: "subagent",
+      title: typeof step.title === "string" ? step.title : "",
+      status: step.status,
+      ...(text ? { text } : {}),
+    };
+  }
+  return null;
+}
+
+/** 折叠思考只在点开对话时转发。缺这一列时不补，旧中台仍只回 turns。 */
+export function phoneChatItemsOf(raw: unknown): PhoneChatItem[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const out: PhoneChatItem[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== "object") continue;
+    const row = item as { kind?: unknown; text?: unknown; label?: unknown; steps?: unknown };
+    if ((row.kind === "user" || row.kind === "assistant") && typeof row.text === "string" && row.text.trim()) {
+      out.push({ kind: row.kind, text: row.text });
+      continue;
+    }
+    if (row.kind !== "process" || typeof row.label !== "string" || !row.label.trim() || !Array.isArray(row.steps)) continue;
+    const steps = row.steps.flatMap((step) => {
+      const parsed = phoneStepOf(step);
+      return parsed ? [parsed] : [];
+    });
+    if (steps.length === 0) continue;
+    out.push({ kind: "process", label: row.label.trim(), steps });
   }
   return out;
 }
@@ -382,6 +435,7 @@ export function createRelayServer(opts: {
     activityAt: number | null;
     startedAt: number | null;
     endedAt: number | null;
+    progress: string | null;
   }): string {
     return JSON.stringify({
       status: input.status,
@@ -401,6 +455,7 @@ export function createRelayServer(opts: {
       activityAt: input.activityAt,
       startedAt: input.startedAt,
       endedAt: input.endedAt,
+      progress: input.progress,
     });
   }
 
@@ -470,6 +525,19 @@ export function createRelayServer(opts: {
     const live = ["created", "queued", "dispatched", "binding", "running"].includes(String(status ?? ""));
     const startedAt = clockMs(snap.startedAt) ?? clockMs((existing as { started_at?: number | null } | undefined)?.started_at);
     const endedAt = clockMs(snap.endedAt) ?? (live ? null : clockMs((existing as { ended_at?: number | null } | undefined)?.ended_at));
+    const storedProgress = (existing as { progress?: string | null } | undefined)?.progress;
+    const incomingProgress = typeof snap.progress === "string"
+      ? (() => {
+        const text = snap.progress.replace(/\s+/g, " ").trim();
+        if (text.length <= 72) return text;
+        return `…${text.slice(-71)}`;
+      })()
+      : "";
+    const progress = !live
+      ? null
+      : (Object.prototype.hasOwnProperty.call(snap, "progress")
+        ? (incomingProgress || null)
+        : (typeof storedProgress === "string" && storedProgress.trim() ? storedProgress : null));
     const nextFp = runContentFp({
       status,
       prompt: snap.prompt,
@@ -488,6 +556,7 @@ export function createRelayServer(opts: {
       activityAt,
       startedAt,
       endedAt,
+      progress,
     });
     if (existing) {
       const prevFp = runContentFp({
@@ -510,6 +579,9 @@ export function createRelayServer(opts: {
           : null,
         startedAt: clockMs((existing as { started_at?: number | null }).started_at),
         endedAt: clockMs((existing as { ended_at?: number | null }).ended_at),
+        progress: typeof (existing as { progress?: string | null }).progress === "string"
+          ? (existing as { progress?: string | null }).progress!
+          : null,
       });
       if (prevFp === nextFp) return existing;
     }
@@ -519,12 +591,12 @@ export function createRelayServer(opts: {
     };
     if (existing) {
       db.query(`UPDATE runs SET machine_id=?3, workspace_root=?4, prompt=?5, status=?6,
-        final_text=?7, error=?8, pending_ask=?9, outbound=?11, queue_message_default_behavior=?12, archived_at=?13, updated_at=?10, title=?14, conversation_id=?15, chatgpt_thread_id=?16, attachments=?17, read_basis=?18, alert_prompt=?19, activity_at=?20, started_at=?21, ended_at=?22 WHERE id=?1 AND fleet_id=?2`)
-        .run(snap.runId, fleetId, snap.machineId, snap.workspaceRoot, snap.prompt, status, finalText, error, pendingAsk, now, outbound, queueMode, archivedAt, title, conversationId, chatgptThreadId, attachmentsJson, readBasis, alertPrompt, activityAt, startedAt, endedAt);
+        final_text=?7, error=?8, pending_ask=?9, outbound=?11, queue_message_default_behavior=?12, archived_at=?13, updated_at=?10, title=?14, conversation_id=?15, chatgpt_thread_id=?16, attachments=?17, read_basis=?18, alert_prompt=?19, activity_at=?20, started_at=?21, ended_at=?22, progress=?23 WHERE id=?1 AND fleet_id=?2`)
+        .run(snap.runId, fleetId, snap.machineId, snap.workspaceRoot, snap.prompt, status, finalText, error, pendingAsk, now, outbound, queueMode, archivedAt, title, conversationId, chatgptThreadId, attachmentsJson, readBasis, alertPrompt, activityAt, startedAt, endedAt, progress);
     } else {
-      db.query(`INSERT INTO runs (id, fleet_id, machine_id, workspace_root, prompt, status, final_text, error, pending_ask, outbound, queue_message_default_behavior, archived_at, updated_at, created_at, title, conversation_id, chatgpt_thread_id, attachments, read_basis, alert_prompt, activity_at, started_at, ended_at)
-        VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?11,?12,?13,?10,?10,?14,?15,?16,?17,?18,?19,?20,?21,?22)`)
-        .run(snap.runId, fleetId, snap.machineId, snap.workspaceRoot, snap.prompt, status, finalText, error, pendingAsk, now, outbound, queueMode, archivedAt, title, conversationId, chatgptThreadId, attachmentsJson, readBasis, alertPrompt, activityAt, startedAt, endedAt);
+      db.query(`INSERT INTO runs (id, fleet_id, machine_id, workspace_root, prompt, status, final_text, error, pending_ask, outbound, queue_message_default_behavior, archived_at, updated_at, created_at, title, conversation_id, chatgpt_thread_id, attachments, read_basis, alert_prompt, activity_at, started_at, ended_at, progress)
+        VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?11,?12,?13,?10,?10,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23)`)
+        .run(snap.runId, fleetId, snap.machineId, snap.workspaceRoot, snap.prompt, status, finalText, error, pendingAsk, now, outbound, queueMode, archivedAt, title, conversationId, chatgptThreadId, attachmentsJson, readBasis, alertPrompt, activityAt, startedAt, endedAt, progress);
     }
     const decided = notifyEdges(prev, {
       prompt: snap.prompt,
@@ -564,6 +636,7 @@ export function createRelayServer(opts: {
       ...(typeof row.activity_at === "number" && row.activity_at > 0 ? { activityAt: row.activity_at } : {}),
       ...(typeof row.started_at === "number" && row.started_at > 0 ? { startedAt: row.started_at } : {}),
       ...(typeof row.ended_at === "number" && row.ended_at > 0 ? { endedAt: row.ended_at } : {}),
+      ...(typeof row.progress === "string" && row.progress.trim() ? { progress: row.progress.trim() } : {}),
       ...(typeof row.read_basis === "number" ? { readBasis: row.read_basis } : {}),
       ...(typeof row.alert_prompt === "string" && row.alert_prompt.trim() ? { alertPrompt: row.alert_prompt.trim() } : {}),
     };
@@ -662,7 +735,7 @@ export function createRelayServer(opts: {
     return true;
   }
 
-  function waitHub(requestId: string): Promise<{ ok: boolean; error?: string; run?: RunSnap; snippets?: PromptSnippet[]; cursorReload?: unknown; blob?: BlobSnap; file?: { path: string; name: string; mime: string; text: string }; turns?: ChatTurnSnap[]; read?: { seq: number; readRuns: Record<string, number> } }> {
+  function waitHub(requestId: string): Promise<{ ok: boolean; error?: string; run?: RunSnap; snippets?: PromptSnippet[]; cursorReload?: unknown; blob?: BlobSnap; file?: { path: string; name: string; mime: string; text: string }; turns?: ChatTurnSnap[]; items?: PhoneChatItem[]; read?: { seq: number; readRuns: Record<string, number> } }> {
     return new Promise((resolve) => {
       const t = setTimeout(() => {
         pending.delete(requestId);
@@ -1141,7 +1214,8 @@ export function createRelayServer(opts: {
       const err = result.error ?? "HUB_TIMEOUT";
       return c.json({ error: err }, hubCmdStatus(err) as 400);
     }
-    return c.json({ turns: result.turns ?? [] });
+    const items = phoneChatItemsOf(result.items);
+    return c.json({ turns: result.turns ?? [], ...(items ? { items } : {}) });
   });
 
   app.get("/mobile/runs/:id", (c) => {
@@ -1405,7 +1479,7 @@ export function createRelayServer(opts: {
           const p = pending.get(msg.requestId);
           if (p) {
             pending.delete(msg.requestId);
-            p.resolve({ ok: !!msg.ok, error: msg.error, run: msg.run, snippets: msg.snippets, cursorReload: msg.cursorReload, blob: msg.blob, file: msg.file, turns: chatTurnsOf(msg.turns), read: msg.read });
+            p.resolve({ ok: !!msg.ok, error: msg.error, run: msg.run, snippets: msg.snippets, cursorReload: msg.cursorReload, blob: msg.blob, file: msg.file, turns: chatTurnsOf(msg.turns), items: phoneChatItemsOf(msg.items), read: msg.read });
           }
         }
       },

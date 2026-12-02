@@ -4,7 +4,7 @@ import { tmpdir } from "os";
 import { join } from "path";
 import { createServer, type HubServer } from "../src/index";
 import { Database } from "bun:sqlite";
-import { liveIdsForRelayReconcile, loadEventsForSnap, loadRelayConfig, RELAY_DUMP_LIMIT, RELAY_RECENT_TERMINAL_MS, recentTerminalIdsForRelayReconcile, runIdsForRelayDump, runToSnap } from "../src/relayClient";
+import { latestThoughtProgress, liveIdsForRelayReconcile, loadEventsForSnap, loadRelayConfig, phoneProgressText, RELAY_DUMP_LIMIT, RELAY_RECENT_TERMINAL_MS, recentTerminalIdsForRelayReconcile, runIdsForRelayDump, runToSnap } from "../src/relayClient";
 import { createRelayServer, type RelayServer } from "../../relay/src/server";
 import { encodeWorkspaceId } from "../../relay/src/uri";
 import type { RunEvent } from "../web/src/types";
@@ -171,6 +171,33 @@ describe("runToSnap", () => {
     expect(runToSnap({ ...base, archived_at: 9 }, []).archived).toBe(true);
     expect(runToSnap({ ...base, archived_at: null }, []).archived).toBe(false);
     expect(runToSnap(base, []).archived).toBe(false);
+  });
+
+  test("phone progress keeps the tail of the latest thought", () => {
+    expect(phoneProgressText("  在等检查  ")).toBe("在等检查");
+    expect(phoneProgressText(" \n\n ")).toBeNull();
+    const long = "甲".repeat(80);
+    const got = phoneProgressText(long);
+    expect(got?.startsWith("…")).toBe(true);
+    expect(got?.length).toBe(72);
+    expect(got?.endsWith("甲")).toBe(true);
+    expect(runToSnap({
+      id: "r-1", machine_id: "m-1", workspace_root: "/ws/a", prompt: "hi", status: "running", created_at: 10,
+    }, [], "在等 pr-risk-review").progress).toBe("在等 pr-risk-review");
+    expect(runToSnap({
+      id: "r-1", machine_id: "m-1", workspace_root: "/ws/a", prompt: "hi", status: "completed", created_at: 10, ended_at: 20,
+    }, [], "在等 pr-risk-review").progress).toBeNull();
+  });
+
+  test("latest thought is the current turn only", () => {
+    const db = new Database(":memory:");
+    db.exec("CREATE TABLE run_events (run_id TEXT, hook_event_name TEXT, ts INTEGER, seq INTEGER, payload TEXT)");
+    const ins = db.query("INSERT INTO run_events VALUES (?,?,?,?,?)");
+    ins.run("r", "afterAgentThought", 1, 1, JSON.stringify({ text: "上一轮" }));
+    ins.run("r", "afterAgentThought", 20, 2, JSON.stringify({ text: "  这一轮还在等检查  " }));
+    ins.run("r", "preToolUse", 30, 3, JSON.stringify({ text: "工具不算思考" }));
+    expect(latestThoughtProgress(db, { id: "r", status: "running", started_at: 10 })).toBe("这一轮还在等检查");
+    expect(latestThoughtProgress(db, { id: "r", status: "completed", started_at: 10 })).toBeNull();
   });
 
   test("activityAt follows the last event, then the start", () => {

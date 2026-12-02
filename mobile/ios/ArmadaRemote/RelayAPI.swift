@@ -218,6 +218,28 @@ struct ChatTurnDTO: Decodable {
     var text: String
 }
 
+struct ChatStepDTO: Decodable {
+    var kind: String
+    var text: String?
+    var summary: String?
+    var count: Int?
+    var name: String?
+    var title: String?
+    var status: String?
+}
+
+struct ChatItemDTO: Decodable {
+    var kind: String
+    var text: String?
+    var label: String?
+    var steps: [ChatStepDTO]?
+}
+
+struct ChatPageDTO: Decodable {
+    var turns: [ChatTurnDTO]
+    var items: [ChatItemDTO]?
+}
+
 func flatPrompt(_ text: String) -> String {
     text.replacingOccurrences(of: "\\s+", with: " ", options: .regularExpression)
         .trimmingCharacters(in: .whitespacesAndNewlines)
@@ -243,6 +265,8 @@ struct RunDTO: Decodable, Identifiable, Hashable {
     var startedAt: Int?
     /// 本轮结束。没有时用当前时间，有了就停住。
     var endedAt: Int?
+    /// 本轮最近一句思考的结尾。只在进行中有，详情最多三行。
+    var progress: String?
     var readBasis: Int?
     var title: String?
     var alertPrompt: String?
@@ -507,6 +531,15 @@ func detailVisibleReply(isLive: Bool, finalText: String?) -> String? {
 }
 
 /// 对话记录还没落库时，先把刚发出的那句补到末尾。与 Android `chatTurnsWithPending` 对齐。
+func chatItemsWithPending(_ items: [ChatItemDTO], pending: String) -> [ChatItemDTO] {
+    let text = pending.trimmingCharacters(in: .whitespacesAndNewlines)
+    if text.isEmpty { return items }
+    let lastUser = items.last { $0.kind == "user" }?.text?
+        .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+    if lastUser == text { return items }
+    return items + [ChatItemDTO(kind: "user", text: text, label: nil, steps: nil)]
+}
+
 func chatTurnsWithPending(_ turns: [ChatTurnDTO], pending: String) -> [ChatTurnDTO] {
     let text = pending.trimmingCharacters(in: .whitespacesAndNewlines)
     if text.isEmpty { return turns }
@@ -787,10 +820,10 @@ actor RelayAPI {
         return try await get("/mobile/runs/\(runId)/file?path=\(q)")
     }
 
-    func chat(runId: String) async throws -> [ChatTurnDTO] {
-        struct Wrap: Decodable { var turns: [ChatTurnDTO] }
-        let w: Wrap = try await get("/mobile/runs/\(runId)/chat")
-        return w.turns.filter { ($0.role == "user" || $0.role == "assistant") && !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+    func chat(runId: String) async throws -> ChatPageDTO {
+        let page: ChatPageDTO = try await get("/mobile/runs/\(runId)/chat")
+        let turns = page.turns.filter { ($0.role == "user" || $0.role == "assistant") && !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+        return ChatPageDTO(turns: turns, items: page.items)
     }
 
     func dispatch(workspaceId: String, prompt: String, attachmentIds: [String] = [], model: String? = nil, modelParams: [[String: String]]? = nil) async throws -> RunDTO {

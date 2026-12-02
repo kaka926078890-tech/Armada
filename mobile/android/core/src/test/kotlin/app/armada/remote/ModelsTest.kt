@@ -257,6 +257,12 @@ class ModelsTest {
         assertEquals(3, pending.size)
         val settled = chatTurnsWithPending(pending, "这一句")
         assertEquals(3, settled.size)
+        val folded = chatItemsWithPending(
+            listOf(ChatItemDto.Line("user", "上一句"), ChatItemDto.Process("思考过程 · 1 步", listOf(ChatStepDto.Thought("想一下")))),
+            "这一句",
+        )
+        assertEquals("这一句", (folded.last() as ChatItemDto.Line).text)
+        assertEquals(3, chatItemsWithPending(folded, "这一句").size)
     }
 
     @Test

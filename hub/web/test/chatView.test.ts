@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { assistantBodyForPrompt, assistantBodyText, lastTurnAssistantBody, operatorChatTurns, eventsToChat, extractUserText, segmentChat, splitChatTurns, INITIAL_VISIBLE_TURNS, initialHiddenPrefixTurns, recentTurnsWindow, mergeOutboundChat, mergePendingAsk, outboundUserText, queuedOutbound, stampOutboundImages, collapseRepeatedTools, processFoldLabel, CURSOR_PROTOCOL_USER_PREFIXES, userMessageCaption, stampFallbackImageIds, stripAppendedThought } from "../src/chatView";
+import { assistantBodyForPrompt, assistantBodyText, lastTurnAssistantBody, operatorChatTurns, phoneChatItems, eventsToChat, extractUserText, segmentChat, splitChatTurns, INITIAL_VISIBLE_TURNS, initialHiddenPrefixTurns, recentTurnsWindow, mergeOutboundChat, mergePendingAsk, outboundUserText, queuedOutbound, stampOutboundImages, collapseRepeatedTools, processFoldLabel, CURSOR_PROTOCOL_USER_PREFIXES, userMessageCaption, stampFallbackImageIds, stripAppendedThought } from "../src/chatView";
 import type { ChatBlock } from "../src/chatView";
 import type { RunEvent } from "../src/types";
 
@@ -1213,6 +1213,23 @@ describe("stampFallbackImageIds", () => {
       ["other"],
     );
     expect(blocks[0]).toEqual({ kind: "user", text: "[图片]", seq: 1, imageIds: ["keep"] });
+  });
+});
+
+describe("phoneChatItems", () => {
+  test("folds the thought and keeps the full text", () => {
+    const items = phoneChatItems([
+      ev({ seq: 1, hook_event_name: "beforeSubmitPrompt", payload: JSON.stringify({ prompt: "第一问" }) }),
+      ev({ seq: 2, hook_event_name: "afterAgentThought", payload: JSON.stringify({ text: "先看检查还在不在跑，通过之前不拆提交。" }) }),
+      ev({ seq: 3, hook_event_name: "preToolUse", payload: JSON.stringify({ tool_name: "Read", tool_input: { path: "README.md" } }) }),
+      ev({ seq: 4, hook_event_name: "afterAgentResponse", payload: JSON.stringify({ text: "第一答" }) }),
+    ]);
+    expect(items.map((item) => item.kind)).toEqual(["user", "process", "assistant"]);
+    const fold = items[1];
+    expect(fold?.kind).toBe("process");
+    if (fold?.kind !== "process") return;
+    expect(fold.steps[0]).toEqual({ kind: "thought", text: "先看检查还在不在跑，通过之前不拆提交。" });
+    expect(fold.steps.some((step) => step.kind === "tool")).toBe(true);
   });
 });
 

@@ -204,7 +204,13 @@ export function createRelayCommandHandler(deps: RelayCommandDeps): (msg: any) =>
         const r = await deps.hubFetch(`/api/runs/${encodeURIComponent(msg.runId)}/chat`);
         const body = await r.json().catch(() => ({})) as any;
         if (!r.ok) return fail(body.error ?? "HUB_ERROR");
-        deps.send({ type: "cmd.result", requestId, ok: true, turns: Array.isArray(body.turns) ? body.turns : [] });
+        deps.send({
+          type: "cmd.result",
+          requestId,
+          ok: true,
+          turns: Array.isArray(body.turns) ? body.turns : [],
+          ...(Array.isArray(body.items) ? { items: body.items } : {}),
+        });
         return;
       }
       if (msg.type === "cmd.workspaceFileGet") {

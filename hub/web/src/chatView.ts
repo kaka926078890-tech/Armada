@@ -740,6 +740,65 @@ export function lastTurnAssistantBody(blocks: ChatBlock[]): string {
 
 export type OperatorChatTurn = { role: "user" | "assistant"; text: string };
 
+export type PhoneChatStep =
+  | { kind: "thought"; text: string }
+  | { kind: "tool"; summary: string; count?: number }
+  | { kind: "file"; name: string }
+  | { kind: "subagent"; title: string; status: string; text?: string };
+
+export type PhoneChatItem =
+  | { kind: "user" | "assistant"; text: string }
+  | { kind: "process"; label: string; steps: PhoneChatStep[] };
+
+function phoneStep(block: ChatBlock): PhoneChatStep | null {
+  if (block.kind === "thought") {
+    const text = block.text.trim();
+    return text ? { kind: "thought", text } : null;
+  }
+  if (block.kind === "tool") {
+    const summary = block.summary.trim();
+    if (!summary) return null;
+    return block.count && block.count > 1
+      ? { kind: "tool", summary, count: block.count }
+      : { kind: "tool", summary };
+  }
+  if (block.kind === "file") {
+    const name = block.path.split(/[\\/]/).pop()?.trim() || block.path.trim();
+    return name ? { kind: "file", name } : null;
+  }
+  if (block.kind === "subagent") {
+    const done = block.status === "completed" || block.status === "error";
+    const text = block.text?.trim();
+    return {
+      kind: "subagent",
+      title: block.title === "子代理" ? "" : block.title,
+      status: done ? (block.status === "error" ? "失败" : "已回复") : "运行中",
+      ...(text ? { text } : {}),
+    };
+  }
+  return null;
+}
+
+/** 手机对话记录里的折叠。思考全文只在点开对话时带上，不进看板快照。 */
+export function phoneChatItems(events: RunEvent[]): PhoneChatItem[] {
+  const out: PhoneChatItem[] = [];
+  for (const seg of segmentChat(eventsToChat(events))) {
+    if (seg.kind === "process") {
+      const steps = seg.steps.flatMap((step) => {
+        const row = phoneStep(step);
+        return row ? [row] : [];
+      });
+      if (steps.length === 0) continue;
+      out.push({ kind: "process", label: processFoldLabel(seg.steps), steps });
+      continue;
+    }
+    if ((seg.kind === "user" || seg.kind === "assistant") && seg.text.trim()) {
+      out.push({ kind: seg.kind, text: seg.text.trim() });
+    }
+  }
+  return out;
+}
+
 /** App 对话记录：每一折只留用户原话和该折助手最终正文，不含思考、工具、Ask。 */
 export function operatorChatTurns(events: RunEvent[]): OperatorChatTurn[] {
   const out: OperatorChatTurn[] = [];

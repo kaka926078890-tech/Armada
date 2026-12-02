@@ -194,6 +194,20 @@ data class WorkspaceFileDto(
 
 data class ChatTurnDto(val role: String, val text: String)
 
+sealed class ChatStepDto {
+    data class Thought(val text: String) : ChatStepDto()
+    data class Tool(val summary: String, val count: Int = 1) : ChatStepDto()
+    data class FileEdit(val name: String) : ChatStepDto()
+    data class Subagent(val title: String, val status: String, val text: String) : ChatStepDto()
+}
+
+sealed class ChatItemDto {
+    data class Line(val role: String, val text: String) : ChatItemDto()
+    data class Process(val label: String, val steps: List<ChatStepDto>) : ChatItemDto()
+}
+
+data class ChatPageDto(val turns: List<ChatTurnDto>, val items: List<ChatItemDto>?)
+
 const val MAX_RUN_ATTACHMENTS = 4
 const val MAX_BLOB_BYTES = 32 * 1024 * 1024
 
@@ -333,6 +347,8 @@ data class RunDto(
     val startedAt: Long? = null,
     /** 本轮结束。没有时用当前时间，有了就停住。 */
     val endedAt: Long? = null,
+    /** 本轮最近一句思考的结尾。只在进行中有，详情最多三行。 */
+    val progress: String? = null,
     val readBasis: Long? = null,
     val title: String? = null,
     val conversationId: String? = null,
@@ -455,6 +471,14 @@ fun followupAllowsImages(target: RunDto?): Boolean = target == null || !target.i
 fun detailVisibleReply(isLive: Boolean, finalText: String?): String? = if (isLive) null else finalText
 
 /** 对话记录还没落库时，先把刚发出的那句补到末尾。落库后的最后一句相同就不再补。 */
+fun chatItemsWithPending(items: List<ChatItemDto>, pending: String): List<ChatItemDto> {
+    val text = pending.trim()
+    if (text.isEmpty()) return items
+    val lastUser = items.lastOrNull { it is ChatItemDto.Line && it.role == "user" } as? ChatItemDto.Line
+    if (lastUser?.text?.trim() == text) return items
+    return items + ChatItemDto.Line("user", text)
+}
+
 fun chatTurnsWithPending(turns: List<ChatTurnDto>, pending: String): List<ChatTurnDto> {
     val text = pending.trim()
     if (text.isEmpty()) return turns

@@ -1724,6 +1724,23 @@ struct RunDetailView: View {
                     if slot?.canDispatch == false, run.displayError != "CDP_NOT_READY" {
                         Text(RelayAPIError.operatorMessage("CDP_NOT_READY")).foregroundStyle(hub.destructive)
                     }
+                    if run.isLive, let progress = run.progress?.trimmingCharacters(in: .whitespacesAndNewlines), !progress.isEmpty {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("思考过程")
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundStyle(hub.mutedForeground)
+                            Text(progress)
+                                .font(.system(size: 13))
+                                .foregroundStyle(hub.foreground)
+                                .lineLimit(3)
+                        }
+                    }
+                    Button { showChat = true } label: {
+                        Text("查看思考过程")
+                            .font(.system(size: 12))
+                            .foregroundStyle(hub.mutedForeground)
+                    }
+                    .buttonStyle(.plain)
                     DetailReplyBlock(text: detailVisibleReply(isLive: run.isLive, finalText: run.finalText), isLive: run.isLive, height: $mdHeight, onWorkspaceFile: { filePath = $0 })
                     if let ask = run.pendingAsk {
                         AskView(runId: runId, ask: ask) { await reload() }
@@ -2009,12 +2026,75 @@ struct ChatTurnBubble: View {
     }
 }
 
+struct ProcessFoldRow: View {
+    @Environment(\.hub) private var hub
+    let label: String
+    let steps: [ChatStepDTO]
+    @State private var open = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Button { open.toggle() } label: {
+                HStack(spacing: 6) {
+                    Text(open ? "▾" : "▸")
+                    Text(label)
+                }
+                .font(.system(size: 12))
+                .foregroundStyle(hub.mutedForeground)
+            }
+            .buttonStyle(.plain)
+            if open {
+                VStack(alignment: .leading, spacing: 8) {
+                    ForEach(Array(steps.enumerated()), id: \.offset) { _, step in
+                        stepView(step)
+                    }
+                }
+                .padding(.leading, 14)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func stepView(_ step: ChatStepDTO) -> some View {
+        switch step.kind {
+        case "thought":
+            Text(step.text ?? "")
+                .font(.system(size: 12))
+                .foregroundStyle(hub.mutedForeground)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        case "tool":
+            let times = (step.count ?? 1) > 1 ? " × \(step.count ?? 1)" : ""
+            Text((step.summary ?? "") + times)
+                .font(.system(size: 12, design: .monospaced))
+                .foregroundStyle(hub.foreground)
+        case "file":
+            Text("已编辑 \(step.name ?? "")")
+                .font(.system(size: 12))
+                .foregroundStyle(hub.mutedForeground)
+        case "subagent":
+            let title = (step.title ?? "").isEmpty ? "" : " · \(step.title ?? "")"
+            VStack(alignment: .leading, spacing: 4) {
+                Text("子代理 \(step.status ?? "")\(title)")
+                    .font(.system(size: 12))
+                    .foregroundStyle(hub.foreground)
+                if let text = step.text, !text.isEmpty {
+                    Text(text)
+                        .font(.system(size: 12))
+                        .foregroundStyle(hub.mutedForeground)
+                }
+            }
+        default:
+            EmptyView()
+        }
+    }
+}
+
 struct ChatHistoryView: View {
     @EnvironmentObject var session: Session
     @Environment(\.hub) private var hub
     @Environment(\.dismiss) private var dismiss
     let runId: String
-    @State private var turns: [ChatTurnDTO] = []
+    @State private var page: ChatPageDTO?
     @State private var err: String?
     @State private var loaded = false
 
@@ -2024,7 +2104,8 @@ struct ChatHistoryView: View {
                 Text(err).foregroundStyle(hub.destructive).padding()
             } else if !loaded {
                 ProgressView()
-            } else if shownTurns.isEmpty {
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if shownItems.isEmpty {
                 Text("还没有对话")
                     .font(.system(size: 13))
                     .foregroundStyle(hub.mutedForeground)
@@ -2033,8 +2114,12 @@ struct ChatHistoryView: View {
             } else {
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 16) {
-                        ForEach(Array(shownTurns.enumerated()), id: \.offset) { _, turn in
-                            ChatTurnBubble(turn: turn)
+                        ForEach(Array(shownItems.enumerated()), id: \.offset) { _, item in
+                            if item.kind == "process", let label = item.label, let steps = item.steps, !steps.isEmpty {
+                                ProcessFoldRow(label: label, steps: steps)
+                            } else if item.kind == "user" || item.kind == "assistant", let text = item.text?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty {
+                                ChatTurnBubble(turn: ChatTurnDTO(role: item.kind, text: text))
+                            }
                         }
                     }
                     .padding(16)
@@ -2062,21 +2147,28 @@ struct ChatHistoryView: View {
     /// 状态、正文就绪或最近一句变了再拉对话。updatedAt 每次 upsert 都会变，不能拿来触发。
     private var chatWatch: String {
         let run = watchedRun
-        return "\(run?.status ?? "")|\(run?.reportsBody == true)|\(run?.alertPrompt ?? "")"
+        return "\(run?.status ?? "")|\(run?.reportsBody == true)|\(run?.alertPrompt ?? "")|\(run?.progress ?? "")"
     }
 
     private var watchedRun: RunDTO? {
         session.runs.first { $0.runId == runId } ?? session.hiddenRuns.first { $0.runId == runId }
     }
 
-    /// 刚发出、还没落进记录的那句。记录追上以后不再重复。
-    private var shownTurns: [ChatTurnDTO] {
-        chatTurnsWithPending(turns, pending: watchedRun?.latestPromptBody ?? "")
+    /// 有折叠列就用它。旧中台没有这一列时，退回用户句和终态正文。
+    private var shownItems: [ChatItemDTO] {
+        let pending = watchedRun?.latestPromptBody ?? ""
+        guard let page else { return [] }
+        if let items = page.items, !items.isEmpty || page.turns.isEmpty {
+            return chatItemsWithPending(items, pending: pending)
+        }
+        return chatTurnsWithPending(page.turns, pending: pending).map {
+            ChatItemDTO(kind: $0.role, text: $0.text, label: nil, steps: nil)
+        }
     }
 
     private func reload() async {
         do {
-            turns = try await session.api().chat(runId: runId)
+            page = try await session.api().chat(runId: runId)
             err = nil
             loaded = true
         } catch {

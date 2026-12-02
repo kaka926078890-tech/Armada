@@ -92,18 +92,7 @@ class RelayClient(base: String, private val token: String) {
         )
     }
 
-    suspend fun chat(runId: String): List<ChatTurnDto> {
-        val o = JSONObject(get("/mobile/runs/$runId/chat"))
-        val arr = o.optJSONArray("turns") ?: JSONArray()
-        return buildList {
-            for (i in 0 until arr.length()) {
-                val item = arr.optJSONObject(i) ?: continue
-                val role = item.optString("role")
-                val text = item.optString("text")
-                if ((role == "user" || role == "assistant") && text.isNotBlank()) add(ChatTurnDto(role, text))
-            }
-        }
-    }
+    suspend fun chat(runId: String): ChatPageDto = parseChatPage(JSONObject(get("/mobile/runs/$runId/chat")))
 
     suspend fun dispatch(workspaceId: String, prompt: String, attachmentIds: List<String> = emptyList(), model: String? = null, modelParams: List<CursorModelParamValue>? = null): RunDto {
         val body = JSONObject().put("workspaceId", workspaceId).put("prompt", prompt)
@@ -456,6 +445,7 @@ fun parseRun(o: JSONObject) = RunDto(
     activityAt = if (o.has("activityAt")) o.optLong("activityAt") else null,
     startedAt = if (o.has("startedAt")) o.optLong("startedAt") else null,
     endedAt = if (o.has("endedAt")) o.optLong("endedAt") else null,
+    progress = o.optNullableString("progress"),
     readBasis = if (o.has("readBasis")) o.optLong("readBasis") else null,
     title = o.optNullableString("title"),
     alertPrompt = o.optNullableString("alertPrompt"),
@@ -529,6 +519,57 @@ private fun parseOutbound(o: JSONObject) = OutboundDto(
         }
     } ?: emptyList(),
 )
+
+private fun parseChatPage(o: JSONObject): ChatPageDto {
+    val turns = buildList {
+        val arr = o.optJSONArray("turns") ?: JSONArray()
+        for (i in 0 until arr.length()) {
+            val item = arr.optJSONObject(i) ?: continue
+            val role = item.optString("role")
+            val text = item.optString("text")
+            if ((role == "user" || role == "assistant") && text.isNotBlank()) add(ChatTurnDto(role, text))
+        }
+    }
+    if (!o.has("items")) return ChatPageDto(turns, null)
+    val items = buildList {
+        val arr = o.optJSONArray("items") ?: JSONArray()
+        for (i in 0 until arr.length()) {
+            val item = arr.optJSONObject(i) ?: continue
+            when (item.optString("kind")) {
+                "user", "assistant" -> {
+                    val text = item.optString("text")
+                    if (text.isNotBlank()) add(ChatItemDto.Line(item.optString("kind"), text))
+                }
+                "process" -> {
+                    val label = item.optString("label").trim()
+                    val steps = parseChatSteps(item.optJSONArray("steps"))
+                    if (label.isNotEmpty() && steps.isNotEmpty()) add(ChatItemDto.Process(label, steps))
+                }
+            }
+        }
+    }
+    return ChatPageDto(turns, items)
+}
+
+private fun parseChatSteps(arr: JSONArray?): List<ChatStepDto> {
+    if (arr == null) return emptyList()
+    return buildList {
+        for (i in 0 until arr.length()) {
+            val step = arr.optJSONObject(i) ?: continue
+            when (step.optString("kind")) {
+                "thought" -> step.optString("text").trim().takeIf { it.isNotEmpty() }?.let { add(ChatStepDto.Thought(it)) }
+                "tool" -> step.optString("summary").trim().takeIf { it.isNotEmpty() }?.let {
+                    add(ChatStepDto.Tool(it, step.optInt("count", 1).coerceAtLeast(1)))
+                }
+                "file" -> step.optString("name").trim().takeIf { it.isNotEmpty() }?.let { add(ChatStepDto.FileEdit(it)) }
+                "subagent" -> {
+                    val status = step.optString("status").trim()
+                    if (status.isNotEmpty()) add(ChatStepDto.Subagent(step.optString("title").trim(), status, step.optString("text").trim()))
+                }
+            }
+        }
+    }
+}
 
 private fun JSONObject.optNullableString(key: String): String? {
     if (!has(key) || isNull(key)) return null

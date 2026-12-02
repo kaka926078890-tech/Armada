@@ -21,7 +21,7 @@ import { cursorReloadView, findVsixPack, readPendingReload, vsixPackSearchDirs, 
 import { REQUIRED_EXTENSION_VERSION } from "../web/src/boardState";
 import { cmpSemver } from "../../desktop-core/src/cursorReload";
 import { fileHttpStatus, WorkspaceFileBroker } from "./workspaceFileBroker";
-import { operatorChatTurns } from "../web/src/chatView";
+import { operatorChatTurns, phoneChatItems } from "../web/src/chatView";
 import type { RunEvent } from "../web/src/types";
 import { pruneHubLogs } from "./pruneLogs";
 import { ChatgptBridge } from "./chatgptBridge";
@@ -267,7 +267,7 @@ export function createServer(opts: { port?: number; hostname?: string; home?: st
     const id = c.req.param("id");
     if (!runs.get(id)) return c.json({ error: "NOT_FOUND" }, 404);
     const events = db.query("SELECT * FROM run_events WHERE run_id=?1 ORDER BY seq").all(id) as RunEvent[];
-    return c.json({ turns: operatorChatTurns(events) });
+    return c.json({ turns: operatorChatTurns(events), items: phoneChatItems(events) });
   });
   app.patch("/api/runs/:id", async (c) => {
     const body = await c.req.json().catch(() => ({}));
