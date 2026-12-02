@@ -49,6 +49,18 @@ Armada 按 **面** 发版：扩展、桌面、iOS、Android 可以不同号。RE
 
 ---
 
+## 2026-12-02 — 扩展 0.4.87 · iOS TF 53 · Android 0.1.20 · 桌面 0.1.0
+
+### 修复
+
+- 卡片是否还在运行中，跟 Cursor 侧边栏同一个条件：composer status 仍是 `generating` 就保持运行中。状态已经离开 `generating`、跟进气泡没有 requestId 时，stop 带上当前武装的 generation。中台不再把这次收口记成 `STOP_NO_GEN`，卡片不再停在运行中。Windows 扩展和中台本机读表走同一段判定。
+
+### 操作员注意
+
+扩展装 **0.4.87**。Windows 受控机把 `armada-agent-0.4.87.vsix` 解开到 `~/.cursor/extensions` 后再 Reload。中台本机卡片须是含 `REQUIRED_EXTENSION_VERSION=0.4.87` 的包装 hub。桌面仍是 **0.1.0**。iOS 仍是 TestFlight **53**。Android 仍是 **0.1.20**。
+
+---
+
 ## 2026-12-02 — 扩展 0.4.86 · iOS TF 53 · Android 0.1.20 · 桌面 0.1.0
 
 ### 修复

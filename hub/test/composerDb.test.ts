@@ -938,6 +938,49 @@ describe("composer table plan", () => {
     expect(events.some((e) => e.hook === "stop")).toBe(false);
   });
 
+  // Steer follow-up has no requestId. Status is already completed and the uuid is
+  // cleared, so the sidebar dot is idle. The stop must carry the armed generation
+  // or decideStop drops STOP_NO_GEN and the card stays running. Win and Mac share this tick.
+  test("a finished steer with no requestId stops on the armed generation", () => {
+    const cursor = stoppedAfterFirstTurn();
+    expect(cursor.armedGen).toBe("gen-1");
+    expect(cursor.stopped).toBe(true);
+    const userId = "e29cb475";
+    const { events } = planComposerTick(snap({
+      cid: "cid-1",
+      status: "completed",
+      generationId: null,
+      bubbles: [
+        bubble({ id: "u1", type: 1, text: "first", requestId: "gen-1" }),
+        bubble({ id: "a1", type: 2, text: "done once" }),
+        bubble({ id: userId, type: 1, text: "结论：这次授权失败不是 UAC", requestId: "" }),
+        bubble({ id: `${userId}/s:31`, type: 2, text: "同事的主结论成立", turnDurationMs: 400623 }),
+      ],
+    }), [], cursor);
+    expect(events.find((e) => e.hook === "stop")?.payload).toMatchObject({
+      status: "completed",
+      generation_id: "gen-1",
+      conversation_id: "cid-1",
+    });
+  });
+
+  test("a steer that is still generating does not stop", () => {
+    const cursor = stoppedAfterFirstTurn();
+    const { events, cursor: next } = planComposerTick(snap({
+      cid: "cid-1",
+      status: "generating",
+      generationId: null,
+      bubbles: [
+        bubble({ id: "u1", type: 1, text: "first", requestId: "gen-1" }),
+        bubble({ id: "a1", type: 2, text: "done once" }),
+        bubble({ id: "u2", type: 1, text: "继续看", requestId: "" }),
+        bubble({ id: "u2/s:1", type: 2, text: "还在写", turnDurationMs: 1000 }),
+      ],
+    }), [], cursor);
+    expect(events.some((e) => e.hook === "stop")).toBe(false);
+    expect(next.stopped).toBe(false);
+  });
+
   test("a new user with no reply yet is not aborted by the previous completed status", () => {
     const cursor = stoppedAfterFirstTurn();
     const { events, cursor: next } = planComposerTick(snap({

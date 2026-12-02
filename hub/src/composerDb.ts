@@ -957,7 +957,13 @@ export function planComposerTick(
         // That is not this turn's reply. Cursor leaves status at aborted after
         // a normal turn, so completed/success alone does not cover it.
         if (isLast && !freshText && (doneStatus(snap.status) || snap.status === "aborted")) continue;
+        // 侧边栏转圈只认 status === "generating"。这一轮还在转就先不收口。
+        // Win 扩展和 Mac hub 都走 planComposerTick。
+        if (isLast && snap.status === "generating") continue;
         next.stopped = true;
+        // 没有 requestId 的 steer 跟进，gen 为空。中台 live 仍是 armedGen。
+        // 不带 generation_id 时 decideStop 记 STOP_NO_GEN，卡片停在运行中。
+        const closeGen = gen || next.armedGen;
         emit({
           source: "db",
           hook: "stop",
@@ -965,7 +971,7 @@ export function planComposerTick(
           payload: {
             status: hadText ? "completed" : isLast && snap.status === "error" ? "error" : "aborted",
             conversation_id: snap.cid,
-            ...(gen ? { generation_id: gen } : {}),
+            ...(closeGen ? { generation_id: closeGen } : {}),
           },
         });
       }
@@ -1088,12 +1094,13 @@ export function planComposerTick(
     if (!next.armedGen) next.armedGen = openReq || snap.lastGenerationId || null;
   }
   const uuidCleared = !snap.generationId && (next.sawGeneration || doneStatus(snap.status));
+  const stillGenerating = snap.status === "generating";
   // 普通 aborted 仍等一个采样，避免把「马上变成 completed」收成取消。
   // 已经带 errorDetails 的空回合是死的，不再空等。
   const abortHold = uuidCleared && snap.status === "aborted" && !next.abortSeen && !turnError;
   if (abortHold) next.abortSeen = true;
   if (snap.generationId) next.abortSeen = false;
-  if (uuidCleared && !abortHold && !next.stopped && !childBusy && !heldForContinuation) {
+  if (uuidCleared && !stillGenerating && !abortHold && !next.stopped && !childBusy && !heldForContinuation) {
     const owned = turnSlice(snap.bubbles, next.generationId);
     const earlierHasBody = owned.owner > 0 && snap.bubbles.slice(0, owned.owner).some(bubbleIsBody);
     const freshWork = owned.slice.some((b) => bubbleIsBody(b) && !bodyAlreadyEmitted(b, cursor));
@@ -1129,7 +1136,7 @@ export function planComposerTick(
       },
     });
   }
-  if (!next.stopped && !childBusy && !heldForContinuation) {
+  if (!stillGenerating && !next.stopped && !childBusy && !heldForContinuation) {
     const gen = snap.generationId ?? next.generationId;
     let settled = settledOpenTurn(snap, gen);
     const req = lastUser?.requestId.trim() || "";
