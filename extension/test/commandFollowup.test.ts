@@ -12,6 +12,7 @@ describe("submitFollowupByKeys", () => {
       writeText: async (text) => { texts.push(text); },
       writeImage: async () => { throw new Error("no image"); },
       readFile: () => Buffer.from(""),
+      clearDraft: async () => { keys.push("CLR"); },
       paste: async () => { keys.push("V"); },
       enter: async () => { keys.push("E"); },
       sleep: async () => {},
@@ -20,7 +21,7 @@ describe("submitFollowupByKeys", () => {
     expect(result).toEqual({ ok: true });
     expect(commands).toEqual([COMPOSER_OPEN, COMPOSER_FOCUS, COMPOSER_FOCUS]);
     expect(texts).toEqual(["继续"]);
-    expect(keys).toEqual(["V", "E"]);
+    expect(keys).toEqual(["CLR", "V", "E"]);
   });
 
   test("adds a file on the same conversation and does not open a new chat", async () => {
@@ -30,6 +31,7 @@ describe("submitFollowupByKeys", () => {
       writeText: async () => {},
       writeImage: async () => {},
       readFile: () => Buffer.from("x"),
+      clearDraft: async () => {},
       paste: async () => {},
       enter: async () => {},
       sleep: async () => {},
@@ -53,6 +55,7 @@ describe("submitFollowupByKeys", () => {
       writeText: async () => { order.push("text"); },
       writeImage: async () => { throw new Error("no image"); },
       readFile: () => Buffer.from(""),
+      clearDraft: async () => { order.push("clear"); },
       paste: async () => { order.push("paste"); },
       enter: async () => { order.push("enter"); },
       sleep: async () => {},
@@ -60,10 +63,28 @@ describe("submitFollowupByKeys", () => {
     }, { conversationId: "cid-1", prompt: "继续" });
     expect(result).toEqual({ ok: true });
     expect(order).toEqual([
-      COMPOSER_OPEN, COMPOSER_FOCUS, COMPOSER_FOCUS, "text", "focus", "paste", "focus", "enter",
+      COMPOSER_OPEN, COMPOSER_FOCUS, "focus", "clear", COMPOSER_FOCUS, "text", "focus", "paste", "focus", "enter",
     ]);
     expect(order).not.toContain("composer.createNew");
   });
+
+  test("does not clear or paste when the target window cannot be locked", async () => {
+    const order: string[] = [];
+    await expect(submitFollowupByKeys({
+      focusWindow: async () => { order.push("focus"); throw new Error("FOCUS_LOST"); },
+      executeCommand: async (command) => { order.push(command); },
+      writeText: async () => { order.push("text"); },
+      writeImage: async () => { throw new Error("no image"); },
+      readFile: () => Buffer.from(""),
+      clearDraft: async () => { order.push("clear"); },
+      paste: async () => { order.push("paste"); },
+      enter: async () => { order.push("enter"); },
+      sleep: async () => {},
+      uriFile: (path) => ({ fsPath: path }),
+    }, { conversationId: "cid-1", prompt: "继续" })).rejects.toThrow("FOCUS_LOST");
+    expect(order).toEqual([COMPOSER_OPEN, COMPOSER_FOCUS, "focus"]);
+  });
+
   test("pins the open composer to the requested model and restores the previous default", async () => {
     const commands: unknown[][] = [];
     const result = await submitFollowupByKeys({
@@ -71,6 +92,7 @@ describe("submitFollowupByKeys", () => {
       writeText: async () => {},
       writeImage: async () => {},
       readFile: () => Buffer.from(""),
+      clearDraft: async () => {},
       paste: async () => {},
       enter: async () => {},
       sleep: async () => {},

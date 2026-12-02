@@ -20,6 +20,8 @@ export type WinKeySender = {
   focusWindow(): Promise<void>;
   /** Wait until the resident helper has printed READY. This is the long budget. */
   warm(): Promise<void>;
+  /** Select all and delete the draft. Each key is refused when this window is not foreground. */
+  clearDraft(): Promise<void>;
   paste(): Promise<void>;
   enter(): Promise<void>;
   /** Put a PNG or JPEG on the clipboard through the same resident process. */
@@ -45,6 +47,12 @@ export function createWinKeySender(over: Partial<WinKeyDeps> = {}): WinKeySender
   return {
     focusWindow: () => send("F"),
     warm: () => send(null),
+    clearDraft: async () => {
+      await send("F");
+      await send("SA");
+      await send("F");
+      await send("DEL");
+    },
     paste: () => send("V"),
     enter: () => send("E"),
     putImage: (path) => send(`IMG\t${path}`, WIN_CLIP_TIMEOUT_MS, "CLIPBOARD_TIMEOUT"),

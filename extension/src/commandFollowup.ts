@@ -34,6 +34,8 @@ export type FollowupDeps = {
   readFile: (path: string) => Buffer;
   /** 打开目标 composer 之后、粘贴和回车之前，把本窗口提到前台。 */
   focusWindow?: () => Promise<void>;
+  /** 目标窗锁定之后，全选并删掉输入框里的草稿，再贴这一次的提示词。 */
+  clearDraft: () => Promise<void>;
   paste: () => Promise<void>;
   enter: () => Promise<void>;
   sleep: (ms: number) => Promise<void>;
@@ -52,8 +54,8 @@ function imageWaitMs(byteLength: number): number {
 }
 
 /**
- * 同一条对话续聊。先聚焦这条 composer，再把本窗口提到前台，然后粘贴并回车。
- * 图片用系统粘贴，文件用 addfilestocomposer。不打开 9222，不新开对话。
+ * 同一条对话续聊。先聚焦这条 composer，把目标窗抢回键盘焦点，全选删掉上次没发出去的草稿，再粘贴并回车。
+ * 抢不回目标窗就不清空、不粘贴、不回车。图片用系统粘贴，文件用 addfilestocomposer。不打开 9222，不新开对话。
  */
 export async function submitFollowupByKeys(
   deps: FollowupDeps,
@@ -86,6 +88,10 @@ export async function submitFollowupByKeys(
     }
   }
   await deps.sleep(200);
+  if (input.shouldAbort?.()) return { ok: false, reason: "CANCELLED" };
+
+  if (deps.focusWindow) await deps.focusWindow();
+  await deps.clearDraft();
   if (input.shouldAbort?.()) return { ok: false, reason: "CANCELLED" };
 
   for (const image of images) {

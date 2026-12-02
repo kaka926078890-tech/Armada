@@ -441,6 +441,7 @@ export function activate(context: vscode.ExtensionContext): void {
               writeImage: (bytes, mime) => writer.write(bytes, mime),
               readFile: (path) => readFileSync(path),
               focusWindow: () => keys.focusWindow(),
+              clearDraft: () => keys.clearDraft(),
               paste: () => keys.paste(),
               enter: () => keys.enter(),
               sleep: (ms) => new Promise((r) => setTimeout(r, ms)),

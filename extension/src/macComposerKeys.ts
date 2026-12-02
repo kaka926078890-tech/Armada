@@ -26,14 +26,18 @@ export type MacKeyDeps = {
 
 export type MacKeySender = {
   focusWindow(): Promise<void>;
+  /** 全选并删除目标窗输入框里的草稿。调用前必须已经锁住目标窗。 */
+  clearDraft(): Promise<void>;
   paste(): Promise<void>;
   enter(): Promise<void>;
   key(token: AskKey): Promise<void>;
   close(): Promise<void>;
 };
 
-export function macKeyScript(token: AskKey | "V"): string {
+export function macKeyScript(token: AskKey | "V" | "SELECT_ALL" | "DELETE"): string {
   if (token === "V") return `tell application "System Events" to keystroke "v" using command down`;
+  if (token === "SELECT_ALL") return `tell application "System Events" to keystroke "a" using command down`;
+  if (token === "DELETE") return `tell application "System Events" to key code 51`;
   if (token === "ENTER") return `tell application "System Events" to key code 36`;
   if (token === "ESC") return `tell application "System Events" to key code 53`;
   if (token === "TAB") return `tell application "System Events" to key code 48`;
@@ -97,7 +101,7 @@ export function pickCursorWindowName(names: string[], folder: string): string | 
 /**
  * 按完整窗口标题把那一扇窗提到前台。
  * 选不中就报错，调用方不得把它当成已经聚焦。
- * 不能先 set frontmost of process，那会把最近一扇窗（可能是另一工作区）先拉到前面。
+ * 先 AXRaise，再把这扇窗设成 focused。只 set frontmost 会把用户刚才点着的那扇窗留在键盘焦点上。
  * 进程名必须是 System Events 里的名字（可能是本地化的 “Grok Build”），不能写死 “Cursor”。
  */
 export function macRaiseWindowScript(windowName: string, processName: string = "Cursor"): string {
@@ -114,6 +118,9 @@ export function macRaiseWindowScript(windowName: string, processName: string = "
     '        set value of attribute "AXMain" of w to true',
     "      end try",
     "      set frontmost to true",
+    "      try",
+    "        set focused of w to true",
+    "      end try",
     "      set ok to true",
     "      exit repeat",
     "    end if",
@@ -264,12 +271,14 @@ export function createMacKeySender(over: Partial<MacKeyDeps> = {}): MacKeySender
       try { raised = await raise(); } catch { raised = false; }
       if (raised && await waitFocused(folder)) return true;
     }
-    if (await tryOpenWorkspace() && await waitFocused(folder)) {
-      log(`followup raise open workspace focused folder=${folder} window=${lastFocus}`);
-      return true;
-    }
+    // 用户焦点可以停在另一扇 Cursor 窗。先按标题把目标窗设成键盘焦点，再考虑 open -b。
+    // open -b 在应用已经在前台时经常把键窗还回去，不能先用它空等。
     if (await raiseByFolder(folder) && await waitFocused(folder)) {
       log(`followup raise appleScript focused folder=${folder} window=${lastFocus}`);
+      return true;
+    }
+    if (await tryOpenWorkspace() && await waitFocused(folder)) {
+      log(`followup raise open workspace focused folder=${folder} window=${lastFocus}`);
       return true;
     }
     log(`followup raise focus not on target folder=${folder} focused=${lastFocus}`);
@@ -336,6 +345,10 @@ export function createMacKeySender(over: Partial<MacKeyDeps> = {}): MacKeySender
 
   return {
     focusWindow: () => ensure(),
+    clearDraft: async () => {
+      await send(macKeyScript("SELECT_ALL"));
+      await send(macKeyScript("DELETE"));
+    },
     paste: () => send(macKeyScript("V")),
     enter: () => send(macKeyScript("ENTER")),
     key: (token) => send(macKeyScript(token)),

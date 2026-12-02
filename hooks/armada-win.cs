@@ -171,6 +171,8 @@ internal static class ArmadaWinMain
     static void SendToken(string token)
     {
         if (token == "V") { Chord(0x56, true, false); return; }
+        if (token == "SA") { Chord(0x41, true, false); return; }
+        if (token == "DEL") { Chord(0x08, false, false); return; }
         if (token == "E") { Chord(0x0D, false, false); return; }
         if (token == "ESC") { Chord(0x1B, false, false); return; }
         if (token == "TAB") { Chord(0x09, false, false); return; }
@@ -203,7 +205,7 @@ internal static class ArmadaWinMain
 
     static bool Known(string line)
     {
-        if (line == "V" || line == "E" || line == "ESC" || line == "TAB" || line == "STAB") return true;
+        if (line == "V" || line == "SA" || line == "DEL" || line == "E" || line == "ESC" || line == "TAB" || line == "STAB") return true;
         return line.Length == 2 && line[0] == 'L' && line[1] >= 'A' && line[1] <= 'Z';
     }
 

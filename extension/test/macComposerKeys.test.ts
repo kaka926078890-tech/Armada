@@ -241,6 +241,33 @@ describe("mac composer keys", () => {
     expect(sim.keyFocus).toEqual(["Grok Build Settings — desk", "Grok Build Settings — desk"]);
   });
 
+  test("upper window keeps the key: AXRaise returns to the target before open -b or any key", async () => {
+    const sim = focusSim({
+      windows: ["Grok Build Settings — desk", "Browser Tab — Aris"],
+      front: "Cursor",
+      focused: "Browser Tab — Aris",
+      raiseMoves: true,
+      openMoves: null,
+    });
+    const sender = sim.sender("desk");
+    await sender.clearDraft();
+    await sender.paste();
+    await sender.enter();
+    expect(sim.opened).toBe(0);
+    expect(sim.keys).toEqual([
+      macKeyScript("SELECT_ALL"),
+      macKeyScript("DELETE"),
+      macKeyScript("V"),
+      macKeyScript("ENTER"),
+    ]);
+    expect(sim.keyFocus).toEqual([
+      "Grok Build Settings — desk",
+      "Grok Build Settings — desk",
+      "Grok Build Settings — desk",
+      "Grok Build Settings — desk",
+    ]);
+  });
+
   test("no key is sent when neither open -b nor AXRaise moves focus to the target", async () => {
     const sim = focusSim({
       windows: ["Grok Build Settings — desk", "Browser Tab — Aris"],

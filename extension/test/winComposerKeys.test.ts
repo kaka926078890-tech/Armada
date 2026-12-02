@@ -33,6 +33,8 @@ describe("windows composer keys", () => {
     expect(program).toContain("IsForeground");
     expect(program).toContain("ParentPid");
     expect(program).toContain("SetClipboardImage");
+    expect(program).toContain("\"SA\"");
+    expect(program).toContain("\"DEL\"");
     expect(program).not.toContain("Get-CimInstance");
     expect(program).not.toContain("SendKeys");
     expect(program).not.toContain("powershell");
@@ -47,8 +49,9 @@ describe("windows composer keys", () => {
       }),
     });
     await sender.focusWindow();
+    await sender.clearDraft();
     await sender.paste();
-    expect(ops).toEqual(["F", "V"]);
+    expect(ops).toEqual(["F", "F", "SA", "F", "DEL", "V"]);
   });
 
   test("paste waits for ready, then accepts OK", async () => {
