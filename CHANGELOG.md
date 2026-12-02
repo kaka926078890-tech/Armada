@@ -45,7 +45,7 @@ Armada 按 **面** 发版：扩展、桌面、iOS、Android 可以不同号。RE
 
 ---
 
-## 2026-12-02 — 扩展 0.4.88 · iOS TF 56 · Android 0.1.20 · 桌面 0.1.0
+## 2026-12-02 — 扩展 0.4.88 · iOS TF 56 · Android 0.1.25 · 桌面 0.1.0
 
 ### 修复
 
@@ -54,7 +54,7 @@ Armada 按 **面** 发版：扩展、桌面、iOS、Android 可以不同号。RE
 
 ### 操作员注意
 
-扩展装 **0.4.88**。中台须是含 `REQUIRED_EXTENSION_VERSION=0.4.88` 的包装 hub。Mac 覆盖安装后空闲 Reload。Windows 把 `armada-agent-0.4.88.vsix` 解开到扩展目录后再 Reload。桌面仍是 **0.1.0**。iOS 仍是 TestFlight **56**。Android 仍是 **0.1.20**。
+扩展装 **0.4.88**。中台须是含 `REQUIRED_EXTENSION_VERSION=0.4.88` 的包装 hub。Mac 覆盖安装后空闲 Reload。Windows 把 `armada-agent-0.4.88.vsix` 解开到扩展目录后再 Reload。桌面仍是 **0.1.0**。iOS 仍是 TestFlight **56**。Android 版本号对齐到 **0.1.25**（versionCode 26），这一轮没有新 APK。
 
 ---
 
