@@ -1164,6 +1164,7 @@ fun RunDetailScreen(vm: SessionVm, state: UiState, runId: String, onBack: () -> 
     var run by remember { mutableStateOf(state.board.runs.find { it.runId == runId } ?: state.board.hidden.find { it.runId == runId }) }
     val clockNow = rememberTickingNow(run?.let { it.isLive && (it.endedAt ?: 0L) <= 0L } == true)
     var err by remember { mutableStateOf<String?>(null) }
+    var folds by remember(runId) { mutableStateOf<List<ChatItemDto.Process>>(emptyList()) }
     var showFollow by remember { mutableStateOf(false) }
     var copied by remember { mutableStateOf(false) }
     var refreshing by remember { mutableStateOf(false) }
@@ -1189,8 +1190,17 @@ fun RunDetailScreen(vm: SessionVm, state: UiState, runId: String, onBack: () -> 
             err = e.uiMessage()
         }
     }
+    suspend fun reloadFolds() {
+        try {
+            val pending = run?.latestPromptBody.orEmpty()
+            folds = detailProcessFolds(vm.api().chat(runId), pending)
+        } catch (e: Exception) {
+            if (e is kotlinx.coroutines.CancellationException) throw e
+        }
+    }
     suspend fun reloadDetail() {
         reloadRun()
+        reloadFolds()
     }
     LaunchedEffect(runId) {
         reloadDetail()
@@ -1204,6 +1214,15 @@ fun RunDetailScreen(vm: SessionVm, state: UiState, runId: String, onBack: () -> 
         }
     }
     val streamed = state.board.runs.find { it.runId == runId } ?: state.board.hidden.find { it.runId == runId }
+    // 摘要每次变都会换掉上一笔对话请求，折里的文字就一直落不下来。进行中固定再拉，不跟 progress 走。
+    LaunchedEffect(runId, streamed?.isLive == true) {
+        val live = streamed?.isLive == true
+        while (true) {
+            reloadFolds()
+            if (!live) break
+            delay(1_000)
+        }
+    }
     LaunchedEffect(streamed) {
         val next = streamed ?: return@LaunchedEffect
         val local = run
@@ -1339,25 +1358,7 @@ fun RunDetailScreen(vm: SessionVm, state: UiState, runId: String, onBack: () -> 
                 if (r.latestPromptBody.isNotBlank()) DetailPromptCard("最近", r.latestPromptBody)
                 r.displayError?.let { Text(operatorMessage(it), color = StatusRed) }
                 if (slot?.canDispatch == false && r.displayError != "CDP_NOT_READY") Text(operatorMessage("CDP_NOT_READY"), color = StatusRed)
-                val progress = r.progress?.trim().orEmpty()
-                if (r.isLive && progress.isNotEmpty()) {
-                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Text("思考过程", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        Text(
-                            progress,
-                            fontSize = 13.sp,
-                            color = MaterialTheme.colorScheme.onSurface,
-                            maxLines = 3,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                }
-                Text(
-                    "查看思考过程",
-                    fontSize = 12.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.clickable { onOpenChat() },
-                )
+                DetailThinking(folds)
                 DetailReplyBlock(detailVisibleReply(r.isLive, r.finalText), r.isLive, onOpenFile)
                 r.pendingAsk?.let { AskBlock(vm, runId, it) { runCatching { adopt(vm.api().run(runId)) } } }
                 if (r.heldOutbound.isNotEmpty()) {
@@ -1803,10 +1804,14 @@ fun ChatHistoryScreen(vm: SessionVm, runId: String, onBack: () -> Unit) {
     }
 }
 
-fun chatRows(page: ChatPageDto, pending: String): List<ChatItemDto> {
-    val items = page.items
-    if (items != null && (items.isNotEmpty() || page.turns.isEmpty())) return chatItemsWithPending(items, pending)
-    return chatTurnsWithPending(page.turns, pending).map { ChatItemDto.Line(it.role, it.text) }
+fun chatRows(page: ChatPageDto, pending: String): List<ChatItemDto> = chatDisplayItems(page, pending)
+
+@Composable
+fun DetailThinking(folds: List<ChatItemDto.Process>) {
+    if (folds.isEmpty()) return
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        folds.forEach { ProcessFold(it) }
+    }
 }
 
 @Composable

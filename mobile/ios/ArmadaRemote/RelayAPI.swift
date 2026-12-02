@@ -540,6 +540,23 @@ func chatItemsWithPending(_ items: [ChatItemDTO], pending: String) -> [ChatItemD
     return items + [ChatItemDTO(kind: "user", text: text, label: nil, steps: nil)]
 }
 
+/// 对话记录的展示列。有折叠就用它；旧中台没有 `items` 时退回用户句和终态正文。
+func chatDisplayItems(_ page: ChatPageDTO, pending: String) -> [ChatItemDTO] {
+    if let items = page.items, !items.isEmpty || page.turns.isEmpty {
+        return chatItemsWithPending(items, pending: pending)
+    }
+    return chatTurnsWithPending(page.turns, pending: pending).map {
+        ChatItemDTO(kind: $0.role, text: $0.text, label: nil, steps: nil)
+    }
+}
+
+/// 详情页只展开思考折叠，不把整段对话搬进来。
+func detailProcessFolds(_ page: ChatPageDTO, pending: String) -> [ChatItemDTO] {
+    chatDisplayItems(page, pending: pending).filter { item in
+        item.kind == "process" && !(item.steps ?? []).isEmpty
+    }
+}
+
 func chatTurnsWithPending(_ turns: [ChatTurnDTO], pending: String) -> [ChatTurnDTO] {
     let text = pending.trimmingCharacters(in: .whitespacesAndNewlines)
     if text.isEmpty { return turns }

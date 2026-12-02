@@ -479,6 +479,17 @@ fun chatItemsWithPending(items: List<ChatItemDto>, pending: String): List<ChatIt
     return items + ChatItemDto.Line("user", text)
 }
 
+/** 对话记录的展示列。有折叠就用它；旧中台没有 `items` 时退回用户句和终态正文。 */
+fun chatDisplayItems(page: ChatPageDto, pending: String): List<ChatItemDto> {
+    val items = page.items
+    if (items != null && (items.isNotEmpty() || page.turns.isEmpty())) return chatItemsWithPending(items, pending)
+    return chatTurnsWithPending(page.turns, pending).map { ChatItemDto.Line(it.role, it.text) }
+}
+
+/** 详情页只展开思考折叠，不把整段对话搬进来。 */
+fun detailProcessFolds(page: ChatPageDto, pending: String): List<ChatItemDto.Process> =
+    chatDisplayItems(page, pending).filterIsInstance<ChatItemDto.Process>().filter { it.steps.isNotEmpty() }
+
 fun chatTurnsWithPending(turns: List<ChatTurnDto>, pending: String): List<ChatTurnDto> {
     val text = pending.trim()
     if (text.isEmpty()) return turns

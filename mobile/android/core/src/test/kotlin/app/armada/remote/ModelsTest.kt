@@ -263,6 +263,18 @@ class ModelsTest {
         )
         assertEquals("这一句", (folded.last() as ChatItemDto.Line).text)
         assertEquals(3, chatItemsWithPending(folded, "这一句").size)
+        val page = ChatPageDto(
+            listOf(ChatTurnDto("user", "上一句")),
+            listOf(
+                ChatItemDto.Line("user", "上一句"),
+                ChatItemDto.Process("思考过程 · 1 步", listOf(ChatStepDto.Thought("想一下"))),
+                ChatItemDto.Line("assistant", "上一轮答复"),
+            ),
+        )
+        val folds = detailProcessFolds(page, "这一句")
+        assertEquals(1, folds.size)
+        assertEquals("想一下", (folds.single().steps.single() as ChatStepDto.Thought).text)
+        assertTrue(detailProcessFolds(ChatPageDto(listOf(ChatTurnDto("assistant", "答")), null), "").isEmpty())
     }
 
     @Test

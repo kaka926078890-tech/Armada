@@ -1672,6 +1672,7 @@ struct RunDetailView: View {
     @State private var copied = false
     @State private var filePath: String?
     @State private var showChat = false
+    @State private var folds: [ChatItemDTO] = []
     @Environment(\.dismiss) private var dismiss
 
     private var slot: WorkspaceDTO? {
@@ -1724,23 +1725,7 @@ struct RunDetailView: View {
                     if slot?.canDispatch == false, run.displayError != "CDP_NOT_READY" {
                         Text(RelayAPIError.operatorMessage("CDP_NOT_READY")).foregroundStyle(hub.destructive)
                     }
-                    if run.isLive, let progress = run.progress?.trimmingCharacters(in: .whitespacesAndNewlines), !progress.isEmpty {
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text("思考过程")
-                                .font(.system(size: 12, weight: .semibold))
-                                .foregroundStyle(hub.mutedForeground)
-                            Text(progress)
-                                .font(.system(size: 13))
-                                .foregroundStyle(hub.foreground)
-                                .lineLimit(3)
-                        }
-                    }
-                    Button { showChat = true } label: {
-                        Text("查看思考过程")
-                            .font(.system(size: 12))
-                            .foregroundStyle(hub.mutedForeground)
-                    }
-                    .buttonStyle(.plain)
+                    DetailThinkingBlock(folds: folds)
                     DetailReplyBlock(text: detailVisibleReply(isLive: run.isLive, finalText: run.finalText), isLive: run.isLive, height: $mdHeight, onWorkspaceFile: { filePath = $0 })
                     if let ask = run.pendingAsk {
                         AskView(runId: runId, ask: ask) { await reload() }
@@ -1866,6 +1851,14 @@ struct RunDetailView: View {
                 await reloadRun()
             }
         }
+        .task(id: "\(runId)|\(streamed?.isLive == true)") {
+            let live = streamed?.isLive == true
+            while !Task.isCancelled {
+                await reloadFolds()
+                if !live { break }
+                try? await Task.sleep(nanoseconds: 1_000_000_000)
+            }
+        }
         .onChange(of: streamed) { _, next in
             guard let next else { return }
             let local = run
@@ -1879,7 +1872,10 @@ struct RunDetailView: View {
             if session.watchingId == runId { session.watchingId = nil }
             session.clearUnreadHold(runId)
         }
-        .refreshable { await reload() }
+        .refreshable {
+            await reload()
+            await reloadFolds()
+        }
         .navigationDestination(isPresented: Binding(
             get: { filePath != nil },
             set: { if !$0 { filePath = nil } }
@@ -1998,8 +1994,32 @@ struct RunDetailView: View {
         }
     }
 
+    private func reloadFolds() async {
+        do {
+            let page = try await session.api().chat(runId: runId)
+            let pending = (run ?? streamed)?.latestPromptBody ?? ""
+            folds = detailProcessFolds(page, pending: pending)
+        } catch {
+            if isCancelledRequest(error) { return }
+        }
+    }
+
     private func reload() async {
         await reloadRun()
+    }
+}
+
+struct DetailThinkingBlock: View {
+    let folds: [ChatItemDTO]
+
+    var body: some View {
+        if !folds.isEmpty {
+            VStack(alignment: .leading, spacing: 8) {
+                ForEach(Array(folds.enumerated()), id: \.offset) { _, item in
+                    ProcessFoldRow(label: item.label ?? "思考过程", steps: item.steps ?? [])
+                }
+            }
+        }
     }
 }
 
@@ -2156,14 +2176,8 @@ struct ChatHistoryView: View {
 
     /// 有折叠列就用它。旧中台没有这一列时，退回用户句和终态正文。
     private var shownItems: [ChatItemDTO] {
-        let pending = watchedRun?.latestPromptBody ?? ""
         guard let page else { return [] }
-        if let items = page.items, !items.isEmpty || page.turns.isEmpty {
-            return chatItemsWithPending(items, pending: pending)
-        }
-        return chatTurnsWithPending(page.turns, pending: pending).map {
-            ChatItemDTO(kind: $0.role, text: $0.text, label: nil, steps: nil)
-        }
+        return chatDisplayItems(page, pending: watchedRun?.latestPromptBody ?? "")
     }
 
     private func reload() async {
