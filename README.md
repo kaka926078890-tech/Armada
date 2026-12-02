@@ -12,7 +12,7 @@ Mac 和 Windows 上新建任务（文字、文件、图片）、同一条对话�
 | --- | --- | --- |
 | 桌面 Armada.app | **0.1.0** | `desktop/src-tauri/tauri.conf.json` |
 | 扩展 armada-agent | **0.4.86** | `extension/package.json` |
-| iOS ArmadaRemote | **0.1.0** · TestFlight **53** | `mobile/ios` `MARKETING_VERSION` / `CURRENT_PROJECT_VERSION` |
+| iOS ArmadaRemote | **0.1.0** · TestFlight **54** | `mobile/ios` `MARKETING_VERSION` / `CURRENT_PROJECT_VERSION` |
 | Android | **0.1.20**（versionCode 21） | `mobile/android/app/build.gradle.kts` |
 
 每面发版都记进 [CHANGELOG.md](CHANGELOG.md)。能力下限（例如「续聊须 ≥ 0.4.19」）和当前发版号不是一回事：装包请用上表。
