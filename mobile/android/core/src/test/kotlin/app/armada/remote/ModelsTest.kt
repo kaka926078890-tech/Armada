@@ -292,6 +292,28 @@ class ModelsTest {
     }
 
     @Test
+    fun landedPromptKeepsTheRoundWhenAlertCollapsesWhitespace() {
+        val spoken = "只查 finogeeks 和 Geeksfino：\n\ngh search commits"
+        val alert = "只查 finogeeks 和 Geeksfino： gh search commits"
+        val items = listOf(
+            ChatItemDto.Line("user", spoken),
+            ChatItemDto.Process("思考过程 · run_terminal_command_v2", listOf(ChatStepDto.Thought("查提交"))),
+            ChatItemDto.Line("assistant", "共 20 笔提交"),
+        )
+        val shown = chatItemsWithPending(items, alert)
+        assertEquals(3, shown.size)
+        val round = detailCurrentRound(shown)
+        assertEquals(3, round.size)
+        assertTrue(round[1] is ChatItemDto.Process)
+        assertEquals("共 20 笔提交", (round[2] as ChatItemDto.Line).text)
+        val turns = chatTurnsWithPending(
+            listOf(ChatTurnDto("user", spoken), ChatTurnDto("assistant", "共 20 笔提交")),
+            alert,
+        )
+        assertEquals(2, turns.size)
+    }
+
+    @Test
     fun detailShouldReloadWhenLiveBecomesTerminal() {
         assertTrue(detailShouldReload(run("running", finalText = "旧"), run("completed", finalText = "新")))
         assertTrue(detailShouldReload(run("running", finalText = "旧"), run("completed", finalText = null)))

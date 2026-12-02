@@ -244,6 +244,13 @@ fun runDisplayTitle(title: String?, prompt: String, attachmentCount: Int): Strin
 
 fun flatPrompt(text: String?): String = text.orEmpty().replace(Regex("\\s+"), " ").trim()
 
+/** 和中台 `normalizePrompt` 一样：空白收成一个空格后才是同一句。 */
+fun sameOperatorSentence(a: String?, b: String?): Boolean {
+    val left = flatPrompt(a)
+    val right = flatPrompt(b)
+    return left.isNotEmpty() && left == right
+}
+
 data class CardPromptLines(val latest: String, val original: String)
 
 private val PENDING_OUTBOUND = setOf("injecting", "queued", "steered", "held")
@@ -470,12 +477,12 @@ fun followupAllowsImages(target: RunDto?): Boolean = target == null || !target.i
 /** 运行中的正文仍是上一轮。这一轮的答复要等结束后再显示。 */
 fun detailVisibleReply(isLive: Boolean, finalText: String?): String? = if (isLive) null else finalText
 
-/** 对话记录还没落库时，先把刚发出的那句补到末尾。落库后的最后一句相同就不再补。 */
+/** 对话记录还没落库时，先把刚发出的那句补到末尾。空白收折后与最后一句相同就不再补。 */
 fun chatItemsWithPending(items: List<ChatItemDto>, pending: String): List<ChatItemDto> {
     val text = pending.trim()
     if (text.isEmpty()) return items
     val lastUser = items.lastOrNull { it is ChatItemDto.Line && it.role == "user" } as? ChatItemDto.Line
-    if (lastUser?.text?.trim() == text) return items
+    if (sameOperatorSentence(lastUser?.text, text)) return items
     return items + ChatItemDto.Line("user", text)
 }
 
@@ -499,8 +506,8 @@ fun detailProcessFolds(page: ChatPageDto, pending: String): List<ChatItemDto.Pro
 fun chatTurnsWithPending(turns: List<ChatTurnDto>, pending: String): List<ChatTurnDto> {
     val text = pending.trim()
     if (text.isEmpty()) return turns
-    val lastUser = turns.lastOrNull { it.role == "user" }?.text?.trim().orEmpty()
-    if (lastUser == text) return turns
+    val lastUser = turns.lastOrNull { it.role == "user" }?.text
+    if (sameOperatorSentence(lastUser, text)) return turns
     return turns + ChatTurnDto("user", text)
 }
 

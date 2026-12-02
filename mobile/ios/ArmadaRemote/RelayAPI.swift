@@ -245,6 +245,13 @@ func flatPrompt(_ text: String) -> String {
         .trimmingCharacters(in: .whitespacesAndNewlines)
 }
 
+/// 和中台 `normalizePrompt` 一样：空白收成一个空格后才是同一句。
+func sameOperatorSentence(_ a: String?, _ b: String?) -> Bool {
+    let left = flatPrompt(a ?? "")
+    let right = flatPrompt(b ?? "")
+    return !left.isEmpty && left == right
+}
+
 struct RunDTO: Decodable, Identifiable, Hashable {
     var runId: String
     var machineId: String
@@ -530,13 +537,12 @@ func detailVisibleReply(isLive: Bool, finalText: String?) -> String? {
     isLive ? nil : finalText
 }
 
-/// 对话记录还没落库时，先把刚发出的那句补到末尾。与 Android `chatTurnsWithPending` 对齐。
+/// 对话记录还没落库时，先把刚发出的那句补到末尾。空白收折后与最后一句相同就不再补。
 func chatItemsWithPending(_ items: [ChatItemDTO], pending: String) -> [ChatItemDTO] {
     let text = pending.trimmingCharacters(in: .whitespacesAndNewlines)
     if text.isEmpty { return items }
-    let lastUser = items.last { $0.kind == "user" }?.text?
-        .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-    if lastUser == text { return items }
+    let lastUser = items.last { $0.kind == "user" }?.text
+    if sameOperatorSentence(lastUser, text) { return items }
     return items + [ChatItemDTO(kind: "user", text: text, label: nil, steps: nil)]
 }
 
@@ -567,8 +573,7 @@ func chatTurnsWithPending(_ turns: [ChatTurnDTO], pending: String) -> [ChatTurnD
     let text = pending.trimmingCharacters(in: .whitespacesAndNewlines)
     if text.isEmpty { return turns }
     let lastUser = turns.last { $0.role == "user" }?.text
-        .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-    if lastUser == text { return turns }
+    if sameOperatorSentence(lastUser, text) { return turns }
     return turns + [ChatTurnDTO(role: "user", text: text)]
 }
 
