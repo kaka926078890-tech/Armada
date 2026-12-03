@@ -13,8 +13,12 @@ internal static class ArmadaWinMain
     const uint KeyUp = 0x0002;
     const uint KeyEventUnicode = 0x0004;
 
+    const uint GaRoot = 2;
+
     [DllImport("user32.dll")]
     static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")]
+    static extern IntPtr GetAncestor(IntPtr hwnd, uint gaFlags);
     [DllImport("user32.dll")]
     static extern bool SetForegroundWindow(IntPtr hWnd);
     [DllImport("user32.dll")]
@@ -130,9 +134,17 @@ internal static class ArmadaWinMain
         if (sent != (uint)keys.Length) throw new InvalidOperationException("SEND");
     }
 
+    // A Chromium page child is the foreground hwnd while this frame is the visible Cursor window.
+    static bool IsCursorWindow(IntPtr fg, IntPtr hwnd)
+    {
+        if (hwnd == IntPtr.Zero || fg == IntPtr.Zero) return false;
+        if (fg == hwnd) return true;
+        return GetAncestor(fg, GaRoot) == hwnd;
+    }
+
     static bool IsForeground(IntPtr hwnd)
     {
-        return hwnd != IntPtr.Zero && GetForegroundWindow() == hwnd;
+        return IsCursorWindow(GetForegroundWindow(), hwnd);
     }
 
     static int ParentPid(int pid)
@@ -156,17 +168,29 @@ internal static class ArmadaWinMain
     static bool Focus(IntPtr hwnd)
     {
         if (hwnd == IntPtr.Zero) return false;
+        if (IsForeground(hwnd)) return true;
         IntPtr fg = GetForegroundWindow();
-        if (fg == hwnd) return true;
         uint unused;
         uint fgThread = GetWindowThreadProcessId(fg, out unused);
         uint me = GetCurrentThreadId();
         bool attached = fgThread != 0 && fgThread != me && AttachThreadInput(me, fgThread, true);
-        ShowWindow(hwnd, 9);
-        SetForegroundWindow(hwnd);
-        if (attached) AttachThreadInput(me, fgThread, false);
-        Thread.Sleep(80);
-        return GetForegroundWindow() == hwnd;
+        try
+        {
+            ShowWindow(hwnd, 9);
+            SetForegroundWindow(hwnd);
+            // Stay on the foreground thread until the switch is visible.
+            // Detach-then-80ms returned FOCUS while activation landed later.
+            for (int i = 0; i < 10; i++)
+            {
+                Thread.Sleep(100);
+                if (IsForeground(hwnd)) return true;
+            }
+            return false;
+        }
+        finally
+        {
+            if (attached) AttachThreadInput(me, fgThread, false);
+        }
     }
 
     static void SendToken(string token)

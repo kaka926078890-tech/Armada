@@ -30,7 +30,13 @@ describe("windows composer keys", () => {
     const program = readFileSync(join(import.meta.dir, "../../hooks/armada-win.cs"), "utf8");
     expect(program).toContain("SendInput");
     expect(program).toContain("AttachThreadInput");
+    expect(program).toContain("GetAncestor");
     expect(program).toContain("IsForeground");
+    expect(program).not.toContain("Thread.Sleep(80)");
+    const wait = program.indexOf("Thread.Sleep(100)");
+    const detach = program.indexOf("AttachThreadInput(me, fgThread, false)");
+    expect(wait).toBeGreaterThan(0);
+    expect(detach).toBeGreaterThan(wait);
     expect(program).toContain("ParentPid");
     expect(program).toContain("SetClipboardImage");
     expect(program).toContain("\"SA\"");
