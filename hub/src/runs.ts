@@ -23,7 +23,7 @@ import { workspacePathIn } from "../../extension/src/workspacePath";
 import { BIND_TIMEOUT_MS, WINDOWS_BIND_TIMEOUT_MS } from "../../extension/src/transcriptBind";
 import { collisionKey, hasImageMarkers, stripImageMarkers } from "../../extension/src/imageMarkers";
 import { BlobStore, parseAttachmentIds, type BlobMeta } from "./blobs";
-import { appendRetired, decideArm, decideStop, parseRetiredIds, isWindowsMachineOs, genOf, stopFromCursorSessionEnd, isResumeStallError } from "./generationOwnership";
+import { appendRetired, decideArm, decideStop, parseRetiredIds, retiredAfterRearm, isWindowsMachineOs, genOf, stopFromCursorSessionEnd, isResumeStallError } from "./generationOwnership";
 import { parsePendingAsk, continueAllowed, optionInAsk, isPlanAsk, mergePendingAskRecord, ASK_TEXT_MAX, ASK_SUBMIT_TIMEOUT_MS } from "./pendingAsk";
 import {
   OUTBOUND_LIMIT, QUEUE_DRAIN_MS, hookSubmitPrompt, isCursorProtocolUser, operatorAlertPrompt, queueModeOf, statusUserPrompt,
@@ -1002,25 +1002,46 @@ export class RunService {
     this.persistGeneration(runId, null, retired);
   }
 
+  /**
+   * Hub gen minted because live was empty, and the generation it replaced has not stopped.
+   * A composer BSP of that still-open id may take live back. A gen that already stopped stays retired.
+   */
+  private liveUnseenForArm(runId: string, live: string | null, retired: string[]): boolean {
+    if (!live) return false;
+    const last = retired[retired.length - 1];
+    if (!last || last === live) return false;
+    const seen = this.db.query(
+      `SELECT 1 AS n FROM run_events WHERE run_id=?1 AND json_extract(payload, '$.generation_id')=?2 LIMIT 1`,
+    ).get(runId, live) as { n: number } | null;
+    if (seen) return false;
+    const stopped = this.db.query(
+      `SELECT 1 AS n FROM run_events WHERE run_id=?1 AND hook_event_name='stop'
+       AND json_extract(payload, '$.generation_id')=?2 LIMIT 1`,
+    ).get(runId, last) as { n: number } | null;
+    return !stopped;
+  }
+
   tryArmLiveGeneration(runId: string, hookEventName: string | null, payload: any, eventCid: unknown): void {
     const run = this.get(runId);
     if (!run || isStatus(run.status, TERMINAL_STATUSES)) return;
     const retired = this.retiredState(run);
+    const live = run.live_generation_id ?? null;
     const d = decideArm({
       hookEventName,
       generationId: payload?.generation_id,
       eventCid,
       runConversationId: run.conversation_id,
-      liveGenerationId: run.live_generation_id ?? null,
+      liveGenerationId: live,
       retired,
+      liveUnseen: this.liveUnseenForArm(runId, live, retired),
     });
     if (d.action === "arm") {
-      this.persistGeneration(runId, d.gen, retired);
+      this.persistGeneration(runId, d.gen, retired.filter((id) => id !== d.gen));
       this.audit("hub", "GEN_ARMED", runId, { generation_id: d.gen });
       return;
     }
     if (d.action === "rearm") {
-      this.persistGeneration(runId, d.gen, appendRetired(retired, d.retire));
+      this.persistGeneration(runId, d.gen, retiredAfterRearm(retired, d.gen, d.retire));
       this.audit("hub", "GEN_ARMED", runId, { generation_id: d.gen, retired: d.retire });
       return;
     }
@@ -1108,13 +1129,16 @@ export class RunService {
     if (raw.includes("<system_notification>") && !raw.includes("<user_query>")) return false;
     const prompt = hookSubmitPrompt(payload);
     if (prompt && isCursorProtocolUser(prompt)) return false;
+    const retired = this.retiredState(run);
+    const live = run.live_generation_id ?? null;
     const d = decideArm({
       hookEventName,
       generationId: payload?.generation_id,
       eventCid,
       runConversationId: run.conversation_id,
-      liveGenerationId: run.live_generation_id ?? null,
-      retired: this.retiredState(run),
+      liveGenerationId: live,
+      retired,
+      liveUnseen: this.liveUnseenForArm(runId, live, retired),
     });
     if (d.action !== "arm" && d.action !== "rearm") return false;
     this.setStatus(runId, "running", { ended_at: null, end_reason: null, started_at: Date.now() }, "extension");

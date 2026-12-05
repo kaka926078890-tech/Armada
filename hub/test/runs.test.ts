@@ -2605,6 +2605,102 @@ describe("silent running sweep", () => {
     ws.close();
   });
 
+  test("NO_ACTIVITY retry yields the still-open composer generation so its stop completes (r-72d5465a)", async () => {
+    const A = "685b222e-905e-42ad-966e-3cad0d5c4eea";
+    const cid = "95a98d87-a707-4fd0-a419-846846b917db";
+    const { ws, inbound, api } = await startWithExt();
+    const r = await api("/api/runs", { method: "POST", body: JSON.stringify({ machineId: "m-1", workspaceRoot: "/ws/a", prompt: "看万悟" }) });
+    const { run } = await r.json() as any;
+    const t0 = Date.now();
+    ws.send(JSON.stringify({ type: "run.ack", runId: run.id, status: "accepted" }));
+    ws.send(JSON.stringify({ type: "run.bound", runId: run.id, conversationId: cid, promptMatch: true }));
+    ws.send(JSON.stringify({
+      type: "run.event", runId: run.id, source: "hook", hookEventName: "beforeSubmitPrompt",
+      payload: { prompt: "看万悟", conversation_id: cid, generation_id: A },
+      ts: t0, seq: 1,
+    }));
+    await new Promise((r2) => setTimeout(r2, 120));
+    hub!.runs.sweepTimeouts(t0 + SILENT_RUNNING_MS + 1_000);
+    const quiet = (await (await api(`/api/runs/${run.id}`)).json()) as any;
+    expect(quiet.status).toBe("unknown");
+    expect(quiet.end_reason).toBe("NO_ACTIVITY");
+    inbound.length = 0;
+    const retry = await api(`/api/runs/${run.id}/retry`, { method: "POST" });
+    expect(retry.status).toBe(200);
+    await new Promise((r2) => setTimeout(r2, 80));
+    const follow = inbound.find((m) => m.type === "run.followup");
+    const hubGen = follow?.generation_id as string;
+    expect(typeof hubGen).toBe("string");
+    expect(hubGen).not.toBe(A);
+    ws.send(JSON.stringify({
+      type: "run.event", runId: run.id, source: "hook", hookEventName: "beforeSubmitPrompt",
+      payload: { prompt: "看万悟", conversation_id: cid, generation_id: A },
+      ts: t0 + SILENT_RUNNING_MS + 2_000, seq: 2,
+    }));
+    await new Promise((r2) => setTimeout(r2, 80));
+    const yielded = (await (await api(`/api/runs/${run.id}`)).json()) as any;
+    expect(yielded.live_generation_id).toBe(A);
+    const retired = JSON.parse(yielded.retired_generation_ids) as string[];
+    expect(retired).toContain(hubGen);
+    expect(retired).not.toContain(A);
+    ws.send(JSON.stringify({
+      type: "run.event", runId: run.id, source: "hook", hookEventName: "stop",
+      payload: { status: "completed", conversation_id: cid, generation_id: A },
+      ts: t0 + SILENT_RUNNING_MS + 3_000, seq: 3,
+    }));
+    await new Promise((r2) => setTimeout(r2, 80));
+    const done = (await (await api(`/api/runs/${run.id}`)).json()) as any;
+    expect(done.status).toBe("completed");
+    expect(done.end_reason).toBe("completed");
+    ws.close();
+  });
+
+  test("a completed generation stays retired when its BSP arrives after the hub followup gen", async () => {
+    const A = "e1c10295-b88f-4580-ae6a-320f2b7e70a5";
+    const { ws, inbound, api } = await startWithExt();
+    const r = await api("/api/runs", { method: "POST", body: JSON.stringify({ machineId: "m-1", workspaceRoot: "/ws/a", prompt: "hello" }) });
+    const { run } = await r.json() as any;
+    ws.send(JSON.stringify({ type: "run.ack", runId: run.id, status: "accepted" }));
+    ws.send(JSON.stringify({ type: "run.bound", runId: run.id, conversationId: "cid-1", promptMatch: true }));
+    ws.send(JSON.stringify({
+      type: "run.event", runId: run.id, source: "hook", hookEventName: "beforeSubmitPrompt",
+      payload: { prompt: "hello", conversation_id: "cid-1", generation_id: A },
+      ts: Date.now(), seq: 1,
+    }));
+    ws.send(JSON.stringify({
+      type: "run.event", runId: run.id, source: "hook", hookEventName: "stop",
+      payload: { status: "completed", conversation_id: "cid-1", generation_id: A },
+      ts: Date.now(), seq: 2,
+    }));
+    await new Promise((r2) => setTimeout(r2, 80));
+    expect(((await (await api(`/api/runs/${run.id}`)).json()) as any).status).toBe("completed");
+    inbound.length = 0;
+    const f = await api(`/api/runs/${run.id}/followup`, { method: "POST", body: JSON.stringify({ prompt: "下一轮" }) });
+    expect(f.status).toBe(200);
+    await new Promise((r2) => setTimeout(r2, 80));
+    const hubGen = inbound.find((m) => m.type === "run.followup")?.generation_id as string;
+    expect(typeof hubGen).toBe("string");
+    ws.send(JSON.stringify({ type: "run.ack", runId: run.id, status: "accepted" }));
+    ws.send(JSON.stringify({ type: "run.bound", runId: run.id, conversationId: "cid-1", promptMatch: true }));
+    ws.send(JSON.stringify({
+      type: "run.event", runId: run.id, source: "hook", hookEventName: "beforeSubmitPrompt",
+      payload: { prompt: "hello", conversation_id: "cid-1", generation_id: A },
+      ts: Date.now(), seq: 3,
+    }));
+    await new Promise((r2) => setTimeout(r2, 80));
+    const held = (await (await api(`/api/runs/${run.id}`)).json()) as any;
+    expect(held.live_generation_id).toBe(hubGen);
+    expect(JSON.parse(held.retired_generation_ids) as string[]).toContain(A);
+    ws.send(JSON.stringify({
+      type: "run.event", runId: run.id, source: "hook", hookEventName: "stop",
+      payload: { status: "completed", conversation_id: "cid-1", generation_id: hubGen },
+      ts: Date.now(), seq: 4,
+    }));
+    await new Promise((r2) => setTimeout(r2, 80));
+    expect(((await (await api(`/api/runs/${run.id}`)).json()) as any).status).toBe("completed");
+    ws.close();
+  });
+
   test("a finished tool then several quiet minutes still becomes unknown", async () => {
     const { ws, api } = await startWithExt();
     const r = await api("/api/runs", { method: "POST", body: JSON.stringify({ machineId: "m-1", workspaceRoot: "/ws/a", prompt: "查完" }) });

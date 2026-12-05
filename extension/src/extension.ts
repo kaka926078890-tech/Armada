@@ -46,7 +46,7 @@ import { TranscriptDirWatcher, debounceLeading, watchTranscriptDir, watchFileSiz
 import { createExtSeq } from "./extSeq";
 import { hubRunsNeedingTranscriptFollow, shouldArmFollowupStopOnAdopt } from "./adoptRuns";
 import { noteRunReopened } from "./runCancel";
-import { noteOwnerBsp, clearGeneration, synthesizedStopPayload, noteHubGeneration, onFollowupBindGeneration } from "./generationStamp";
+import { noteOwnerBsp, clearGeneration, synthesizedStopPayload, noteHubGeneration, noteGenerationClosed, onFollowupBindGeneration } from "./generationStamp";
 import { parseAskInspect, askPollMany, askQuestionsKey, coalesceAskInspect, isAskUnknown, ASK_MISS_LIMIT } from "./askDetect";
 import { closeAskReader, mergeVisibleAndStoredAsks, readStoredAsks } from "./askStore";
 import { createWindowsComposerFeed, openWindowsComposerDb } from "./windowsComposerFeed";
@@ -182,6 +182,7 @@ export function activate(context: vscode.ExtensionContext): void {
     const owner = boundRuns.get(runId);
     const stamped = synthesizedStopPayload(stop, lastGenerationId.get(runId), owner?.conversationId);
     if (!stamped.ok) return;
+    noteGenerationClosed(lastGenerationId, runId, lastGenerationId.get(runId));
     stopSent.add(runId);
     lastStopAt = Date.now();
     core.enqueue({
@@ -646,6 +647,7 @@ export function activate(context: vscode.ExtensionContext): void {
         noteOwnerBsp(lastGenerationId, runId, ev.hook, ev.raw as any, boundRuns.get(runId)?.conversationId);
       }
       if (ev.hook === "stop" && runId) {
+        noteGenerationClosed(lastGenerationId, runId, (ev.raw as { generation_id?: unknown })?.generation_id);
         askLastByRun.delete(runId);
         // 绝不 unfollow：owner-cid stop 之后 background Task 仍往同一 jsonl 写。
         // Tail lifetime is the cid bind, not the first owner stop.

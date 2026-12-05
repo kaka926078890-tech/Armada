@@ -89,6 +89,32 @@ describe("decideArm", () => {
     expect(d.action).toBe("skip");
     expect(d).toMatchObject({ reason: "sidecar_gen" });
   });
+
+  // r-72d5465a: NO_ACTIVITY retired 685b222e, retry minted unseen hub gen 9aa089e6.
+  // Composer kept 685b222e. Stop of that id was STOP_GEN_RETIRED and the card stayed running.
+  const OPEN = "685b222e-905e-42ad-966e-3cad0d5c4eea";
+  const HUB = "9aa089e6-be36-4c7c-837b-2bc698ba82f9";
+  const OWNER = "95a98d87-a707-4fd0-a419-846846b917db";
+  const reclaim = {
+    hookEventName: "beforeSubmitPrompt" as const,
+    generationId: OPEN,
+    eventCid: OWNER,
+    runConversationId: OWNER,
+    liveGenerationId: HUB,
+    retired: [OPEN],
+    liveUnseen: true,
+  };
+  test("r-72d5465a: unseen hub gen yields the still-open composer generation", () => {
+    expect(decideArm(reclaim)).toEqual({ action: "rearm", gen: OPEN, retire: HUB });
+    expect(decideArm({ ...reclaim, hookEventName: "preToolUse" })).toEqual({
+      action: "rearm", gen: OPEN, retire: HUB,
+    });
+  });
+  test("unseen hub gen does not yield an older retired id or a seen live gen", () => {
+    expect(decideArm({ ...reclaim, generationId: "older-gen", retired: ["older-gen", OPEN] }).action).toBe("skip");
+    expect(decideArm({ ...reclaim, liveUnseen: false })).toMatchObject({ action: "skip", reason: "retired" });
+    expect(decideArm({ ...reclaim, hookEventName: "afterAgentThought" }).action).toBe("skip");
+  });
 });
 
 describe("decideStop", () => {

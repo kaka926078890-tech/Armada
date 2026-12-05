@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { noteOwnerBsp, clearGeneration, synthesizedStopPayload, noteHubGeneration, onFollowupBindGeneration } from "../src/generationStamp";
+import { noteOwnerBsp, clearGeneration, synthesizedStopPayload, noteHubGeneration, noteGenerationClosed, onFollowupBindGeneration } from "../src/generationStamp";
 import * as stamp from "../src/generationStamp";
 
 describe("generationStamp", () => {
@@ -58,6 +58,30 @@ describe("generationStamp", () => {
   // open child jsonl; Cursor protocol-resumed with UUID preToolUse 02037258
   // then b89b8455. jsonl turn_ended synth still stamped the retired BSP gen
   // → hub STOP_GEN_RETIRED, card stuck 运行中.
+  test("r-72d5465a: BSP of the still-open composer gen reclaims an unseen hub stamp", () => {
+    const A = "685b222e-905e-42ad-966e-3cad0d5c4eea";
+    const B = "9aa089e6-be36-4c7c-837b-2bc698ba82f9";
+    const cid = "95a98d87-a707-4fd0-a419-846846b917db";
+    const m = new Map<string, string>();
+    noteOwnerBsp(m, "r1", "beforeSubmitPrompt", { generation_id: A, conversation_id: cid }, cid);
+    noteHubGeneration(m, "r1", B);
+    expect(m.get("r1")).toBe(B);
+    noteOwnerBsp(m, "r1", "beforeSubmitPrompt", { generation_id: A, conversation_id: cid }, cid);
+    expect(synthesizedStopPayload({ status: "completed" }, m.get("r1"), cid)).toEqual({
+      ok: true,
+      payload: { status: "completed", generation_id: A, conversation_id: cid },
+    });
+  });
+  test("a composer gen closed by stop is not reclaimed after the hub followup gen", () => {
+    const A = "e1c10295-b88f-4580-ae6a-320f2b7e70a5";
+    const cid = "cid-1";
+    const m = new Map<string, string>();
+    noteOwnerBsp(m, "r1", "beforeSubmitPrompt", { generation_id: A, conversation_id: cid }, cid);
+    noteGenerationClosed(m, "r1", A);
+    noteHubGeneration(m, "r1", "hub-follow");
+    noteOwnerBsp(m, "r1", "beforeSubmitPrompt", { generation_id: A, conversation_id: cid }, cid);
+    expect(m.get("r1")).toBe("hub-follow");
+  });
   test("owner-cid UUID preToolUse updates stamp so synth stop covers live gen", () => {
     const G1 = "b855863b-cbb8-4c00-a0ba-23b6c69ddcf0";
     const G2 = "02037258-5b49-44c1-9d40-30205dc9d3c4";
