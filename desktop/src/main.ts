@@ -27,7 +27,9 @@ import {
   recreateFleetCopy,
   restoreDecisionNotice,
   restoreHubCopy,
+  decideSavedRemoteBoard,
   isLocalOwnedBoard,
+  unreachableBoardCopy,
   ownedRestoreStillCurrent,
   newPlaceholderToken,
   selectShareCandidate,
@@ -582,7 +584,15 @@ window.addEventListener("DOMContentLoaded", () => {
     if (canCreate && (!lastBoard || isLocalOwnedBoard(lastBoard.origin))) {
       void restoreOwnedHub();
     } else if (lastBoard) {
-      openBoard(lastBoard.origin, lastBoard.token);
+      const saved = lastBoard;
+      if (!isLocalOwnedBoard(saved.origin)) {
+        const portOpen = await invoke<boolean>("hub_port_open", { origin: saved.origin }).catch(() => false);
+        if (decideSavedRemoteBoard(portOpen) === "landing") {
+          setErr(unreachableBoardCopy(saved.origin));
+          return;
+        }
+      }
+      openBoard(saved.origin, saved.token);
     }
   })();
   startHubWatchdog();

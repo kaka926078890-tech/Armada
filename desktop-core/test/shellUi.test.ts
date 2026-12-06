@@ -11,6 +11,8 @@ import {
   joinButtonLabel,
   decideBoardReopen,
   decideNeedToken,
+  decideSavedRemoteBoard,
+  unreachableBoardCopy,
   firstArmadaJoinUri,
   isLocalOwnedBoard,
   ownedRestoreStillCurrent,
@@ -185,6 +187,25 @@ describe("decideNeedToken", () => {
     expect(decideNeedToken({ hasSession: true, reopenCount: 2, lastAt: 9000, now: 20000 })).toBe("restore-hub");
     expect(restoreHubCopy()).toMatch(/恢复/);
     expect(restoreHubCopy()).not.toMatch(/重新创建/);
+  });
+
+  test("a saved remote hub that is down stays on the landing instead of a blank board", () => {
+    expect(decideSavedRemoteBoard(false)).toBe("landing");
+    expect(decideSavedRemoteBoard(true)).toBe("open");
+    const copy = unreachableBoardCopy("192.168.31.103:7380");
+    expect(copy).toContain("192.168.31.103:7380");
+    expect(copy).toMatch(/重新创建或加入/);
+  });
+
+  test("desktop shell probes a saved remote hub before opening its board", () => {
+    const main = readFileSync(join(import.meta.dir, "../../desktop/src/main.ts"), "utf8");
+    expect(main).toContain("hub_port_open");
+    expect(main).toContain("decideSavedRemoteBoard(portOpen)");
+    expect(main).toContain("unreachableBoardCopy(saved.origin)");
+    const probeAt = main.indexOf("decideSavedRemoteBoard(portOpen)");
+    const openAt = main.indexOf("openBoard(saved.origin, saved.token)");
+    expect(probeAt).toBeGreaterThan(-1);
+    expect(openAt).toBeGreaterThan(probeAt);
   });
 
   test("only the owned hub port owns the sidecar", () => {

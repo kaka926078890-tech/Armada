@@ -337,6 +337,19 @@ fn list_ifaces() -> Vec<(String, String)> {
     }
 }
 
+pub fn split_hub_origin(origin: &str) -> Option<(String, u16)> {
+    let origin = origin.trim();
+    let (host, port) = origin.rsplit_once(':')?;
+    if host.is_empty() {
+        return None;
+    }
+    let port: u16 = port.parse().ok()?;
+    if port == 0 {
+        return None;
+    }
+    Some((host.to_string(), port))
+}
+
 pub fn tcp_open(host: &str, port: u16, timeout: Duration) -> bool {
     let addr = format!("{host}:{port}");
     let Ok(mut addrs) = addr.to_socket_addrs() else {
@@ -894,6 +907,14 @@ pub fn create_fleet(app: tauri::AppHandle, state: tauri::State<'_, HubState>, di
 }
 
 #[tauri::command]
+pub fn hub_port_open(origin: String) -> bool {
+    let Some((host, port)) = split_hub_origin(&origin) else {
+        return false;
+    };
+    tcp_open(&host, port, Duration::from_secs(3))
+}
+
+#[tauri::command]
 pub fn ensure_owned_hub(app: tauri::AppHandle, state: tauri::State<'_, HubState>) -> Result<CreateFleetResult, String> {
     #[cfg(not(target_os = "macos"))]
     {
@@ -1164,6 +1185,18 @@ mod tests {
             decide_occupancy(false, true, None, Auth::Skipped),
             OccupancyAction::BlockBusy
         );
+    }
+
+    #[test]
+    fn split_hub_origin_keeps_host_and_port() {
+        assert_eq!(
+            split_hub_origin("192.168.31.103:7380"),
+            Some(("192.168.31.103".into(), 7380))
+        );
+        assert_eq!(split_hub_origin("  localhost:7380  "), Some(("localhost".into(), 7380)));
+        assert_eq!(split_hub_origin("192.168.31.103"), None);
+        assert_eq!(split_hub_origin("192.168.31.103:0"), None);
+        assert_eq!(split_hub_origin(":7380"), None);
     }
 
     #[test]

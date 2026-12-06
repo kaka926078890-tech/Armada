@@ -24,6 +24,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             hub::create_fleet,
             hub::ensure_owned_hub,
+            hub::hub_port_open,
             hub::join_fleet,
             desktop_join::start_desktop_join,
             desktop_join::restore_desktop_join,

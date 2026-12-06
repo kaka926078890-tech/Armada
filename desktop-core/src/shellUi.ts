@@ -123,6 +123,18 @@ export function isLocalOwnedBoard(origin: string): boolean {
   return host === "127.0.0.1:7380" || host === "localhost:7380";
 }
 
+export type SavedRemoteBoard = "open" | "landing";
+
+/** A remembered remote hub is shown only when its port accepts a connection. */
+export function decideSavedRemoteBoard(portOpen: boolean): SavedRemoteBoard {
+  return portOpen ? "open" : "landing";
+}
+
+export function unreachableBoardCopy(origin: string): string {
+  const host = origin.trim() || "未知地址";
+  return `中台连不上（${host}）。请重新创建或加入舰队。`;
+}
+
 /** An owned-hub restore that started before a relay join must not open 7380 afterwards. */
 export function ownedRestoreStillCurrent(started: number, current: number): boolean {
   return started === current;
