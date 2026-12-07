@@ -331,9 +331,6 @@ enum MarkdownBlocks {
     static let quoteBar: CGFloat = 2
     static let quotePad: CGFloat = 12
     static let inlineCodeSize: CGFloat = 12
-    static let inlineCodePadV: CGFloat = 1
-    static let inlineCodePadH: CGFloat = 4
-    static let inlineCodeRadius: CGFloat = 4
     static let fencePad: CGFloat = 10
     static let fenceRadius: CGFloat = 6
     static let fenceSize: CGFloat = 12
@@ -384,6 +381,27 @@ enum MarkdownBlocks {
     struct TableColumnLayout {
         let widths: [CGFloat]
         let horizontalScroll: Bool
+    }
+
+    /// Widest piece `.byCharWrapping` will not break. An ASCII word stays whole.
+    /// CJK and punctuation break, so a Chinese sentence is not one column minimum.
+    static func tableUnbreakableSample(_ token: String) -> String {
+        var word = ""
+        var longest = ""
+        func consider(_ s: String) {
+            if s.count > longest.count { longest = s }
+        }
+        for ch in token {
+            if ch.isASCII, ch.isLetter || ch.isNumber {
+                word.append(ch)
+            } else {
+                consider(word)
+                word = ""
+                consider(String(ch))
+            }
+        }
+        consider(word)
+        return longest.isEmpty ? " " : longest
     }
 
     static func tableColumnLayout(preferredWidths: [CGFloat], minWidths: [CGFloat], available: CGFloat) -> TableColumnLayout {
@@ -800,7 +818,11 @@ struct MarkdownInlineText: View {
                 piece.font = Font(markdownUIFont(size: size, weight: weight, italic: true))
                 piece.foregroundColor = color
             case .code(let t):
-                piece = AttributedString(NSAttributedString(attachment: markdownCodeChip(text: t, scale: scale, codeBg: codeBg, codeFg: codeFg)))
+                // SwiftUI Text drops NSTextAttachment, so an image chip renders as nothing.
+                piece = AttributedString(t)
+                piece.font = Font(markdownUIFont(size: MarkdownBlocks.inlineCodeSize * scale, weight: .regular, mono: true))
+                piece.foregroundColor = codeFg
+                piece.backgroundColor = codeBg
             case .link(let label, let href):
                 piece = AttributedString(label)
                 piece.font = Font(markdownUIFont(size: size, weight: weight))
@@ -848,7 +870,7 @@ struct NativeMarkdownTable: View {
             func longest(_ spans: [MdInline], bold: Bool) -> CGFloat {
                 let tokens = MarkdownBlocks.plainText(spans).split(whereSeparator: \.isWhitespace).map(String.init)
                 let parts = tokens.isEmpty ? [" "] : tokens
-                return parts.map { measure($0, size: fontSize, bold: bold) }.max() ?? 0
+                return parts.map { measure(MarkdownBlocks.tableUnbreakableSample($0), size: fontSize, bold: bold) }.max() ?? 0
             }
             let headMin = c < head.count ? longest(head[c], bold: true) : 0
             let bodyMin = rows.map { row in c < row.count ? longest(row[c], bold: false) : 0 }.max() ?? 0
@@ -860,6 +882,7 @@ struct NativeMarkdownTable: View {
             available: MarkdownBlocks.tableContentAvailable(available, columnCount: cols)
         )
         let gridWidth = MarkdownBlocks.tableGridWidth(layout.widths)
+        let bounded = available > 0 ? available : gridWidth
         let grid = VStack(alignment: .leading, spacing: 0) {
             gridRow(cells(head, cols: cols), widths: layout.widths, header: true)
             ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
@@ -869,21 +892,29 @@ struct NativeMarkdownTable: View {
         }
         .padding(MarkdownBlocks.tableBorder)
         .overlay(Rectangle().stroke(border, lineWidth: MarkdownBlocks.tableBorder))
-        .frame(width: layout.horizontalScroll ? gridWidth : (available > 0 ? available : gridWidth), alignment: .leading)
+        .frame(width: layout.horizontalScroll ? gridWidth : bounded, alignment: .leading)
 
-        Group {
-            if layout.horizontalScroll {
-                ScrollView(.horizontal, showsIndicators: true) { grid }
-            } else {
-                grid
+        ZStack(alignment: .topLeading) {
+            Color.clear
+                .frame(maxWidth: .infinity)
+                .frame(height: 0)
+                .background(
+                    GeometryReader { g in
+                        Color.clear.preference(key: TableWidthKey.self, value: g.size.width)
+                    }
+                )
+            if available > 0 {
+                Group {
+                    if layout.horizontalScroll {
+                        ScrollView(.horizontal, showsIndicators: true) { grid }
+                            .frame(width: bounded)
+                    } else {
+                        grid
+                    }
+                }
             }
         }
-
-        .background(
-            GeometryReader { g in
-                Color.clear.preference(key: TableWidthKey.self, value: g.size.width)
-            }
-        )
+        .frame(maxWidth: .infinity, alignment: .leading)
         .onPreferenceChange(TableWidthKey.self) { w in
             if w > 0, abs(w - available) > 0.5 { available = w }
         }
@@ -977,26 +1008,6 @@ private func markdownUIFont(size: CGFloat, weight: Font.Weight, italic: Bool = f
         return UIFont(descriptor: desc, size: size)
     }
     return base
-}
-
-private func markdownCodeChip(text: String, scale: CGFloat, codeBg: Color, codeFg: Color) -> NSTextAttachment {
-    let font = UIFont.monospacedSystemFont(ofSize: MarkdownBlocks.inlineCodeSize * scale, weight: .regular)
-    let padH = MarkdownBlocks.inlineCodePadH
-    let padV = MarkdownBlocks.inlineCodePadV
-    let textSize = (text as NSString).size(withAttributes: [.font: font])
-    let size = CGSize(width: ceil(textSize.width + padH * 2), height: ceil(textSize.height + padV * 2))
-    let image = UIGraphicsImageRenderer(size: size).image { _ in
-        UIColor(codeBg).setFill()
-        UIBezierPath(roundedRect: CGRect(origin: .zero, size: size), cornerRadius: MarkdownBlocks.inlineCodeRadius).fill()
-        (text as NSString).draw(
-            in: CGRect(x: padH, y: padV, width: textSize.width, height: textSize.height),
-            withAttributes: [.font: font, .foregroundColor: UIColor(codeFg)]
-        )
-    }
-    let attachment = NSTextAttachment()
-    attachment.image = image
-    attachment.bounds = CGRect(x: 0, y: (font.capHeight - size.height) / 2, width: size.width, height: size.height)
-    return attachment
 }
 
 extension Color {

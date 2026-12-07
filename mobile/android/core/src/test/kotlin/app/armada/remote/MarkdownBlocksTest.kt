@@ -188,6 +188,13 @@ class MarkdownBlocksTest {
     }
 
     @Test
+    fun tableMinWidthBreaksCjkButKeepsAsciiWords() {
+        assertEquals("Windows", MarkdownBlocks.tableUnbreakableSample("Windows「点击助理会不停新建对话」"))
+        assertEquals("17", MarkdownBlocks.tableUnbreakableSample("17:42"))
+        assertEquals("chatGenerationUUID", MarkdownBlocks.tableUnbreakableSample("chatGenerationUUID"))
+    }
+
+    @Test
     fun tableColumnsAlignStretchOrScrollWithoutDoublingBorders() {
         assertTrue(MarkdownBlocks.TABLE_BORDER_COLLAPSE)
         assertEquals(4f, MarkdownBlocks.TABLE_CELL_PAD_V)

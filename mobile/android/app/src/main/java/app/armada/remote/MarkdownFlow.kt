@@ -343,7 +343,8 @@ fun NativeTable(table: MdBlock.Table, colors: MarkdownColors, onWorkspaceFile: (
             val tokens = MarkdownBlocks.plainText(spans).split(Regex("\\s+")).filter { it.isNotEmpty() }
             val parts = tokens.ifEmpty { listOf(" ") }
             return parts.maxOf {
-                with(density) { measurer.measure(it, style, softWrap = false, maxLines = 1).size.width.toDp().value }
+                val sample = MarkdownBlocks.tableUnbreakableSample(it)
+                with(density) { measurer.measure(sample, style, softWrap = false, maxLines = 1).size.width.toDp().value }
             }
         }
         val pad = MarkdownBlocks.TABLE_CELL_PAD_H * 2f

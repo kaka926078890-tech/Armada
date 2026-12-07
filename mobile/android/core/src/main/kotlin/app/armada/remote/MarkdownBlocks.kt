@@ -399,6 +399,29 @@ object MarkdownBlocks {
     )
 
     /**
+     * Widest piece a character-wrapping line will not break. An ASCII word stays whole.
+     * CJK and punctuation break, so a Chinese sentence is not one column minimum.
+     */
+    fun tableUnbreakableSample(token: String): String {
+        var word = ""
+        var longest = ""
+        fun consider(s: String) {
+            if (s.length > longest.length) longest = s
+        }
+        for (ch in token) {
+            if (ch.code < 128 && (ch.isLetter() || ch.isDigit())) {
+                word += ch
+            } else {
+                consider(word)
+                word = ""
+                consider(ch.toString())
+            }
+        }
+        consider(word)
+        return if (longest.isEmpty()) " " else longest
+    }
+
+    /**
      * HTML-like table columns: stretch a narrow table to [available], wrap/shrink when
      * preferred widths overflow but minimums still fit, and only then allow horizontal scroll.
      * Borders are not included in these content widths.
