@@ -2605,6 +2605,96 @@ describe("silent running sweep", () => {
     ws.close();
   });
 
+  test("a finished user bubble submitted again does not reopen, and a new bubble does", async () => {
+    const bubbleId = "ad6ccff5-223e-472a-93d5-b6f47808a74b";
+    const requestId = "18ce78b1-5679-461a-ae4c-0196e666f54f";
+    const swapped = "b9501122-a2f3-469d-9b62-540ab979e9fb";
+    const cid = "d82ea396-9577-478f-8c1f-666008aa5c18";
+    const { ws, api } = await startWithExt();
+    const r = await api("/api/runs", { method: "POST", body: JSON.stringify({ machineId: "m-1", workspaceRoot: "/ws/a", prompt: "对话，问题在回答下面去了" }) });
+    const { run } = await r.json() as any;
+    ws.send(JSON.stringify({ type: "run.ack", runId: run.id, status: "accepted" }));
+    ws.send(JSON.stringify({ type: "run.bound", runId: run.id, conversationId: cid, promptMatch: true }));
+    ws.send(JSON.stringify({
+      type: "run.event", runId: run.id, source: "db", hookEventName: "beforeSubmitPrompt",
+      payload: { prompt: "对话，问题在回答下面去了", conversation_id: cid, bubble_id: bubbleId, generation_id: requestId },
+      ts: Date.now(), seq: 1,
+    }));
+    ws.send(JSON.stringify({
+      type: "run.event", runId: run.id, source: "db", hookEventName: "stop",
+      payload: { status: "completed", conversation_id: cid, generation_id: requestId },
+      ts: Date.now(), seq: 2,
+    }));
+    await new Promise((r2) => setTimeout(r2, 150));
+    expect(((await (await api(`/api/runs/${run.id}`)).json()) as any).status).toBe("completed");
+    ws.send(JSON.stringify({
+      type: "run.event", runId: run.id, source: "db", hookEventName: "beforeSubmitPrompt",
+      payload: { prompt: "对话，问题在回答下面去了", conversation_id: cid, bubble_id: bubbleId, generation_id: swapped },
+      ts: Date.now(), seq: 3,
+    }));
+    await new Promise((r2) => setTimeout(r2, 150));
+    const replayed = (await (await api(`/api/runs/${run.id}`)).json()) as any;
+    expect(replayed.status).toBe("completed");
+    expect(replayed.live_generation_id).toBeFalsy();
+    ws.send(JSON.stringify({
+      type: "run.event", runId: run.id, source: "db", hookEventName: "beforeSubmitPrompt",
+      payload: { prompt: "下一句", conversation_id: cid, bubble_id: "c47800a8-d874-40e2-89e0-f8a93b54e647", generation_id: "efab4006-26e6-4508-9613-91abaa096020" },
+      ts: Date.now(), seq: 4,
+    }));
+    await new Promise((r2) => setTimeout(r2, 150));
+    const fresh = (await (await api(`/api/runs/${run.id}`)).json()) as any;
+    expect(fresh.status).toBe("running");
+    expect(fresh.live_generation_id).toBe("efab4006-26e6-4508-9613-91abaa096020");
+    ws.close();
+  });
+
+  test("a phantom rearm of an already stopped bubble completes after the quiet window", async () => {
+    const bubbleId = "c47800a8-d874-40e2-89e0-f8a93b54e647";
+    const requestId = "a49095d3-3938-497b-85e4-2370997c1688";
+    const swapped = "efab4006-26e6-4508-9613-91abaa096020";
+    const cid = "d1541f8e-2358-45f2-b037-a3e57769fe36";
+    const { ws, api } = await startWithExt();
+    const r = await api("/api/runs", { method: "POST", body: JSON.stringify({ machineId: "m-1", workspaceRoot: "/ws/a", prompt: "测试同事说" }) });
+    const { run } = await r.json() as any;
+    const t0 = Date.now() - SILENT_RUNNING_MS - 60_000;
+    ws.send(JSON.stringify({ type: "run.ack", runId: run.id, status: "accepted" }));
+    ws.send(JSON.stringify({ type: "run.bound", runId: run.id, conversationId: cid, promptMatch: true }));
+    ws.send(JSON.stringify({
+      type: "run.event", runId: run.id, source: "db", hookEventName: "beforeSubmitPrompt",
+      payload: { prompt: "测试同事说", conversation_id: cid, bubble_id: bubbleId, generation_id: requestId },
+      ts: t0, seq: 1,
+    }));
+    ws.send(JSON.stringify({
+      type: "run.event", runId: run.id, source: "db", hookEventName: "stop",
+      payload: { status: "completed", conversation_id: cid, generation_id: requestId },
+      ts: t0 + 1_000, seq: 2,
+    }));
+    await new Promise((r2) => setTimeout(r2, 150));
+    hub!.db.query(
+      `UPDATE runs SET status='running', end_reason=NULL, ended_at=NULL, live_generation_id=?1, last_event_at=?2 WHERE id=?3`,
+    ).run(swapped, t0 + 10_000, run.id);
+    hub!.db.query(
+      `INSERT INTO run_events (run_id, seq, machine_id, ext_seq, source, hook_event_name, payload, ts, post_terminal)
+       VALUES (?1, 3, 'm-1', 3, 'db', 'beforeSubmitPrompt', ?2, ?3, 0)`,
+    ).run(run.id, JSON.stringify({
+      prompt: "测试同事说", conversation_id: cid, bubble_id: bubbleId, generation_id: swapped,
+    }), t0 + 2_000);
+    hub!.db.query(
+      `INSERT INTO run_events (run_id, seq, machine_id, ext_seq, source, hook_event_name, payload, ts, post_terminal)
+       VALUES (?1, 4, 'm-1', 4, 'db', 'preToolUse', ?2, ?3, 0)`,
+    ).run(run.id, JSON.stringify({
+      tool_name: "Shell", bubble_id: `${bubbleId}/t:call-1`, conversation_id: cid, generation_id: requestId,
+    }), t0 + 10_000);
+    hub!.runs.sweepTimeouts(t0 + 10_000 + SILENT_RUNNING_MS - 1_000);
+    expect(((await (await api(`/api/runs/${run.id}`)).json()) as any).status).toBe("running");
+    hub!.runs.sweepTimeouts(t0 + 10_000 + SILENT_RUNNING_MS + 1_000);
+    const after = (await (await api(`/api/runs/${run.id}`)).json()) as any;
+    expect(after.status).toBe("completed");
+    expect(after.end_reason).toBe("completed");
+    expect(after.live_generation_id).toBeFalsy();
+    ws.close();
+  });
+
   test("NO_ACTIVITY retry yields the still-open composer generation so its stop completes (r-72d5465a)", async () => {
     const A = "685b222e-905e-42ad-966e-3cad0d5c4eea";
     const cid = "95a98d87-a707-4fd0-a419-846846b917db";

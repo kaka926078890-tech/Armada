@@ -395,6 +395,39 @@ describe("composer table plan", () => {
     expect(done.events.some((e) => e.hook === "beforeSubmitPrompt" && e.payload.generation_id === swapped)).toBe(false);
   });
 
+  // r-37a32bff / r-2e0fb47d: the turn already stopped on the user requestId.
+  // chatGenerationUUID then moved. A second submit of the same bubble reopened
+  // the card onto a generation the later tools do not use.
+  test("a uuid swap after the turn stopped does not submit that user again", () => {
+    const bubbleId = "ad6ccff5-223e-472a-93d5-b6f47808a74b";
+    const requestId = "18ce78b1-5679-461a-ae4c-0196e666f54f";
+    const swapped = "b9501122-a2f3-469d-9b62-540ab979e9fb";
+    const cid = "d82ea396-9577-478f-8c1f-666008aa5c18";
+    const bubbles = [
+      bubble({ id: bubbleId, type: 1, text: "对话，问题在回答下面去了", requestId }),
+      bubble({ id: `${bubbleId}/t:call-1`, type: 2, toolName: "Shell", toolStatus: "completed", toolInput: { command: "echo" } }),
+      bubble({ id: `${bubbleId}/s:1`, type: 2, text: "先看完这一轮。", turnDurationMs: 12000 }),
+    ];
+    const armed = planComposerTick(snap({
+      cid, status: "generating", generationId: requestId, bubbles,
+    }), [], emptyCursor());
+    expect(armed.events.filter((e) => e.hook === "beforeSubmitPrompt")).toHaveLength(1);
+    expect(armed.cursor.stopped).toBe(false);
+
+    const stopped = planComposerTick(snap({
+      cid, status: "completed", generationId: null, bubbles,
+    }), [], armed.cursor);
+    expect(stopped.events.find((e) => e.hook === "stop")?.payload.generation_id).toBe(requestId);
+    expect(stopped.cursor.stopped).toBe(true);
+
+    const moved = planComposerTick(snap({
+      cid, status: "generating", generationId: swapped, bubbles,
+    }), [], stopped.cursor);
+    expect(moved.events.some((e) => e.hook === "beforeSubmitPrompt")).toBe(false);
+    expect(moved.cursor.armedGen).toBe(requestId);
+    expect(moved.cursor.stopped).toBe(true);
+  });
+
   test("a recovered turn flushes its text and stops the old generation before the next user", () => {
     const armed = planComposerTick(snap({
       cid: "cid-1",

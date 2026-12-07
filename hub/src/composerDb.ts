@@ -1051,8 +1051,16 @@ export function planComposerTick(
   const lastUser = openAt >= 0 ? snap.bubbles[openAt] : undefined;
   // 这一轮自己的 /s:n 已经写完。uuid 换成另一个值也要收口，不能再武装成新的一轮。
   const finishedOnSwap = genChanged && ownStepSettled(snap, openReq) != null;
-  // 只有 uuid 中途换成另一轮才改 armedGen。开局就和 requestId 不同的 uuid 不能盖掉 requestId。
-  if (!finishedOnSwap && lastUser && snap.generationId && genChanged && next.armedGen !== snap.generationId) {
+  // 还没收口时，uuid 中途换成另一轮才改 armedGen。开局就和 requestId 不同的 uuid 不能盖掉 requestId。
+  // 这条用户自己的 requestId 已经收过口，uuid 再换一次不是新的一轮。
+  // r-37a32bff / r-2e0fb47d: 再提交一次会把已经结束的卡片拉回运行，
+  // 后面的工具和 stop 仍带着原来的 requestId，中台对不上，卡片一直转。
+  // 没有 requestId 的协议句（r-ac71f2e4）仍要跟着新的 uuid 武装。
+  const stoppedOnThisUser = cursor.stopped && openReq !== "" && next.armedGen === openReq;
+  if (
+    !stoppedOnThisUser && !finishedOnSwap && lastUser && snap.generationId && genChanged
+    && next.armedGen !== snap.generationId
+  ) {
     emit(bsp(snap, lastUser));
     next.armedGen = snap.generationId;
   }

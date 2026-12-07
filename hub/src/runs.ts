@@ -1141,8 +1141,22 @@ export class RunService {
       liveUnseen: this.liveUnseenForArm(runId, live, retired),
     });
     if (d.action !== "arm" && d.action !== "rearm") return false;
+    // 同一条用户气泡再报一次 beforeSubmitPrompt 是 composer 把 chatGenerationUUID 换了，不是操作员的下一句。
+    // 新的一句有新的 bubble_id，仍会拉回运行。
+    const bubble = typeof payload?.bubble_id === "string" ? payload.bubble_id.trim() : "";
+    if (bubble && this.bubbleAlreadySubmitted(runId, bubble)) return false;
     this.setStatus(runId, "running", { ended_at: null, end_reason: null, started_at: Date.now() }, "extension");
     return true;
+  }
+
+  private bubbleAlreadySubmitted(runId: string, bubbleId: string): boolean {
+    const row = this.db.query(
+      `SELECT 1 AS n FROM run_events
+       WHERE run_id=?1 AND hook_event_name='beforeSubmitPrompt'
+         AND json_extract(payload, '$.bubble_id')=?2
+       LIMIT 1`,
+    ).get(runId, bubbleId) as { n: number } | null;
+    return !!row;
   }
 
   /**
@@ -1293,6 +1307,7 @@ export class RunService {
     this.replayCursorSessionEndStops();
     this.sweepUnstartedFollowups(now);
     for (const machineId of this.sweepSilentRunning(now)) machines.add(machineId);
+    for (const machineId of this.sweepPhantomRearm(now)) machines.add(machineId);
     for (const machineId of this.sweepOrphanRunning()) machines.add(machineId);
     for (const machineId of machines) this.promoteNextQueued(machineId);
   }
@@ -1402,6 +1417,71 @@ export class RunService {
       ).run(JSON.stringify(retired), row.id);
       this.setStatus(row.id, "unknown", { end_reason: "NO_ACTIVITY" });
       this.audit("hub", "SWEEP_NO_ACTIVITY", row.id);
+      machines.push(row.machine_id);
+    }
+    return machines;
+  }
+
+  /**
+   * 已经 stop 过的用户气泡，又被一个新的 chatGenerationUUID 拉回 running。
+   * 这个生成号只有那一次提交，工具和正文仍挂在原来的 requestId 上，不会再来匹配的 stop。
+   * Windows 的 preToolUse 没有 postToolUse，安静扫描会被未完成工具挡住。
+   * 这条生成号安静下来之后，把卡片收回已完成。新事件还在来就继续转。
+   */
+  private sweepPhantomRearm(now: number): string[] {
+    const rows = this.db.query(
+      `SELECT id, machine_id, live_generation_id, retired_generation_ids, last_event_at
+       FROM runs
+       WHERE status='running' AND live_generation_id IS NOT NULL AND trim(live_generation_id)!=''`,
+    ).all() as {
+      id: string; machine_id: string; live_generation_id: string;
+      retired_generation_ids: string | null; last_event_at: number | null;
+    }[];
+    const machines: string[] = [];
+    for (const row of rows) {
+      if (typeof row.last_event_at !== "number" || now - row.last_event_at < SILENT_RUNNING_MS) continue;
+      const live = row.live_generation_id;
+      const bsp = this.db.query(
+        `SELECT ts, json_extract(payload, '$.bubble_id') AS bubble
+         FROM run_events
+         WHERE run_id=?1 AND hook_event_name='beforeSubmitPrompt'
+           AND json_extract(payload, '$.generation_id')=?2
+         ORDER BY ts ASC LIMIT 1`,
+      ).get(row.id, live) as { ts: number; bubble: string | null } | null;
+      const bubble = typeof bsp?.bubble === "string" ? bsp.bubble.trim() : "";
+      if (!bubble) continue;
+      const prior = this.db.query(
+        `SELECT json_extract(payload, '$.generation_id') AS gen
+         FROM run_events
+         WHERE run_id=?1 AND hook_event_name='beforeSubmitPrompt'
+           AND json_extract(payload, '$.bubble_id')=?2
+           AND json_extract(payload, '$.generation_id')!=?3
+           AND ts<?4
+         ORDER BY ts DESC LIMIT 1`,
+      ).get(row.id, bubble, live, bsp!.ts) as { gen: string | null } | null;
+      const priorGen = typeof prior?.gen === "string" ? prior.gen : "";
+      if (!priorGen) continue;
+      const stopped = this.db.query(
+        `SELECT 1 AS n FROM run_events
+         WHERE run_id=?1 AND hook_event_name='stop'
+           AND json_extract(payload, '$.generation_id')=?2
+           AND json_extract(payload, '$.status')='completed'
+         LIMIT 1`,
+      ).get(row.id, priorGen) as { n: number } | null;
+      if (!stopped) continue;
+      const body = this.db.query(
+        `SELECT 1 AS n FROM run_events
+         WHERE run_id=?1 AND json_extract(payload, '$.generation_id')=?2
+           AND COALESCE(hook_event_name, '')!='beforeSubmitPrompt'
+         LIMIT 1`,
+      ).get(row.id, live) as { n: number } | null;
+      if (body) continue;
+      const retired = appendRetired(parseRetiredIds(row.retired_generation_ids).ids, live);
+      this.db.query(
+        `UPDATE runs SET live_generation_id=NULL, retired_generation_ids=?1 WHERE id=?2`,
+      ).run(JSON.stringify(retired), row.id);
+      this.setStatus(row.id, "completed", { end_reason: "completed" }, "hub");
+      this.audit("hub", "STOP_PHANTOM_REARM", row.id, { live, prior: priorGen, bubble_id: bubble });
       machines.push(row.machine_id);
     }
     return machines;
