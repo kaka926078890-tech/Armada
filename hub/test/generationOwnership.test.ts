@@ -25,11 +25,13 @@ describe("parseRetiredIds", () => {
 });
 
 describe("appendRetired", () => {
-  test("skips empty; FIFO cap 32", () => {
+  test("skips empty and duplicate ids and does not forget earlier ones", () => {
     expect(appendRetired([], null)).toEqual([]);
     expect(appendRetired(["a"], "b")).toEqual(["a", "b"]);
-    const many = Array.from({ length: 32 }, (_, i) => String(i));
-    expect(appendRetired(many, "x")).toEqual([...many.slice(1), "x"]);
+    expect(appendRetired(["a"], "a")).toEqual(["a"]);
+    const many = Array.from({ length: 32 }, (_, i) => `gen-${i}`);
+    const next = appendRetired(many, "gen-new");
+    expect(next).toEqual([...many, "gen-new"]);
   });
 });
 
@@ -81,6 +83,30 @@ describe("decideArm", () => {
   test("afterAgentThought does not arm, even with a UUID gen", () => {
     const d = decideArm({ ...resume, hookEventName: "afterAgentThought" });
     expect(d.action).toBe("skip");
+  });
+  test("a replayed preToolUse of a retired id cannot steal the live turn", () => {
+    const older = Array.from({ length: 32 }, (_, i) =>
+      `00000000-0000-4000-8000-${String(i).padStart(12, "0")}`);
+    const replayed = older[0]!;
+    const live = "f8edb856-622a-47ff-af10-53dd1ca74aff";
+    const retired = appendRetired(older, "56adaf70-372d-4124-898c-6f94a29f1282");
+    expect(retired).toContain(replayed);
+    expect(decideArm({
+      hookEventName: "preToolUse",
+      generationId: replayed,
+      eventCid: CID,
+      runConversationId: CID,
+      liveGenerationId: live,
+      retired,
+    })).toEqual({ action: "skip", reason: "retired" });
+    expect(decideStop({
+      stopCid: CID,
+      runConversationId: CID,
+      stopGenerationId: live,
+      liveGenerationId: live,
+      hasHubFollowup: true,
+      retired,
+    })).toEqual({ action: "apply" });
   });
   test("sidecar suffix preToolUse does not rearm (r-43b92cc0 -0-6k9b)", () => {
     const d = decideArm({

@@ -765,11 +765,17 @@ function childStillBusy(parent: ComposerView, children: ComposerView[], cursor: 
   return false;
 }
 
-/** Events the hub already understands. Busy is chatGenerationUUID, not composer status. */
+/**
+ * Events the hub already understands. Busy is chatGenerationUUID, not composer status.
+ * `liveGenerationId` is the hub-issued gen for this follow-up. A steer with no
+ * requestId must stop on that gen. The previous user requestId is already retired,
+ * and decideStop would leave the card running.
+ */
 export function planComposerTick(
   snap: ComposerView,
   children: ComposerView[],
   cursor: ComposerCursor,
+  liveGenerationId?: string | null,
 ): { events: DbEvent[]; cursor: ComposerCursor } {
   const next = structuredClone(cursor);
   const events: DbEvent[] = [];
@@ -806,7 +812,7 @@ export function planComposerTick(
     });
     return true;
   };
-  const noteBubble = (b: ComposerBubble, gen: string | null) => {
+  const noteBubble = (b: ComposerBubble, gen: string | null, armGen: string | null) => {
     if (b.thinking) {
       const key = `${b.id}\0${b.thinking}`;
       if (!next.thoughts.includes(key)) {
@@ -830,7 +836,9 @@ export function planComposerTick(
           tool_input: b.toolInput,
           conversation_id: snap.cid,
           bubble_id: b.id,
-          ...(gen ? { generation_id: gen } : {}),
+          // Closed turns are history. Their generation must not arm, or a replay
+          // steals live from the open turn and the real stop is ignored.
+          ...(armGen ? { generation_id: armGen } : {}),
         },
       });
     }
@@ -979,7 +987,7 @@ export function planComposerTick(
           next.users.push(b.id);
           if (gen) next.armedGen = gen;
         }
-        noteBubble(b, gen);
+        noteBubble(b, gen, live ? gen : null);
         if (!live) flushText(b, gen);
       }
       const hold = isLast && !live && !snap.generationId && snap.status === "aborted" && !next.abortSeen;
@@ -1000,9 +1008,10 @@ export function planComposerTick(
         // Win 扩展和 Mac hub 都走 planComposerTick。
         if (isLast && cursorHoldsThisTurn(snap, group.gen || "", genChanged)) continue;
         next.stopped = true;
-        // 没有 requestId 的 steer 跟进，gen 为空。中台 live 仍是 armedGen。
-        // 不带 generation_id 时 decideStop 记 STOP_NO_GEN，卡片停在运行中。
-        const closeGen = gen || next.armedGen;
+        // 没有 requestId 的 steer：上一轮 requestId 已经被 hub 续聊退役。
+        // 再带上它，decideStop 记 STOP_GEN_RETIRED，卡片停在运行中。
+        // 有 hub 签发的这一轮 generation 就用它；否则才退回 armedGen，避免 STOP_NO_GEN。
+        const closeGen = gen || liveGenerationId || next.armedGen;
         emit({
           source: "db",
           hook: "stop",
@@ -1049,7 +1058,9 @@ export function planComposerTick(
   }
 
   for (let i = 0; i < snap.bubbles.length; i++) {
-    noteBubble(snap.bubbles[i]!, generationOwning(snap.bubbles, i, snap.generationId));
+    const owning = generationOwning(snap.bubbles, i, snap.generationId);
+    const closedTurn = openAt >= 0 && i < openAt;
+    noteBubble(snap.bubbles[i]!, owning, closedTurn ? null : owning);
   }
 
   for (const id of snap.subagentIds) {
@@ -1165,8 +1176,10 @@ export function planComposerTick(
         : turnError || snap.status === "error" ? "error"
         : snap.status === "aborted" ? "aborted"
         : "completed";
-      if (!next.armedGen) next.armedGen = openReq || snap.lastGenerationId || null;
-      const closeGen = next.armedGen || next.generationId;
+      if (!next.armedGen) next.armedGen = openReq || liveGenerationId || snap.lastGenerationId || null;
+      const closeGen = openReq
+        ? (next.armedGen || next.generationId)
+        : (liveGenerationId || next.armedGen || next.generationId);
       next.stopped = true;
       emit({
         source: "db",

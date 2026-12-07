@@ -32,9 +32,9 @@ export type WinKeySender = {
   close(): Promise<void>;
 };
 
-/** `@` plus a file name. Letters, digits, dot, underscore, hyphen, and space only. */
+/** `@` plus a file name. Same letters the inbox writer keeps, including CJK. No newline. */
 export function mentionTypeText(fileName: string): string {
-  if (!/^[A-Za-z0-9][A-Za-z0-9._ -]{0,160}$/.test(fileName)) {
+  if (!/^[A-Za-z0-9\u4e00-\u9fff][A-Za-z0-9\u4e00-\u9fff._ -]{0,219}$/.test(fileName)) {
     throw new Error("FILE_MENTION_FAILED");
   }
   return `@${fileName}`;

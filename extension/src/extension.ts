@@ -354,6 +354,7 @@ export function activate(context: vscode.ExtensionContext): void {
         promptMatch: true,
       }, "composer-db");
     },
+    liveGenerationId: (runId) => lastGenerationId.get(runId),
     onEvent: (runId, ev) => {
       if (ev.hook === "beforeSubmitPrompt") followupStarted.add(runId);
       core.enqueue({

@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "fs";
 import { join } from "path";
-import { createWinKeySender, type WinKeyChild } from "../src/winComposerKeys";
+import { createWinKeySender, mentionTypeText, type WinKeyChild } from "../src/winComposerKeys";
 
 function scriptChild(reply: (op: string) => string): WinKeyChild {
   let onData: ((chunk: Buffer) => void) | null = null;
@@ -31,12 +31,16 @@ describe("windows composer keys", () => {
     expect(program).toContain("SendInput");
     expect(program).toContain("AttachThreadInput");
     expect(program).toContain("GetAncestor");
+    expect(program).toContain("SwitchToThisWindow");
+    expect(program).toContain("keybd_event");
     expect(program).toContain("IsForeground");
     expect(program).not.toContain("Thread.Sleep(80)");
     const wait = program.indexOf("Thread.Sleep(100)");
+    const altUp = program.lastIndexOf("MenuKey(true)");
     const detach = program.indexOf("AttachThreadInput(me, fgThread, false)");
     expect(wait).toBeGreaterThan(0);
-    expect(detach).toBeGreaterThan(wait);
+    expect(altUp).toBeGreaterThan(wait);
+    expect(detach).toBeGreaterThan(altUp);
     expect(program).toContain("ParentPid");
     expect(program).toContain("SetClipboardImage");
     expect(program).toContain("\"SA\"");
@@ -73,6 +77,8 @@ describe("windows composer keys", () => {
     });
     await sender.typeText("@finsafe-directory-access-list.md");
     expect(ops).toEqual(["TEXT\t@finsafe-directory-access-list.md"]);
+    const chinese = "0f3eacff-r-8db9f06f-8902-4cf9-87d9-70d0b8b85fb0-鹏程万里.txt";
+    expect(mentionTypeText(chinese)).toBe(`@${chinese}`);
     await expect(sender.typeText("@a\nb")).rejects.toThrow("FILE_MENTION_FAILED");
   });
 

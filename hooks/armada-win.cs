@@ -14,6 +14,7 @@ internal static class ArmadaWinMain
     const uint KeyEventUnicode = 0x0004;
 
     const uint GaRoot = 2;
+    const byte VkMenu = 0x12;
 
     [DllImport("user32.dll")]
     static extern IntPtr GetForegroundWindow();
@@ -23,6 +24,12 @@ internal static class ArmadaWinMain
     static extern bool SetForegroundWindow(IntPtr hWnd);
     [DllImport("user32.dll")]
     static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
+    [DllImport("user32.dll")]
+    static extern bool BringWindowToTop(IntPtr hWnd);
+    [DllImport("user32.dll")]
+    static extern void SwitchToThisWindow(IntPtr hWnd, bool fAltTab);
+    [DllImport("user32.dll")]
+    static extern void keybd_event(byte bVk, byte bScan, uint dwFlags, UIntPtr dwExtraInfo);
     [DllImport("user32.dll")]
     static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint processId);
     [DllImport("user32.dll")]
@@ -165,6 +172,11 @@ internal static class ArmadaWinMain
         finally { CloseHandle(snap); }
     }
 
+    static void MenuKey(bool up)
+    {
+        keybd_event(VkMenu, 0, up ? KeyUp : 0, UIntPtr.Zero);
+    }
+
     static bool Focus(IntPtr hwnd)
     {
         if (hwnd == IntPtr.Zero) return false;
@@ -174,13 +186,22 @@ internal static class ArmadaWinMain
         uint fgThread = GetWindowThreadProcessId(fg, out unused);
         uint me = GetCurrentThreadId();
         bool attached = fgThread != 0 && fgThread != me && AttachThreadInput(me, fgThread, true);
+        bool altDown = false;
         try
         {
             ShowWindow(hwnd, 9);
+            BringWindowToTop(hwnd);
+            // SetForegroundWindow from this helper is ignored while another process owns the lock.
+            // 18:36:23 and 18:36:38 both waited 1s and still returned FOCUS; the next try succeeded.
+            // Alt marks this thread as having input, then SwitchToThisWindow may take the foreground.
+            MenuKey(false);
+            altDown = true;
             SetForegroundWindow(hwnd);
+            SwitchToThisWindow(hwnd, true);
+            MenuKey(true);
+            altDown = false;
             // Stay on the foreground thread until the switch is visible.
-            // Detach-then-80ms returned FOCUS while activation landed later.
-            for (int i = 0; i < 10; i++)
+            for (int i = 0; i < 20; i++)
             {
                 Thread.Sleep(100);
                 if (IsForeground(hwnd)) return true;
@@ -189,6 +210,7 @@ internal static class ArmadaWinMain
         }
         finally
         {
+            if (altDown) MenuKey(true);
             if (attached) AttachThreadInput(me, fgThread, false);
         }
     }
@@ -215,13 +237,14 @@ internal static class ArmadaWinMain
         if (ch >= 'a' && ch <= 'z') return true;
         if (ch >= 'A' && ch <= 'Z') return true;
         if (ch >= '0' && ch <= '9') return true;
+        if (ch >= '\u4e00' && ch <= '\u9fff') return true;
         return ch == '@' || ch == '.' || ch == '_' || ch == '-' || ch == ' ';
     }
 
     // KEYEVENTF_UNICODE types one character. wVk stays 0. No newline, so this cannot press Enter.
     static void TypeMention(string text)
     {
-        if (text.Length == 0 || text.Length > 180) throw new InvalidOperationException("BAD");
+        if (text.Length == 0 || text.Length > 220) throw new InvalidOperationException("BAD");
         foreach (char ch in text)
         {
             if (!MentionChar(ch)) throw new InvalidOperationException("BAD");
@@ -315,6 +338,8 @@ internal static class ArmadaWinMain
             }
             if (line == "F")
             {
+                IntPtr again = FindHwnd(pid);
+                if (again != IntPtr.Zero) hwnd = again;
                 if (hwnd == IntPtr.Zero) Say("NOHWND");
                 else if (!Focus(hwnd)) Say("FOCUS");
                 else Say("OK");

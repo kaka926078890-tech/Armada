@@ -22,11 +22,15 @@ export function parseRetiredIds(raw: unknown): { ids: string[]; parseFailed: boo
   }
 }
 
-export function appendRetired(ids: string[], gen: string | null | undefined, cap = 32): string[] {
+/**
+ * A generation that has already run stays retired for the rest of the run.
+ * Dropping old ids lets a replayed composer event arm one again and retire
+ * the turn that is actually live, so that turn's stop is ignored.
+ */
+export function appendRetired(ids: string[], gen: string | null | undefined): string[] {
   const g = genOf(gen);
-  if (!g) return ids;
-  const next = ids.includes(g) ? ids : [...ids, g];
-  return next.length > cap ? next.slice(next.length - cap) : next;
+  if (!g || ids.includes(g)) return ids;
+  return [...ids, g];
 }
 
 /** Live id must not stay in the retired list. `retire` is the generation this rearm replaces. */

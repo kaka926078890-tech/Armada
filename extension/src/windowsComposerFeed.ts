@@ -16,6 +16,8 @@ export function createWindowsComposerFeed(opts: {
   open: () => Promise<{ db: Kv; close: () => void } | null>;
   onBind: (run: PendingRun, conversationId: string) => void;
   onEvent: (runId: string, event: DbEvent) => void;
+  /** Hub-issued generation for this run. A steer with no requestId stops on it. */
+  liveGenerationId?: (runId: string) => string | null | undefined;
 }) {
   const pending = new Map<string, PendingRun>();
   const cidByRun = new Map<string, string>();
@@ -68,7 +70,12 @@ export function createWindowsComposerFeed(opts: {
             const child = readComposerView(opened.db, id);
             if (child) children.push(child);
           }
-          const planned = planComposerTick(view, children, cursors.get(runId) ?? emptyCursor());
+          const planned = planComposerTick(
+            view,
+            children,
+            cursors.get(runId) ?? emptyCursor(),
+            opts.liveGenerationId?.(runId),
+          );
           cursors.set(runId, planned.cursor);
           for (const ev of planned.events) opts.onEvent(runId, ev);
         }

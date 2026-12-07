@@ -32,6 +32,26 @@ function snap(partial: Partial<ComposerView> & { cid: string }): ComposerView {
 }
 
 describe("composer table plan", () => {
+  test("a cold replay does not arm tools that belong to a closed turn", () => {
+    const { events } = planComposerTick(snap({
+      cid: "cid-1",
+      status: "generating",
+      generationId: "gen-open",
+      bubbles: [
+        bubble({ id: "u1", type: 1, text: "first", requestId: "gen-old" }),
+        bubble({ id: "old-tool", toolName: "Shell", toolStatus: "completed", toolInput: { command: "echo old" } }),
+        bubble({ id: "u2", type: 1, text: "second", requestId: "gen-open" }),
+        bubble({ id: "open-tool", toolName: "Shell", toolStatus: "loading", toolInput: { command: "echo now" } }),
+      ],
+    }), [], emptyCursor());
+    const tools = events.filter((e) => e.hook === "preToolUse");
+    expect(tools.map((e) => e.payload.bubble_id)).toEqual(["old-tool", "open-tool"]);
+    expect(tools[0]?.payload.generation_id).toBeUndefined();
+    expect(tools[1]?.payload).toMatchObject({ generation_id: "gen-open" });
+    expect(events.filter((e) => e.hook === "beforeSubmitPrompt").map((e) => e.payload.generation_id))
+      .toEqual(["gen-old", "gen-open"]);
+  });
+
   test("a live turn keeps chatGenerationUUID and does not stop while status stays aborted", () => {
     const view = snap({
       cid: "cid-1",
@@ -1066,6 +1086,31 @@ describe("composer table plan", () => {
     expect(events.find((e) => e.hook === "stop")?.payload).toMatchObject({
       status: "completed",
       generation_id: "gen-1",
+      conversation_id: "cid-1",
+    });
+  });
+
+  // r-035c8fe1: Windows follow-up retires the previous requestId and arms a hub gen.
+  // The steer bubble still has no requestId. Stopping on the retired id leaves the
+  // card running, and the board then says 已无活动.
+  test("a finished steer with no requestId stops on the hub generation", () => {
+    const cursor = stoppedAfterFirstTurn();
+    const userId = "f6f76ce6";
+    const hubGen = "hub-gen-followup";
+    const { events } = planComposerTick(snap({
+      cid: "cid-1",
+      status: "completed",
+      generationId: null,
+      bubbles: [
+        bubble({ id: "u1", type: 1, text: "first", requestId: "gen-1" }),
+        bubble({ id: "a1", type: 2, text: "done once" }),
+        bubble({ id: userId, type: 1, text: "Findesk，Core，Finclaw，Finsafe都切成这个分支名", requestId: "" }),
+        bubble({ id: `${userId}/s:31`, type: 2, text: "四个仓都已切到分支", turnDurationMs: 92930 }),
+      ],
+    }), [], cursor, hubGen);
+    expect(events.find((e) => e.hook === "stop")?.payload).toMatchObject({
+      status: "completed",
+      generation_id: hubGen,
       conversation_id: "cid-1",
     });
   });
