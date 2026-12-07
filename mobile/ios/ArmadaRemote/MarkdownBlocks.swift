@@ -389,9 +389,9 @@ enum MarkdownBlocks {
     static func tableColumnLayout(preferredWidths: [CGFloat], minWidths: [CGFloat], available: CGFloat) -> TableColumnLayout {
         precondition(preferredWidths.count == minWidths.count)
         if preferredWidths.isEmpty { return TableColumnLayout(widths: [], horizontalScroll: false) }
-        let safeMin = zip(minWidths, preferredWidths).map { min, pref in
+        let safeMin = zip(minWidths, preferredWidths).map { floor, pref in
             let p = max(pref, 0)
-            return min(max(min, 0), p)
+            return min(max(floor, 0), p)
         }
         let prefs = zip(preferredWidths, safeMin).map { max($0, $1) }
         let sumPref = prefs.reduce(0, +)
@@ -744,7 +744,7 @@ struct MarkdownBlockView: View {
             .background(codeBg)
             .clipShape(RoundedRectangle(cornerRadius: MarkdownBlocks.fenceRadius))
         case .table(let head, let body):
-            NativeMarkdownTable(head: head, body: body, scale: scale, fg: fg, border: border, link: link, codeBg: codeBg, codeFg: codeFg, onWorkspaceFile: onWorkspaceFile)
+            NativeMarkdownTable(head: head, rows: body, scale: scale, fg: fg, border: border, link: link, codeBg: codeBg, codeFg: codeFg, onWorkspaceFile: onWorkspaceFile)
         case .mermaid(let code):
             MarkdownMermaidIsland(code: code)
         }
@@ -809,7 +809,9 @@ struct MarkdownInlineText: View {
                     piece.link = url
                 }
             }
-            piece.merge(AttributeContainer([.paragraphStyle: paragraph]))
+            var paragraphAttrs = AttributeContainer()
+            paragraphAttrs.paragraphStyle = paragraph
+            piece.mergeAttributes(paragraphAttrs)
             out.append(piece)
         }
         return out
@@ -823,7 +825,7 @@ private struct TableWidthKey: PreferenceKey {
 
 struct NativeMarkdownTable: View {
     let head: [[MdInline]]
-    let body: [[[MdInline]]]
+    let rows: [[[MdInline]]]
     let scale: CGFloat
     let fg: Color
     let border: Color
@@ -834,12 +836,12 @@ struct NativeMarkdownTable: View {
     @State private var available: CGFloat = 0
 
     var body: some View {
-        let cols = max(head.count, body.map(\.count).max() ?? 0)
+        let cols = max(head.count, rows.map(\.count).max() ?? 0)
         let pad = MarkdownBlocks.tableCellPadH * 2
         let fontSize = MarkdownBlocks.tableSize * scale
         let preferred = (0..<cols).map { c in
             let headW = c < head.count ? measure(MarkdownBlocks.plainText(head[c]), size: fontSize, bold: true) : 0
-            let bodyW = body.map { row in c < row.count ? measure(MarkdownBlocks.plainText(row[c]), size: fontSize, bold: false) : 0 }.max() ?? 0
+            let bodyW = rows.map { row in c < row.count ? measure(MarkdownBlocks.plainText(row[c]), size: fontSize, bold: false) : 0 }.max() ?? 0
             return max(headW, bodyW) + pad
         }
         let minWidths = (0..<cols).map { c in
@@ -849,7 +851,7 @@ struct NativeMarkdownTable: View {
                 return parts.map { measure($0, size: fontSize, bold: bold) }.max() ?? 0
             }
             let headMin = c < head.count ? longest(head[c], bold: true) : 0
-            let bodyMin = body.map { row in c < row.count ? longest(row[c], bold: false) : 0 }.max() ?? 0
+            let bodyMin = rows.map { row in c < row.count ? longest(row[c], bold: false) : 0 }.max() ?? 0
             return max(headMin, bodyMin, fontSize) + pad
         }
         let layout = MarkdownBlocks.tableColumnLayout(
@@ -860,7 +862,7 @@ struct NativeMarkdownTable: View {
         let gridWidth = MarkdownBlocks.tableGridWidth(layout.widths)
         let grid = VStack(alignment: .leading, spacing: 0) {
             gridRow(cells(head, cols: cols), widths: layout.widths, header: true)
-            ForEach(Array(body.enumerated()), id: \.offset) { _, row in
+            ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
                 Rectangle().fill(border).frame(height: MarkdownBlocks.tableBorder)
                 gridRow(cells(row, cols: cols), widths: layout.widths, header: false)
             }

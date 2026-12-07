@@ -12,7 +12,7 @@
 		A10000000000000000000003 /* RelayAPI.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000013 /* RelayAPI.swift */; };
 		A10000000000000000000004 /* Screens.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000014 /* Screens.swift */; };
 		A10000000000000000000005 /* MarkdownView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000016 /* MarkdownView.swift */; };
-		A1000000000000000000000A /* MarkdownBlocks.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000017 /* MarkdownBlocks.swift */; };
+		A1000000000000000000000C /* MarkdownBlocks.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000000000000000000001E /* MarkdownBlocks.swift */; };
 		A10000000000000000000007 /* Keychain.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000019 /* Keychain.swift */; };
 		A10000000000000000000008 /* Dictation.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000000000000000000001A /* Dictation.swift */; };
 		A10000000000000000000009 /* ComposerField.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000000000000000000001B /* ComposerField.swift */; };
@@ -29,7 +29,7 @@
 		A10000000000000000000014 /* Screens.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Screens.swift; sourceTree = "<group>"; };
 		A10000000000000000000015 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
 		A10000000000000000000016 /* MarkdownView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MarkdownView.swift; sourceTree = "<group>"; };
-		A10000000000000000000017 /* MarkdownBlocks.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MarkdownBlocks.swift; sourceTree = "<group>"; };
+		A1000000000000000000001E /* MarkdownBlocks.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MarkdownBlocks.swift; sourceTree = "<group>"; };
 		A10000000000000000000017 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		A10000000000000000000018 /* ArmadaRemote.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = ArmadaRemote.entitlements; sourceTree = "<group>"; };
 		A10000000000000000000019 /* Keychain.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Keychain.swift; sourceTree = "<group>"; };
@@ -79,7 +79,7 @@
 				A10000000000000000000013 /* RelayAPI.swift */,
 				A10000000000000000000014 /* Screens.swift */,
 				A10000000000000000000016 /* MarkdownView.swift */,
-				A10000000000000000000017 /* MarkdownBlocks.swift */,
+				A1000000000000000000001E /* MarkdownBlocks.swift */,
 				A10000000000000000000019 /* Keychain.swift */,
 				A1000000000000000000001A /* Dictation.swift */,
 				A1000000000000000000001B /* ComposerField.swift */,
@@ -159,7 +159,7 @@
 				A10000000000000000000003 /* RelayAPI.swift in Sources */,
 				A10000000000000000000004 /* Screens.swift in Sources */,
 				A10000000000000000000005 /* MarkdownView.swift in Sources */,
-				A1000000000000000000000A /* MarkdownBlocks.swift in Sources */,
+				A1000000000000000000000C /* MarkdownBlocks.swift in Sources */,
 				A10000000000000000000007 /* Keychain.swift in Sources */,
 				A10000000000000000000008 /* Dictation.swift in Sources */,
 				A10000000000000000000009 /* ComposerField.swift in Sources */,
