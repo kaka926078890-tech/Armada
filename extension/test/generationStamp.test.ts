@@ -72,6 +72,21 @@ describe("generationStamp", () => {
       payload: { status: "completed", generation_id: A, conversation_id: cid },
     });
   });
+  test("r-37a32bff: a composer BSP replaces the hub stamp before the next stop", () => {
+    const hub = "8dd29cb1-2f5e-4948-9fee-16e2107d7bb7";
+    const live = "86b34852-d9ce-427f-b9a9-5b4c3af35b81";
+    const cid = "4b5a1fb1-3630-4fc9-95d7-d8a686c5ad52";
+    const m = new Map<string, string>();
+    noteHubGeneration(m, "r1", hub);
+    noteOwnerBsp(m, "r1", "afterAgentThought", { generation_id: live, conversation_id: cid }, cid);
+    expect(m.get("r1")).toBe(hub);
+    noteOwnerBsp(m, "r1", "beforeSubmitPrompt", { generation_id: live, conversation_id: cid }, cid);
+    expect(m.get("r1")).toBe(live);
+    expect(synthesizedStopPayload({ status: "completed" }, m.get("r1"), cid)).toEqual({
+      ok: true,
+      payload: { status: "completed", generation_id: live, conversation_id: cid },
+    });
+  });
   test("a composer gen closed by stop is not reclaimed after the hub followup gen", () => {
     const A = "e1c10295-b88f-4580-ae6a-320f2b7e70a5";
     const cid = "cid-1";

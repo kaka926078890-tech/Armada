@@ -365,6 +365,16 @@ export function activate(context: vscode.ExtensionContext): void {
     liveGenerationId: (runId) => lastGenerationId.get(runId),
     onEvent: (runId, ev) => {
       if (ev.hook === "beforeSubmitPrompt") followupStarted.add(runId);
+      // Composer rows do not pass the hook spool. Without this, the stamp stays
+      // on the hub gen from run.followup after that gen is retired, and a later
+      // stop is STOP_GEN_RETIRED (r-37a32bff).
+      noteOwnerBsp(
+        lastGenerationId,
+        runId,
+        ev.hook,
+        ev.payload as { generation_id?: unknown; conversation_id?: unknown },
+        boundRuns.get(runId)?.conversationId,
+      );
       core.enqueue({
         type: "run.event",
         runId,
