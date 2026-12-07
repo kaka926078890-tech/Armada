@@ -35,12 +35,42 @@ class ChromeLogicTest {
     }
 
     @Test
-    fun promptHeightCapsAt180AndReplyGrows() {
+    fun promptHeightCapsAt180AndReplyDoesNotFold() {
         assertEquals(24f, detailPromptShownHeight(10f))
         assertEquals(80f, detailPromptShownHeight(80f))
         assertEquals(180f, detailPromptShownHeight(400f))
         assertEquals(80f, detailReplyShownHeight(10f))
         assertEquals(400f, detailReplyShownHeight(400f))
+        assertEquals(8_000f, detailReplyShownHeight(8_000f))
+        assertTrue(detailReplyShownHeight(400f) > DETAIL_PROMPT_MAX_HEIGHT)
+    }
+
+    @Test
+    fun markdownToggleLabelIsExpandNotShowMore() {
+        assertEquals("展开", markdownToggleLabel(false))
+        assertEquals("收起", markdownToggleLabel(true))
+        assertEquals(MARKDOWN_EXPAND_LABEL, markdownToggleLabel(false))
+        assertEquals(MARKDOWN_COLLAPSE_LABEL, markdownToggleLabel(true))
+    }
+
+    @Test
+    fun markdownStaysCollapsedUntilExpandedAndCapsForSafety() {
+        assertFalse(markdownOverflows(120f, DETAIL_PROMPT_MAX_HEIGHT))
+        assertTrue(markdownOverflows(240f, DETAIL_PROMPT_MAX_HEIGHT))
+        assertEquals(180f, markdownShownHeight(2_000f, expanded = false, collapsedCap = 180f))
+        assertEquals(900f, markdownShownHeight(900f, expanded = true, collapsedCap = 180f))
+        assertEquals(1_200f, markdownShownHeight(8_000f, expanded = true, collapsedCap = 180f, safeMax = 1_200f))
+        assertFalse(markdownInternalScroll(180f, 180f))
+        assertTrue(markdownInternalScroll(2_000f, 180f))
+        assertEquals(CHAT_TURN_MAX_HEIGHT, markdownShownHeight(600f, expanded = false, collapsedCap = CHAT_TURN_MAX_HEIGHT))
+    }
+
+    @Test
+    fun markdownSafeMaxRespectsDensityAndScreen() {
+        assertEquals(minOf(MARKDOWN_SAFE_MAX_HEIGHT, MARKDOWN_TEXTURE_BUDGET_PX / 3f), markdownSafeMaxHeight(3f))
+        assertEquals(minOf(MARKDOWN_SAFE_MAX_HEIGHT, MARKDOWN_TEXTURE_BUDGET_PX / 4f), markdownSafeMaxHeight(4f))
+        assertEquals(minOf(MARKDOWN_SAFE_MAX_HEIGHT, MARKDOWN_TEXTURE_BUDGET_PX / 2f, 600f * 0.85f), markdownSafeMaxHeight(2f, screenHeight = 600f))
+        assertEquals(MARKDOWN_SAFE_MAX_HEIGHT, markdownSafeMaxHeight(1f))
     }
 
     @Test
@@ -122,5 +152,17 @@ class ChromeLogicTest {
         assertEquals(0xFF3B82C4L, light.ask)
         assertEquals(0x1AFFFFFFL, dark.border)
         assertEquals(0xFFE5E5E5L, light.border)
+    }
+
+    @Test
+    fun showJumpToBottomWhenLatestIsNotFullyVisible() {
+        assertFalse(showJumpToBottom(0, 800, null, null, null))
+        assertFalse(showJumpToBottom(5, 0, null, null, null))
+        assertTrue(showJumpToBottom(10, 800, lastVisibleIndex = 3, lastVisibleOffset = 0, lastVisibleSize = 200))
+        assertFalse(showJumpToBottom(4, 800, lastVisibleIndex = 3, lastVisibleOffset = 600, lastVisibleSize = 200))
+        assertTrue(showJumpToBottom(4, 800, lastVisibleIndex = 3, lastVisibleOffset = 700, lastVisibleSize = 200))
+        assertFalse(showJumpToBottom(1, 800, lastVisibleIndex = 0, lastVisibleOffset = 0, lastVisibleSize = 400))
+        assertFalse(showJumpToBottom(3, 800, lastVisibleIndex = 2, lastVisibleOffset = 799, lastVisibleSize = 1, slop = 1))
+        assertTrue(showJumpToBottom(3, 800, lastVisibleIndex = 2, lastVisibleOffset = 702, lastVisibleSize = 100, slop = 1))
     }
 }

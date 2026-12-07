@@ -11,6 +11,12 @@ class OperatorMessagesTest {
         assertEquals("工作区没有打开", operatorMessage("WORKSPACE_NOT_OPEN"))
         assertEquals("Cursor 在线，但这个窗口不能提交。请安装最新 Armada 扩展，并在窗口空闲后 Reload。日常派发不需要调试口。Created Plan 的 Build 仍要本机已经开着的调试口；不要给 Cursor 加调试口参数。", operatorMessage("CDP_NOT_READY"))
         assertEquals("当前网络拦截了中转。请关掉 Wi‑Fi 改用蜂窝，或换一个网络后再打开。", operatorMessage("NET_INTERCEPT"))
+        assertEquals(
+            "连不上中转。页面上的内容可能不是最新的，下拉可以再试。",
+            presentFailure("Failed to connect to armada.finogeeks.club/113.105.90.181:443"),
+        )
+        assertEquals("工作区没有打开", presentFailure("WORKSPACE_NOT_OPEN"))
+        assertEquals("标题不能为空", presentFailure("标题不能为空"))
         assertEquals("运行中不能隐藏", hideError("INVALID_STATE"))
     }
 

@@ -108,4 +108,36 @@ describe("markdown content height", () => {
     expect(swift).toContain(MEASURE_JS);
     expect(kt).toContain(MEASURE_JS);
   });
+
+  test("html wraps markdown in a viewport and does not use collapsing 100% height", () => {
+    const swift = readFileSync(join(root, "ios/ArmadaRemote/MarkdownView.swift"), "utf8");
+    const kt = readFileSync(join(root, "android/core/src/main/kotlin/app/armada/remote/MarkdownHtml.kt"), "utf8");
+    expect(kt).toContain('<div class="md-viewport">$inner</div>');
+    expect(swift).toContain('<div class="md-viewport">\\(inner)</div>');
+    expect(kt).not.toMatch(/html, body \{[^}]*height: 100%/);
+    expect(swift).not.toMatch(/html, body \{[^}]*height: 100%/);
+    expect(kt).toContain("--armada-vh");
+    expect(swift).toContain("--armada-vh");
+    expect(kt).toContain("height: auto");
+    expect(swift).toContain("height: auto");
+  });
+
+  test("measures inside .md-viewport and adds its scrollTop", () => {
+    const js = MEASURE_JS;
+    const viewport = {
+      lastElementChild: box("P", 120, 8, null),
+      scrollTop: 40,
+      getBoundingClientRect: () => ({ top: 0, bottom: 80 }),
+    };
+    const body = {
+      offsetHeight: 80,
+      lastElementChild: box("SCRIPT", 0, 0, null),
+      getBoundingClientRect: () => ({ top: 0, bottom: 80 }),
+      querySelector: (sel: string) => (sel === ".md-viewport" ? viewport : null),
+    };
+    const document = { body, documentElement: { scrollHeight: 2000 } };
+    const getComputedStyle = (el: { marginBottom?: number }) => ({ marginBottom: String(el?.marginBottom ?? 0) });
+    const h = Number(new Function("document", "getComputedStyle", `"use strict"; return (${js});`)(document, getComputedStyle));
+    expect(h).toBe(168);
+  });
 });

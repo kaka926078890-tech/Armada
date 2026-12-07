@@ -271,9 +271,10 @@ class ModelsTest {
                 ChatItemDto.Line("assistant", "上一轮答复"),
             ),
         )
-        val folds = detailProcessFolds(page, "这一句")
+        val folds = detailProcessFolds(page, "")
         assertEquals(1, folds.size)
         assertEquals("想一下", (folds.single().steps.single() as ChatStepDto.Thought).text)
+        assertTrue(detailProcessFolds(page, "这一句").isEmpty())
         assertTrue(detailProcessFolds(ChatPageDto(listOf(ChatTurnDto("assistant", "答")), null), "").isEmpty())
         val history = listOf(
             ChatItemDto.Line("user", "上一句"),

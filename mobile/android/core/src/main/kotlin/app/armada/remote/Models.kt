@@ -501,7 +501,9 @@ fun detailCurrentRound(items: List<ChatItemDto>): List<ChatItemDto> {
 }
 
 fun detailProcessFolds(page: ChatPageDto, pending: String): List<ChatItemDto.Process> =
-    chatDisplayItems(page, pending).filterIsInstance<ChatItemDto.Process>().filter { it.steps.isNotEmpty() }
+    detailCurrentRound(chatDisplayItems(page, pending))
+        .filterIsInstance<ChatItemDto.Process>()
+        .filter { it.steps.isNotEmpty() }
 
 fun chatTurnsWithPending(turns: List<ChatTurnDto>, pending: String): List<ChatTurnDto> {
     val text = pending.trim()

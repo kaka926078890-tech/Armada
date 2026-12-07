@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "fs";
 import { join } from "path";
-import { createWinKeySender, mentionTypeText, type WinKeyChild } from "../src/winComposerKeys";
+import { createWinKeySender, parseWinWindowList, type WinKeyChild } from "../src/winComposerKeys";
 
 function scriptChild(reply: (op: string) => string): WinKeyChild {
   let onData: ((chunk: Buffer) => void) | null = null;
@@ -30,24 +30,11 @@ describe("windows composer keys", () => {
     const program = readFileSync(join(import.meta.dir, "../../hooks/armada-win.cs"), "utf8");
     expect(program).toContain("SendInput");
     expect(program).toContain("AttachThreadInput");
-    expect(program).toContain("GetAncestor");
-    expect(program).toContain("SwitchToThisWindow");
-    expect(program).toContain("keybd_event");
     expect(program).toContain("IsForeground");
-    expect(program).not.toContain("Thread.Sleep(80)");
-    const wait = program.indexOf("Thread.Sleep(100)");
-    const altUp = program.lastIndexOf("MenuKey(true)");
-    const detach = program.indexOf("AttachThreadInput(me, fgThread, false)");
-    expect(wait).toBeGreaterThan(0);
-    expect(altUp).toBeGreaterThan(wait);
-    expect(detach).toBeGreaterThan(altUp);
     expect(program).toContain("ParentPid");
     expect(program).toContain("SetClipboardImage");
     expect(program).toContain("\"SA\"");
     expect(program).toContain("\"DEL\"");
-    expect(program).toContain("TypeMention");
-    expect(program).toContain("TEXT\\t");
-    expect(program).toContain("KeyEventUnicode");
     expect(program).not.toContain("Get-CimInstance");
     expect(program).not.toContain("SendKeys");
     expect(program).not.toContain("powershell");
@@ -67,21 +54,6 @@ describe("windows composer keys", () => {
     expect(ops).toEqual(["F", "F", "SA", "F", "DEL", "V"]);
   });
 
-  test("a mention query is one TEXT line and does not press enter", async () => {
-    const ops: string[] = [];
-    const sender = createWinKeySender({
-      spawn: () => scriptChild((op) => {
-        ops.push(op);
-        return "OK";
-      }),
-    });
-    await sender.typeText("@finsafe-directory-access-list.md");
-    expect(ops).toEqual(["TEXT\t@finsafe-directory-access-list.md"]);
-    const chinese = "0f3eacff-r-8db9f06f-8902-4cf9-87d9-70d0b8b85fb0-鹏程万里.txt";
-    expect(mentionTypeText(chinese)).toBe(`@${chinese}`);
-    await expect(sender.typeText("@a\nb")).rejects.toThrow("FILE_MENTION_FAILED");
-  });
-
   test("paste waits for ready, then accepts OK", async () => {
     const ops: string[] = [];
     const sender = createWinKeySender({
@@ -92,6 +64,31 @@ describe("windows composer keys", () => {
     });
     await sender.paste();
     expect(ops).toEqual(["V"]);
+  });
+
+  test("a titled window is chosen from the list, not the process main window", async () => {
+    const ops: string[] = [];
+    const sender = createWinKeySender({
+      windowTitle: "chatkit-middleware",
+      spawn: () => scriptChild((op) => {
+        ops.push(op);
+        if (op === "LIST") {
+          return "OK\t7\tGrok Build Settings — finclip (Workspace)\t42\tCHANGELOG.md — chatkit-middleware (Workspace)";
+        }
+        return "OK";
+      }),
+    });
+    await sender.focusWindow();
+    expect(ops).toEqual(["LIST", "F\t42"]);
+    expect(parseWinWindowList("OK\t7\tfinclip (Workspace)")).toEqual([{ pid: "7", title: "finclip (Workspace)" }]);
+  });
+
+  test("two titles for the same workspace do not guess a window", async () => {
+    const sender = createWinKeySender({
+      windowTitle: "chatkit-middleware",
+      spawn: () => scriptChild(() => "OK\t7\ta — chatkit-middleware (Workspace)\t8\tb — chatkit-middleware (Workspace)"),
+    });
+    await expect(sender.focusWindow()).rejects.toThrow("FOCUS_LOST");
   });
 
   test("a focus miss stays FOCUS_LOST", async () => {

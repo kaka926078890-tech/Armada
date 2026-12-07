@@ -5,6 +5,7 @@
 using System;
 using System.Drawing;
 using System.Runtime.InteropServices;
+using System.Text;
 using System.Threading;
 using System.Windows.Forms;
 
@@ -28,6 +29,15 @@ internal static class ArmadaWinMain
     static extern bool BringWindowToTop(IntPtr hWnd);
     [DllImport("user32.dll")]
     static extern void SwitchToThisWindow(IntPtr hWnd, bool fAltTab);
+    [DllImport("user32.dll")]
+    static extern bool IsWindowVisible(IntPtr hWnd);
+    [DllImport("user32.dll")]
+    static extern bool IsIconic(IntPtr hWnd);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    static extern int GetWindowText(IntPtr hWnd, StringBuilder lpString, int nMaxCount);
+    delegate bool EnumProc(IntPtr hwnd, IntPtr lParam);
+    [DllImport("user32.dll")]
+    static extern bool EnumWindows(EnumProc cb, IntPtr lParam);
     [DllImport("user32.dll")]
     static extern void keybd_event(byte bVk, byte bScan, uint dwFlags, UIntPtr dwExtraInfo);
     [DllImport("user32.dll")]
@@ -266,6 +276,26 @@ internal static class ArmadaWinMain
         }
     }
 
+    static int cursorPid;
+    static StringBuilder listBuf = new StringBuilder();
+
+    static bool CollectWindow(IntPtr hwnd, IntPtr lParam)
+    {
+        uint wpid;
+        GetWindowThreadProcessId(hwnd, out wpid);
+        if (cursorPid == 0 || (int)wpid != cursorPid) return true;
+        if (!IsWindowVisible(hwnd) && !IsIconic(hwnd)) return true;
+        StringBuilder title = new StringBuilder(1024);
+        GetWindowText(hwnd, title, title.Capacity);
+        string text = title.ToString().Replace("\t", " ").Replace("\r", " ").Replace("\n", " ").Trim();
+        if (text.Length == 0) return true;
+        if (listBuf.Length > 0) listBuf.Append('\t');
+        listBuf.Append(hwnd.ToInt64().ToString());
+        listBuf.Append('\t');
+        listBuf.Append(text);
+        return true;
+    }
+
     static IntPtr FindHwnd(int start)
     {
         int id = start;
@@ -274,7 +304,11 @@ internal static class ArmadaWinMain
             try
             {
                 System.Diagnostics.Process p = System.Diagnostics.Process.GetProcessById(id);
-                if (p.MainWindowHandle != IntPtr.Zero) return p.MainWindowHandle;
+                if (p.MainWindowHandle != IntPtr.Zero)
+                {
+                    cursorPid = id;
+                    return p.MainWindowHandle;
+                }
             }
             catch { break; }
             int next = ParentPid(id);
@@ -336,13 +370,35 @@ internal static class ArmadaWinMain
                 catch { Say("FAIL"); }
                 continue;
             }
-            if (line == "F")
+            if (line == "LIST")
             {
-                IntPtr again = FindHwnd(pid);
-                if (again != IntPtr.Zero) hwnd = again;
-                if (hwnd == IntPtr.Zero) Say("NOHWND");
-                else if (!Focus(hwnd)) Say("FOCUS");
-                else Say("OK");
+                if (cursorPid == 0) hwnd = FindHwnd(pid);
+                listBuf.Length = 0;
+                EnumWindows(CollectWindow, IntPtr.Zero);
+                if (listBuf.Length == 0) Say("NOHWND");
+                else Say("OK\t" + listBuf.ToString());
+                continue;
+            }
+            if (line == "F" || (line.StartsWith("F\t") && line.Length > 2))
+            {
+                IntPtr target = hwnd;
+                if (line.StartsWith("F\t"))
+                {
+                    long n;
+                    if (!long.TryParse(line.Substring(2), out n) || n == 0) { Say("NOHWND"); continue; }
+                    target = new IntPtr(n);
+                    uint wpid;
+                    GetWindowThreadProcessId(target, out wpid);
+                    if (cursorPid == 0 || (int)wpid != cursorPid) { Say("NOHWND"); continue; }
+                }
+                else
+                {
+                    IntPtr again = FindHwnd(pid);
+                    if (again != IntPtr.Zero) target = again;
+                }
+                if (target == IntPtr.Zero) Say("NOHWND");
+                else if (!Focus(target)) Say("FOCUS");
+                else { hwnd = target; Say("OK"); }
                 continue;
             }
             if (line.StartsWith("TEXT\t"))

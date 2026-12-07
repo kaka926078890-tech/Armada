@@ -120,14 +120,16 @@ func isCancelledRequest(_ error: Error) -> Bool {
 
 func shownFailure(_ error: Error) -> String? {
     if isCancelledRequest(error) { return nil }
-    return error.localizedDescription
+    if let url = error as? URLError { return RelayAPIError.presentFailure(url) }
+    if let relay = error as? RelayAPIError { return RelayAPIError.presentFailure(relay.errorDescription) }
+    return RelayAPIError.presentFailure(error.localizedDescription)
 }
 
 func hideError(_ error: Error) -> String {
     if let e = error as? RelayAPIError, case .http(_, let code) = e, code == "INVALID_STATE" {
         return "运行中不能隐藏"
     }
-    return error.localizedDescription
+    return RelayAPIError.presentFailure(error.localizedDescription) ?? "这次没有完成。下拉可以再试。"
 }
 
 /// CDP Ask 的 label 是 A/B/C；正文在 text。去掉「A：」前缀，避免「A A：…」。
@@ -254,9 +256,57 @@ func runClockText(_ run: RunDTO, now: Date = Date()) -> String? {
 }
 
 let detailPromptMaxHeight: CGFloat = 180
+let chatTurnMaxHeight: CGFloat = 180
+let markdownSafeMaxHeightDefault: CGFloat = 1200
+let markdownTextureBudgetPx: CGFloat = 4096 * 0.7
+
+func markdownSafeMaxHeight(density: CGFloat, screenHeight: CGFloat? = nil) -> CGFloat {
+    let textureCap = markdownTextureBudgetPx / max(density, 1)
+    var caps: [CGFloat] = [markdownSafeMaxHeightDefault, textureCap]
+    if let screenHeight, screenHeight > 0 {
+        caps.append(screenHeight * 0.85)
+    }
+    return caps.min() ?? markdownSafeMaxHeightDefault
+}
+
+func currentMarkdownSafeMaxHeight() -> CGFloat {
+    let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
+    let screen = scene?.screen ?? UIScreen.main
+    return markdownSafeMaxHeight(density: screen.scale, screenHeight: screen.bounds.height)
+}
+
+func markdownShownHeight(_ contentHeight: CGFloat, expanded: Bool, collapsedCap: CGFloat, minHeight: CGFloat = 24, safeMax: CGFloat = markdownSafeMaxHeightDefault) -> CGFloat {
+    let full = max(contentHeight, minHeight)
+    return expanded ? min(full, safeMax) : min(full, collapsedCap)
+}
+
+func markdownOverflows(_ contentHeight: CGFloat, cap: CGFloat) -> Bool {
+    contentHeight > cap
+}
+
+func showJumpToBottom(contentBottom: CGFloat, viewportHeight: CGFloat, slop: CGFloat = 1) -> Bool {
+    viewportHeight > 0 && contentBottom > viewportHeight + slop
+}
+
+func markdownInternalScroll(_ contentHeight: CGFloat, layoutHeight: CGFloat) -> Bool {
+    contentHeight > layoutHeight + 0.5
+}
 
 func detailPromptShownHeight(_ contentHeight: CGFloat, cap: CGFloat = detailPromptMaxHeight) -> CGFloat {
-    min(max(contentHeight, 24), cap)
+    markdownShownHeight(contentHeight, expanded: false, collapsedCap: cap, minHeight: 24)
+}
+
+let markdownExpandLabel = "展开"
+let markdownCollapseLabel = "收起"
+
+func markdownToggleLabel(_ expanded: Bool) -> String {
+    expanded ? markdownCollapseLabel : markdownExpandLabel
+}
+
+/// 详情回复不折叠，高度跟随内容，与父级列表一起滚动。safeMax is unused.
+func detailReplyShownHeight(_ contentHeight: CGFloat, safeMax: CGFloat = markdownSafeMaxHeightDefault) -> CGFloat {
+    _ = safeMax
+    return max(contentHeight, 80)
 }
 
 /// 页内主操作。导航栏必须用系统 `Button`，塞进 `ToolbarItem` 会被 iOS 26 玻璃胶囊裁成「源发 / 查看已藏」。
@@ -1582,17 +1632,30 @@ struct DispatchSheet: View {
     }
 }
 
+struct MarkdownFade: View {
+    let color: Color
+    let visible: Bool
+
+    var body: some View {
+        if visible {
+            LinearGradient(
+                colors: [color.opacity(0.0), color],
+                startPoint: .top,
+                endPoint: .bottom
+            )
+            .frame(height: 28)
+            .allowsHitTesting(false)
+        }
+    }
+}
+
 struct DetailPromptCard: View {
     let label: String
     let text: String
-    @Binding var contentHeight: CGFloat
     @State private var expanded = false
     @Environment(\.hub) private var hub
 
-    private var overflows: Bool { contentHeight > detailPromptMaxHeight }
-    private var shownHeight: CGFloat {
-        expanded ? max(contentHeight, 24) : detailPromptShownHeight(contentHeight)
-    }
+    private var preview: MarkdownBlocks.CollapsedPlainPreview { MarkdownBlocks.collapsedPlainPreview(text) }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -1601,30 +1664,17 @@ struct DetailPromptCard: View {
                     .font(.system(size: 12, weight: .semibold))
                     .foregroundStyle(hub.mutedForeground)
                 Spacer(minLength: 8)
-                if overflows {
-                    VolumeButton(title: expanded ? "收起" : "展开", kind: .quiet, compact: true, expand: false) {
+                if preview.overflows {
+                    VolumeButton(title: markdownToggleLabel(expanded), kind: .quiet, compact: true, expand: false) {
                         withAnimation(.easeInOut(duration: 0.2)) { expanded.toggle() }
                     }
                 }
             }
-            MarkdownWebView(text: text, height: $contentHeight)
-                .frame(height: shownHeight, alignment: .top)
-                .frame(maxWidth: .infinity, alignment: .topLeading)
-                .clipped()
-                .overlay(alignment: .bottom) {
-                    if overflows && !expanded {
-                        LinearGradient(
-                            colors: [
-                                hub.muted.opacity(0.0),
-                                hub.muted,
-                            ],
-                            startPoint: .top,
-                            endPoint: .bottom
-                        )
-                        .frame(height: 28)
-                        .allowsHitTesting(false)
-                    }
-                }
+            if !expanded {
+                CollapsedPlainPreview(text: preview.text)
+            } else {
+                MarkdownBlockColumn(blocks: MarkdownBlocks.parse(text))
+            }
         }
         .padding(12)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -1640,17 +1690,23 @@ struct DetailReplyBlock: View {
     var onWorkspaceFile: ((String) -> Void)? = nil
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 0) {
             if let text, !text.isEmpty {
-                MarkdownWebView(text: text, height: $height, onWorkspaceFile: onWorkspaceFile)
-                    .frame(height: max(height, 80))
+                let parts = MarkdownBlocks.flowItems(MarkdownBlocks.parse(text))
+                ForEach(Array(parts.enumerated()), id: \.offset) { i, part in
+                    MarkdownBlockColumn(
+                        blocks: part.blocks,
+                        onWorkspaceFile: onWorkspaceFile,
+                        prevSibling: i == 0 ? nil : parts[i - 1].blocks.last,
+                        isDocumentEnd: i == parts.count - 1
+                    )
+                }
             } else if isLive {
                 Text("还没有终态正文").font(.subheadline).foregroundStyle(.secondary)
             } else {
                 Text("没有正文").font(.subheadline).foregroundStyle(.secondary)
             }
         }
-        .padding(.top, 4)
     }
 }
 
@@ -1660,6 +1716,68 @@ func detailUserPrompt(cardPrompt: String, turns: [ChatTurnDTO]) -> String {
     return last.isEmpty ? cardPrompt : last
 }
 
+private struct DetailScrollOffsetKey: PreferenceKey {
+    static var defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
+        value = nextValue()
+    }
+}
+
+private struct ChatScrollContentBottomKey: PreferenceKey {
+    static var defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
+        value = nextValue()
+    }
+}
+
+struct ListJumpCircleButton: View {
+    @Environment(\.hub) private var hub
+    let systemImage: String
+    let label: String
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: systemImage)
+                .font(.system(size: 14, weight: .semibold))
+                .foregroundStyle(hub.foreground)
+                .frame(width: 40, height: 40)
+                .background(hub.card.opacity(0.94), in: Circle())
+                .overlay { Circle().strokeBorder(hub.border, lineWidth: 1) }
+                .shadow(color: .black.opacity(0.16), radius: 6, y: 2)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(label)
+    }
+}
+
+struct DetailNotice: View {
+    @Environment(\.hub) private var hub
+    let text: String
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 8) {
+            Image(systemName: "exclamationmark.circle.fill")
+                .font(.system(size: 16))
+                .foregroundStyle(hub.destructive)
+                .accessibilityHidden(true)
+            Text(text)
+                .font(.system(size: 13))
+                .foregroundStyle(hub.destructive)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 10)
+        .background(hub.destructive.opacity(0.10), in: RoundedRectangle(cornerRadius: Hub.radius, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: Hub.radius, style: .continuous)
+                .strokeBorder(hub.destructive.opacity(0.28), lineWidth: 1)
+        }
+        .accessibilityElement(children: .combine)
+    }
+}
+
 struct RunDetailView: View {
     @EnvironmentObject var session: Session
     @Environment(\.hub) private var hub
@@ -1667,12 +1785,13 @@ struct RunDetailView: View {
     @State private var run: RunDTO?
     @State private var err: String?
     @State private var mdHeight: CGFloat = 120
-    @State private var promptHeight: CGFloat = 40
     @State private var showDispatch = false
     @State private var copied = false
     @State private var filePath: String?
     @State private var showChat = false
-    @State private var thread: [ChatItemDTO] = []
+    @State private var processFolds: [ChatItemDTO] = []
+    @State private var showBackToTop = false
+    @State private var detailViewport: CGFloat = 0
     @Environment(\.dismiss) private var dismiss
 
     private var slot: WorkspaceDTO? {
@@ -1685,10 +1804,10 @@ struct RunDetailView: View {
     }
 
     var body: some View {
+        ScrollViewReader { proxy in
         ScrollView {
-            VStack(alignment: .leading, spacing: 12) {
+            LazyVStack(alignment: .leading, spacing: 0) {
                 if let run {
-                    if let err { Text(err).foregroundStyle(hub.destructive) }
                     HStack(alignment: .firstTextBaseline, spacing: 8) {
                         Text(taskStatusLine(run))
                             .font(.system(size: 12, weight: .medium))
@@ -1714,25 +1833,45 @@ struct RunDetailView: View {
                         .font(.system(size: 12))
                         .foregroundStyle(hub.mutedForeground)
                         .lineLimit(1)
-                    if let e = run.displayError { Text(RelayAPIError.operatorMessage(e)).foregroundStyle(hub.destructive) }
+                    if let err { DetailNotice(text: err) }
+                    if let e = run.displayError { DetailNotice(text: RelayAPIError.operatorMessage(e)) }
                     if slot?.canDispatch == false, run.displayError != "CDP_NOT_READY" {
-                        Text(RelayAPIError.operatorMessage("CDP_NOT_READY")).foregroundStyle(hub.destructive)
+                        DetailNotice(text: RelayAPIError.operatorMessage("CDP_NOT_READY"))
                     }
-                    if thread.isEmpty {
-                        if !run.latestPromptBody.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                            DetailPromptCard(
-                                label: "最近",
-                                text: run.latestPromptBody,
-                                contentHeight: $promptHeight
+                    if !run.latestPromptBody.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        DetailPromptCard(
+                            label: "最近",
+                            text: run.latestPromptBody
+                        )
+                        .padding(.top, 12)
+                    }
+                    ForEach(Array(processFolds.enumerated()), id: \.offset) { _, item in
+                        ProcessFoldRow(label: item.label ?? "思考过程", steps: item.steps ?? [])
+                            .padding(.top, 12)
+                    }
+                    if let reply = detailVisibleReply(isLive: run.isLive, finalText: run.finalText), !reply.isEmpty {
+                        let parts = MarkdownBlocks.flowItems(MarkdownBlocks.parse(reply))
+                        ForEach(Array(parts.enumerated()), id: \.offset) { i, part in
+                            MarkdownBlockColumn(
+                                blocks: part.blocks,
+                                onWorkspaceFile: { filePath = $0 },
+                                prevSibling: i == 0 ? nil : parts[i - 1].blocks.last,
+                                isDocumentEnd: i == parts.count - 1
                             )
+                            .padding(.top, i == 0 ? 12 : 0)
                         }
-                        DetailReplyBlock(text: detailVisibleReply(isLive: run.isLive, finalText: run.finalText), isLive: run.isLive, height: $mdHeight, onWorkspaceFile: { filePath = $0 })
+                    } else if run.isLive {
+                        Text("还没有终态正文").font(.subheadline).foregroundStyle(.secondary)
+                            .padding(.top, 12)
                     } else {
-                        DetailThreadBlock(items: thread)
+                        Text("没有正文").font(.subheadline).foregroundStyle(.secondary)
+                            .padding(.top, 12)
                     }
                     if let ask = run.pendingAsk {
                         AskView(runId: runId, ask: ask) { await reload() }
+                            .padding(.top, 12)
                     }
+
                     if !run.heldOutbound.isEmpty {
                         VStack(alignment: .leading, spacing: 6) {
                             Text("等待打进 Composer")
@@ -1746,6 +1885,7 @@ struct RunDetailView: View {
                         }
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(12)
+                        .padding(.top, 12)
                         .background(hub.card, in: RoundedRectangle(cornerRadius: Hub.radius, style: .continuous))
                         .overlay {
                             RoundedRectangle(cornerRadius: Hub.radius, style: .continuous)
@@ -1789,12 +1929,47 @@ struct RunDetailView: View {
                         }
                     }
                 } else if let err {
-                    Text(err).foregroundStyle(hub.destructive)
+                    DetailNotice(text: err)
                 } else {
                     ProgressView()
                 }
             }
             .padding()
+            .id("detail-top")
+            .background {
+                GeometryReader { geo in
+                    Color.clear.preference(
+                        key: DetailScrollOffsetKey.self,
+                        value: -geo.frame(in: .named("detailScroll")).minY
+                    )
+                }
+            }
+        }
+        .coordinateSpace(name: "detailScroll")
+        .background {
+            GeometryReader { geo in
+                Color.clear
+                    .onAppear { detailViewport = geo.size.height }
+                    .onChange(of: geo.size.height) { _, height in detailViewport = height }
+            }
+        }
+        .onPreferenceChange(DetailScrollOffsetKey.self) { offset in
+            let next = detailViewport > 0 && offset > detailViewport
+            if next != showBackToTop { showBackToTop = next }
+        }
+        .overlay(alignment: .bottomTrailing) {
+            if showBackToTop {
+                ListJumpCircleButton(systemImage: "chevron.up", label: "回到顶部") {
+                    withAnimation(.easeInOut(duration: 0.35)) {
+                        proxy.scrollTo("detail-top", anchor: .top)
+                    }
+                }
+                .padding(.trailing, 16)
+                .padding(.bottom, 16)
+                .transition(.opacity.combined(with: .scale(scale: 0.86)))
+            }
+        }
+        .animation(.easeOut(duration: 0.18), value: showBackToTop)
         }
         .safeAreaInset(edge: .bottom) {
             if let run {
@@ -1839,7 +2014,6 @@ struct RunDetailView: View {
         .task(id: runId) {
             copied = false
             mdHeight = 120
-            promptHeight = 40
             if run == nil { run = streamed }
             session.watchingId = runId
             session.markOpened(runId)
@@ -2001,7 +2175,7 @@ struct RunDetailView: View {
         do {
             let page = try await session.api().chat(runId: runId)
             let pending = (run ?? streamed)?.latestPromptBody ?? ""
-            thread = detailCurrentRound(chatDisplayItems(page, pending: pending))
+            processFolds = detailProcessFolds(page, pending: pending)
         } catch {
             if isCancelledRequest(error) { return }
         }
@@ -2030,24 +2204,41 @@ struct DetailThreadBlock: View {
 
 struct ChatTurnBubble: View {
     let turn: ChatTurnDTO
+    var onWorkspaceFile: ((String) -> Void)? = nil
     @Environment(\.hub) private var hub
-    @State private var height: CGFloat = 20
+    @State private var expanded = false
     private var isUser: Bool { turn.role == "user" }
+    private var preview: MarkdownBlocks.CollapsedPlainPreview { MarkdownBlocks.collapsedPlainPreview(turn.text) }
 
     var body: some View {
-        MarkdownWebView(text: turn.text, height: $height)
-            .frame(height: max(height, 20), alignment: .topLeading)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.horizontal, isUser ? 14 : 0)
-            .padding(.vertical, isUser ? 8 : 0)
-            .background {
-                if isUser {
-                    RoundedRectangle(cornerRadius: 16, style: .continuous).fill(hub.muted)
-                }
+        VStack(alignment: isUser ? .trailing : .leading, spacing: 0) {
+            if !expanded {
+                CollapsedPlainPreview(text: preview.text)
+            } else {
+                MarkdownBlockColumn(blocks: MarkdownBlocks.parse(turn.text), onWorkspaceFile: onWorkspaceFile)
             }
-            // 宽度用列表给出的（已经扣过 16pt 内边距）。按整屏算会从右侧溢出，文字贴边。
-            .padding(.leading, isUser ? 48 : 0)
-            .frame(maxWidth: .infinity, alignment: isUser ? .trailing : .leading)
+            if preview.overflows {
+                Button {
+                    withAnimation(.easeInOut(duration: 0.2)) { expanded.toggle() }
+                } label: {
+                    Text(markdownToggleLabel(expanded))
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundStyle(hub.mutedForeground)
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(.horizontal, isUser ? 14 : 0)
+        .padding(.vertical, isUser ? 8 : 0)
+        .background {
+            if isUser {
+                RoundedRectangle(cornerRadius: 16, style: .continuous).fill(hub.muted)
+            }
+        }
+        // 宽度用列表给出的（已经扣过 16pt 内边距）。按整屏算会从右侧溢出，文字贴边。
+        .padding(.leading, isUser ? 48 : 0)
+        .frame(maxWidth: .infinity, alignment: isUser ? .trailing : .leading)
+        .onChange(of: turn.text) { _, _ in expanded = false }
     }
 }
 
@@ -2122,6 +2313,8 @@ struct ChatHistoryView: View {
     @State private var page: ChatPageDTO?
     @State private var err: String?
     @State private var loaded = false
+    @State private var jumpToBottomVisible = false
+    @State private var chatViewport: CGFloat = 0
 
     var body: some View {
         Group {
@@ -2137,17 +2330,53 @@ struct ChatHistoryView: View {
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 32)
             } else {
-                ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 16) {
-                        ForEach(Array(shownItems.enumerated()), id: \.offset) { _, item in
-                            if item.kind == "process", let label = item.label, let steps = item.steps, !steps.isEmpty {
-                                ProcessFoldRow(label: label, steps: steps)
-                            } else if item.kind == "user" || item.kind == "assistant", let text = item.text?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty {
-                                ChatTurnBubble(turn: ChatTurnDTO(role: item.kind, text: text))
+                ScrollViewReader { proxy in
+                    ScrollView {
+                        LazyVStack(alignment: .leading, spacing: 16) {
+                            ForEach(Array(shownItems.enumerated()), id: \.offset) { _, item in
+                                if item.kind == "process", let label = item.label, let steps = item.steps, !steps.isEmpty {
+                                    ProcessFoldRow(label: label, steps: steps)
+                                } else if item.kind == "user" || item.kind == "assistant", let text = item.text?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty {
+                                    ChatTurnBubble(turn: ChatTurnDTO(role: item.kind, text: text))
+                                }
+                            }
+                        }
+                        .padding(16)
+                        .id("chat-bottom")
+                        .background {
+                            GeometryReader { geo in
+                                Color.clear.preference(
+                                    key: ChatScrollContentBottomKey.self,
+                                    value: geo.frame(in: .named("chatScroll")).maxY
+                                )
                             }
                         }
                     }
-                    .padding(16)
+                    .coordinateSpace(name: "chatScroll")
+                    .background {
+                        GeometryReader { geo in
+                            Color.clear
+                                .onAppear { chatViewport = geo.size.height }
+                                .onChange(of: geo.size.height) { _, height in chatViewport = height }
+                        }
+                    }
+                    .onPreferenceChange(ChatScrollContentBottomKey.self) { bottom in
+                        let next = showJumpToBottom(contentBottom: bottom, viewportHeight: chatViewport)
+                        if next != jumpToBottomVisible { jumpToBottomVisible = next }
+                    }
+                    .overlay(alignment: .bottomTrailing) {
+                        if jumpToBottomVisible {
+                            ListJumpCircleButton(systemImage: "chevron.down", label: "跳到最底部") {
+                                withAnimation(.easeInOut(duration: 0.35)) {
+                                    proxy.scrollTo("chat-bottom", anchor: .bottom)
+                                }
+                            }
+                            .padding(.trailing, 16)
+                            .padding(.bottom, 16)
+                            .transition(.opacity.combined(with: .scale(scale: 0.86)))
+                        }
+                    }
+                    .animation(.easeOut(duration: 0.18), value: jumpToBottomVisible)
                 }
             }
         }
@@ -2222,16 +2451,24 @@ struct WorkspaceFileView: View {
                 Text(err).foregroundStyle(.red).padding()
             } else if let file {
                 ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 0) {
                     if markdown {
-                        MarkdownWebView(text: file.text, height: $height, onWorkspaceFile: { nestedPath = $0 })
-                            .frame(height: max(height, 80))
-                            .padding()
+                        let fileParts = MarkdownBlocks.flowItems(MarkdownBlocks.parse(file.text))
+                        ForEach(Array(fileParts.enumerated()), id: \.offset) { i, part in
+                            MarkdownBlockColumn(
+                                blocks: part.blocks,
+                                onWorkspaceFile: { nestedPath = $0 },
+                                prevSibling: i == 0 ? nil : fileParts[i - 1].blocks.last,
+                                isDocumentEnd: i == fileParts.count - 1
+                            )
+                        }
                     } else {
                         Text(file.text)
                             .font(.system(.footnote, design: .monospaced))
                             .frame(maxWidth: .infinity, alignment: .leading)
-                            .padding()
                     }
+                    }
+                    .padding()
                 }
             } else {
                 ProgressView().padding()
@@ -2282,8 +2519,7 @@ struct AskView: View {
                     .fixedSize(horizontal: false, vertical: true)
                 if let overview = ask.questions.first?.options.first?.text,
                    !overview.isEmpty, overview != "Build" {
-                    MarkdownWebView(text: overview, height: $planHeight)
-                        .frame(height: max(planHeight, 80))
+                    MarkdownDocumentView(text: overview)
                 }
                 if let err { Text(err).foregroundStyle(.red) }
                 if canContinue {

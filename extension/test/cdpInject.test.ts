@@ -2011,7 +2011,7 @@ describe("AskQuestion CDP driver", () => {
 
   test("extension shares windowId CDP deps and returns image paste result object", () => {
     const src = readFileSync(join(import.meta.dir, "../src/extension.ts"), "utf8");
-    expect(src).toMatch(/const cdpDeps = \{ port: config\.cdpPort, log, windowId, cdpLockPath \}/);
+    expect(src).toMatch(/const cdpDeps = \{[\s\S]*port: config\.cdpPort[\s\S]*windowId[\s\S]*cdpLockPath[\s\S]*windowTitle:/);
     expect(src).toMatch(/createCdpSubmitter\(cdpDeps\)/);
     expect(src).toMatch(/createImagePaster\(cdpDeps\)/);
     expect(src).toMatch(/createFileMentionPaster\(cdpDeps\)/);

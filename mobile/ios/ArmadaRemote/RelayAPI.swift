@@ -564,7 +564,7 @@ func detailCurrentRound(_ items: [ChatItemDTO]) -> [ChatItemDTO] {
 
 /// 详情页只展开思考折叠，不把整段对话搬进来。
 func detailProcessFolds(_ page: ChatPageDTO, pending: String) -> [ChatItemDTO] {
-    chatDisplayItems(page, pending: pending).filter { item in
+    detailCurrentRound(chatDisplayItems(page, pending: pending)).filter { item in
         item.kind == "process" && !(item.steps ?? []).isEmpty
     }
 }
@@ -705,6 +705,53 @@ enum RelayAPIError: LocalizedError {
         }
     }
 
+    static let transportNotice = "连不上中转。页面上的内容可能不是最新的，下拉可以再试。"
+
+    /// 已知错误码用操作员文案。连接失败不把主机、IP 和端口露出来。
+    static func presentFailure(_ raw: String?) -> String? {
+        let text = raw?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if text.isEmpty { return nil }
+        let known = operatorMessage(text)
+        if known != text { return known }
+        if isRawTransport(text) { return transportNotice }
+        return text
+    }
+
+    static func presentFailure(_ error: URLError) -> String? {
+        if error.code == .cancelled { return nil }
+        switch error.code {
+        case .notConnectedToInternet, .cannotFindHost, .cannotConnectToHost, .dnsLookupFailed,
+             .timedOut, .networkConnectionLost, .secureConnectionFailed, .cannotLoadFromNetwork,
+             .internationalRoamingOff, .dataNotAllowed:
+            return transportNotice
+        default:
+            return presentFailure(error.localizedDescription)
+        }
+    }
+
+    static func isRawTransport(_ text: String) -> Bool {
+        let t = text.lowercased()
+        return t.hasPrefix("failed to connect")
+            || t.hasPrefix("unable to resolve host")
+            || t.contains("connection refused")
+            || t.contains("connection reset")
+            || t.contains("connection timed out")
+            || t.contains("connect timed out")
+            || t.contains("network is unreachable")
+            || t.contains("software caused connection abort")
+            || t.contains("unexpected end of stream")
+            || t.contains("ssl handshake")
+            || t.contains("certificate")
+            || t == "timeout"
+            || t == "bad url"
+            || t == "bad prompt"
+            || t.hasPrefix("the internet connection appears to be offline")
+            || t.hasPrefix("could not connect to the server")
+            || t.hasPrefix("a server with the specified hostname could not be found")
+            || t.hasPrefix("the request timed out")
+            || t.hasPrefix("the network connection was lost")
+    }
+
     static func operatorMessage(_ code: String) -> String {
         switch code {
         case "CONVERSATION_BUSY": return "该对话仍在排队或绑定，结束后才能续聊"
@@ -733,6 +780,7 @@ enum RelayAPIError: LocalizedError {
         case "IMAGE_PASTE_DISABLED": return "被控机关了贴图"
         case "IMAGE_PASTE_FAILED": return "图片没贴进 Cursor，请重试"
         case "FOLLOWUP_NOT_STARTED": return "续聊没有发出去。Cursor 没有开始这一轮，上一轮答复还在。"
+        case "FOLLOWUP_COMPOSER_UNCONFIRMED": return "续聊没有发出去。没有确认已经打开绑定会话，所以没有发出按键。"
         case "NO_ACTIVITY": return "已经开始，但有几分钟没有新的思考、工具或回复。"
         case "COMPOSER_ERROR": return "Cursor 提交时中断了这一轮，没有生成回复。"
         case "NO_ROUTE": return "当前中转还不支持发图"

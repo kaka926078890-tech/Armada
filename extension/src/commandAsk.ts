@@ -1,4 +1,5 @@
 import { COMPOSER_OPEN } from "./commandSubmit";
+import { clickPlanBuildInWorkbench } from "./workbenchComposer";
 import type { AskKey } from "./winComposerKeys";
 
 export type AskKeyDeps = {
@@ -94,4 +95,25 @@ export async function submitAskByKeys(
   }
   await deps.key("ENTER");
   return { ok: true };
+}
+
+
+
+/**
+ * Created Plan 的 Build：打开绑定对话后，在本窗页面上点 Build。
+ * 不依赖前台焦点或系统按键，也不打开 9222。选不中就失败上报。
+ */
+export async function submitPlanBuildOnPage(
+  deps: {
+    executeCommand: (command: string, ...args: unknown[]) => Promise<unknown>;
+    evaluate: (source: string) => Promise<string>;
+    sleep: (ms: number) => Promise<void>;
+  },
+  input: { conversationId: string; shouldAbort?: () => boolean },
+): Promise<{ ok: boolean; reason?: string }> {
+  if (input.shouldAbort?.()) return { ok: false, reason: "CANCELLED" };
+  await deps.executeCommand(COMPOSER_OPEN, input.conversationId, { skipFocus: true });
+  await deps.sleep(200);
+  if (input.shouldAbort?.()) return { ok: false, reason: "CANCELLED" };
+  return clickPlanBuildInWorkbench({ evaluate: deps.evaluate });
 }

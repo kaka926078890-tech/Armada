@@ -26,7 +26,8 @@ export type WinResidentDeps = {
 
 export type WinResident = {
   /** `line === null` only waits until READY. A non-OK reply rejects with that line, or FOCUS_LOST. */
-  request(line: string | null, opTimeoutMs: number, timeoutError: string): Promise<void>;
+  /** Resolves to the reply line. `OK` and `OK\\t...` are success. */
+  request(line: string | null, opTimeoutMs: number, timeoutError: string): Promise<string>;
   close(): Promise<void>;
 };
 
@@ -120,14 +121,14 @@ export function createWinResident(over: WinResidentDeps = {}): WinResident {
 
   let chain: Promise<void> = Promise.resolve();
 
-  function request(line: string | null, opTimeoutMs: number, timeoutError: string): Promise<void> {
+  function request(line: string | null, opTimeoutMs: number, timeoutError: string): Promise<string> {
     const run = chain.then(async () => {
       await ready();
-      if (line == null) return;
+      if (line == null) return "";
       const pending = nextLine(opTimeoutMs, timeoutError);
       ensure().stdin.write(`${line}\n`);
       const got = await pending;
-      if (got === "OK") return;
+      if (got === "OK" || got.startsWith("OK\t")) return got;
       if (got === "FOCUS" || got === "NOHWND") throw new Error("FOCUS_LOST");
       throw new Error(timeoutError);
     });

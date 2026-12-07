@@ -5,6 +5,8 @@
  * Mac ` — ` 与 Windows ` - ` 同一套函数；产品名右侧装饰（Untracked / Modified / 1 problem）丢弃。
  */
 
+import { workspacePathIn } from "./workspacePath";
+
 export type CdpTarget = {
   type?: string;
   title?: unknown;
@@ -28,12 +30,43 @@ function findProductRange(parts: string[]): { start: number; end: number } | nul
     if (parts[i] === "Insiders" && i >= 1 && parts[i - 1] === "Code") return { start: i - 1, end: i };
     if (parts[i] === "OSS" && i >= 1 && parts[i - 1] === "Code") return { start: i - 1, end: i };
     if (parts[i] === "Cursor") return { start: i, end: i };
+    // 显示名在标题末尾时是产品名。放在第一段（例如 Grok Build Settings）时不当产品名，否则最后一段工作区会对不上。
+    if (i > 0 && parts[i] === "Grok Build") return { start: i, end: i };
   }
   return null;
 }
 
 export function workspaceFolderName(workspaceRoot: string): string {
   return workspaceRoot.split(/[\\/]/).filter(Boolean).pop() ?? workspaceRoot;
+}
+
+/**
+ * 续聊用来对窗口标题的名字。
+ * 多根工作区的窗口标题是 .code-workspace 文件名，不是里面某一个根目录。
+ * 本窗口已经打开该根目录时用工作区名；否则仍用根目录最后一段，对不上就失败。
+ */
+/** Cursor 多根工作区的 `workspace.name` 有时带 ` (Workspace)`，窗口标题段不含这层外壳。 */
+export function workspaceMatchName(name: string): string {
+  return name.trim().replace(/ \(Workspace\)$/, "").trim();
+}
+
+function workspaceFileStem(file: string | undefined): string {
+  const base = workspaceFolderName(file ?? "");
+  return workspaceMatchName(base.replace(/\.code-workspace$/i, ""));
+}
+
+export function followupWindowTitle(opts: {
+  workspaceRoot?: string;
+  openFolders: readonly string[];
+  workspaceName?: string;
+  /** 本窗的 .code-workspace。workspace.name 为空时用它的文件名，避免退回某一个根目录。 */
+  workspaceFile?: string;
+}): string {
+  const root = opts.workspaceRoot?.trim() ?? "";
+  const folder = root ? workspaceFolderName(root) : "";
+  const name = workspaceMatchName(opts.workspaceName ?? "") || workspaceFileStem(opts.workspaceFile);
+  if (root && name && workspacePathIn(root, [...opts.openFolders])) return name;
+  return folder || name;
 }
 
 /** 文件夹名，以及同名的 `.code-workspace` / `… (Workspace)` 标题段。 */
@@ -74,8 +107,8 @@ export function titleMatchesWorkspace(title: string, folder: string): boolean {
   return false;
 }
 
-export function pickCdpPage(targets: CdpTarget[], workspaceRoot: string): PickCdpPage {
-  const folder = workspaceFolderName(workspaceRoot);
+export function pickCdpPage(targets: CdpTarget[], workspaceRoot: string, windowTitle?: string): PickCdpPage {
+  const folder = workspaceMatchName(windowTitle ?? "") || workspaceFolderName(workspaceRoot);
   const pages = targets.filter(
     (t) => t.type === "page" && typeof t.title === "string" && titleMatchesWorkspace(t.title, folder),
   );

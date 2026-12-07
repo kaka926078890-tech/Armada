@@ -24,7 +24,7 @@
 import { request as httpRequest } from "http";
 import { parseAskInspect, parsePlanInspect, planInspectToAsk, type AskInspect } from "./askDetect";
 import { acquireCdpLock, CDP_LOCK_WAIT_MS } from "./cdpLock";
-import { pickCdpPage, titleMatchesWorkspace, workspaceFolderName } from "./cdpPage";
+import { pickCdpPage, titleMatchesWorkspace, workspaceFolderName, workspaceMatchName } from "./cdpPage";
 import { WS_HEARTBEAT_MS } from "./wsClient";
 
 export interface CdpSubmitResult {
@@ -45,6 +45,8 @@ export interface CdpSubmitterDeps {
   log?: (s: string) => void;
   /** vscode.env.sessionId；缺省时不扫 stamp，选窗只走标题切段。 */
   windowId?: string;
+  /** 多根工作区的窗口标题是工作区文件名，不是某一个根目录。缺省时仍用根目录最后一段。 */
+  windowTitle?: string | (() => string);
   /** Runtime.evaluate 不返回时的上限。缺省 4s。卡住的 target 不能占住 Ask 轮询。 */
   callTimeoutMs?: number;
   /** 与 executor 共用的 cdp.lock。问询拿不到就本拍 unknown，不连接 9222。 */
@@ -288,6 +290,47 @@ export const COMPOSER_FOCUS_JS = `function (prompt, reclaim) {
     if (head != null) { shown = armadaBreaks(head).trim(); break; }
   }
   return "NON_EMPTY:" + shown;
+}`;
+
+export const COMPOSER_SET_TEXT_JS = `function (text) {
+  ${DRAFT_HELPERS}
+  var els = ${VISIBLE_ELS};
+  if (!els.length) return "NO_INPUT";
+  var want = String(text || "");
+  var el = document.activeElement;
+  if (!el || els.indexOf(el) < 0) {
+    el = null;
+    for (var i = 0; i < els.length; i++) {
+      var raw = armadaComposerText(els[i]);
+      if (raw == null) continue;
+      if (!armadaBreaks(raw).trim()) { el = els[i]; break; }
+      if (!el) el = els[i];
+    }
+  }
+  if (!el) return "NO_EDITOR";
+  if (typeof el.focus === "function") el.focus();
+  var lex = el.__lexicalEditor;
+  if (lex && typeof lex.parseEditorState === "function" && typeof lex.setEditorState === "function") {
+    try {
+      var paras = want.split("\\n");
+      var children = [];
+      for (var p = 0; p < paras.length; p++) {
+        var line = paras[p];
+        children.push({
+          type: "paragraph", version: 1, direction: "ltr", format: "", indent: 0,
+          children: line ? [{ type: "text", version: 1, text: line, detail: 0, format: 0, mode: "normal", style: "" }] : [],
+        });
+      }
+      var state = { root: { type: "root", version: 1, children: children, direction: "ltr", format: "", indent: 0 } };
+      lex.setEditorState(lex.parseEditorState(state));
+      return "OK";
+    } catch (e) {}
+  }
+  var tip = el.editor;
+  if (tip && tip.commands && typeof tip.commands.setContent === "function") {
+    try { tip.commands.setContent(want); return "OK"; } catch (e) {}
+  }
+  return "NO_EDITOR_API";
 }`;
 
 export const COMPOSER_VERIFY_JS = `function (prompt) {
@@ -977,6 +1020,11 @@ type PageConnectOpts = {
   listOnce?: boolean;
 };
 
+function pageTitleKey(deps: CdpSubmitterDeps, workspaceRoot: string): string {
+  const raw = typeof deps.windowTitle === "function" ? deps.windowTitle() : deps.windowTitle;
+  return workspaceMatchName(raw ?? "") || workspaceFolderName(workspaceRoot);
+}
+
 async function connectWorkspacePage(
   deps: Required<Pick<CdpSubmitterDeps, "port">> & CdpSubmitterDeps,
   workspaceRoot: string,
@@ -1072,7 +1120,8 @@ async function connectWorkspacePage(
       closeExcept(null);
       return { ok: false, reason: "WINDOW_TARGET_AMBIGUOUS" };
     }
-    const titleHits = opened.filter((o) => titleMatchesWorkspace(o.title, workspaceFolderName(workspaceRoot)));
+    const titleKey = pageTitleKey(deps, workspaceRoot);
+    const titleHits = opened.filter((o) => titleMatchesWorkspace(o.title, titleKey));
     const unstamped = titleHits.filter((o) => !o.stamp);
     if (unstamped.length === 1) {
       const chosen = unstamped[0]!;
@@ -1099,7 +1148,7 @@ async function connectWorkspacePage(
     if (opened.length === 0 && connectFail) return { ok: false, reason: connectFail };
     return { ok: false, reason: "WINDOW_TARGET_NOT_FOUND" };
   }
-  const picked = pickCdpPage(targets, workspaceRoot);
+  const picked = pickCdpPage(targets, workspaceRoot, pageTitleKey(deps, workspaceRoot));
   if (!picked.ok) return picked;
   if (pastDeadline()) return { ok: false, reason: "CDP_SCAN_BUDGET" };
   try {

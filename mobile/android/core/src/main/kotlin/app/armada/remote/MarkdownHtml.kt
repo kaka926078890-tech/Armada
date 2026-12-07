@@ -3,12 +3,30 @@ package app.armada.remote
 object MarkdownHtml {
     // Trailing script/style have no box. Keep in sync with iOS MarkdownHeight.measureJavaScript and mobile/markdown-measure.ts.
     const val MEASURE_JS =
-        "(function(){var b=document.body;if(!b||!b.lastElementChild)return 1;var last=b.lastElementChild;while(last&&(last.tagName==='SCRIPT'||last.tagName==='STYLE'))last=last.previousElementSibling;if(!last)return 1;var mb=parseFloat(getComputedStyle(last).marginBottom)||0;return Math.ceil(Math.max(last.getBoundingClientRect().bottom+mb-b.getBoundingClientRect().top,1));})()"
+        "(function(){var b=document.body;if(!b)return 1;var root=(b.querySelector&&b.querySelector('.md-viewport'))||b;if(!root.lastElementChild)return 1;var last=root.lastElementChild;while(last&&(last.tagName==='SCRIPT'||last.tagName==='STYLE'))last=last.previousElementSibling;if(!last)return 1;var mb=parseFloat(getComputedStyle(last).marginBottom)||0;var top=(root.getBoundingClientRect&&root.getBoundingClientRect().top)||0;return Math.ceil(Math.max(last.getBoundingClientRect().bottom+mb-top+(root.scrollTop||0),1));})()"
 
-    fun from(source: String, fontScale: String = "normal", theme: String = "dark"): String {
-        val blocks = splitFences(source.replace("\r\n", "\n"))
-        val inner = blocks.joinToString("") { renderBlock(it) }
-        val mermaid = blocks.any { it is Block.Fence && it.lang == "mermaid" }
+    /** Toggle overflow. Does not set a 0px viewport height, which would hide the text. */
+    fun viewportOverflowJs(scrollable: Boolean): String = viewportSizeJs(viewportPx = 0, scrollable = scrollable)
+
+    /**
+     * Pin the in-page viewport to a real pixel height from the native view.
+     * Skip the assignment when [viewportPx] is 0 so a not-yet-laid-out WebView
+     * cannot collapse --armada-vh and clip the markdown.
+     */
+    fun viewportSizeJs(viewportPx: Int, scrollable: Boolean): String {
+        val mode = if (scrollable) "auto" else "hidden"
+        val setVar = if (viewportPx > 0) {
+            "document.documentElement.style.setProperty('--armada-vh','${viewportPx}px');"
+        } else {
+            ""
+        }
+        return "(function(){${setVar}var v=document.querySelector('.md-viewport');if(!v)return;v.style.overflowY='$mode';if('$mode'==='hidden')v.scrollTop=0;})()"
+    }
+
+    fun from(source: String, fontScale: String = "normal", theme: String = "dark", viewportPx: Int? = null): String {
+        val blocks = MarkdownBlocks.parse(source)
+        val inner = renderArticle(blocks)
+        val mermaid = blocks.any { it is MdBlock.Mermaid }
         val scale = when (fontScale) {
             "large" -> "1.25"
             "xlarge" -> "1.5"
@@ -24,17 +42,20 @@ object MarkdownHtml {
         val link = if (dark) "#599ce7" else "#3b82c4"
         val quote = if (dark) "#2a2a2a" else "#e5e5e5"
         val scripts = if (mermaid) """<script src="mermaid.min.js"></script><script src="mermaid-boot.js"></script>""" else ""
+        val vhDecl = viewportPx?.takeIf { it > 0 }?.let { "--armada-vh: ${it}px; " } ?: ""
         return """<!doctype html><html data-theme="${if (dark) "dark" else "light"}"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">
 <style>
-:root { color-scheme: ${if (dark) "dark" else "light"}; --md-scale: $scale; }
-html, body { margin: 0; padding: 0; height: auto; min-height: 0; }
+:root { color-scheme: ${if (dark) "dark" else "light"}; --md-scale: $scale; $vhDecl}
+html, body { margin: 0; padding: 0; height: auto; max-height: none; overflow: hidden; }
 body {
   font: calc(13px * var(--md-scale))/1.65 sans-serif;
   color: $fg;
   word-wrap: break-word;
   overflow-wrap: anywhere;
 }
+.md-viewport { height: auto; max-height: var(--armada-vh, none); overflow-x: hidden; overflow-y: hidden; -webkit-overflow-scrolling: touch; }
+img, video, canvas { max-width: 100%; max-height: min(720px, var(--armada-vh, 720px)); height: auto; }
 h1 { font-size: calc(16px * var(--md-scale)); font-weight: 600; margin: 12px 0 4px; color: $heading; }
 h2 { font-size: calc(15px * var(--md-scale)); font-weight: 600; margin: 12px 0 4px; color: $heading; }
 h3 { font-size: calc(14px * var(--md-scale)); font-weight: 500; margin: 12px 0 4px; color: $heading; }
@@ -48,8 +69,9 @@ blockquote { border-left: 2px solid $quote; padding-left: 12px; color: $muted; m
 a { color: $link; text-decoration: none; }
 pre {
   margin: 0 0 8px; padding: 10px; border-radius: 6px;
-  background: $codeBg; color: $codeFg; overflow-x: auto; font-size: calc(12px * var(--md-scale));
+  background: $codeBg; color: $codeFg; overflow: auto; font-size: calc(12px * var(--md-scale));
   font-family: ui-monospace, monospace;
+  max-width: 100%; max-height: min(720px, var(--armada-vh, 720px));
 }
 pre code { background: none; padding: 0; font-size: calc(12px * var(--md-scale)); }
 code {
@@ -59,179 +81,67 @@ code {
 table { border-collapse: collapse; font-size: calc(12px * var(--md-scale)); margin: 0 0 8px; width: 100%; }
 th, td { border: 1px solid $border; padding: 4px 8px; text-align: left; vertical-align: top; }
 th { font-weight: 600; }
-.wrap { overflow-x: auto; margin: 0 0 8px; }
-.mermaid { margin: 0 0 8px; overflow-x: auto; background: transparent; }
-.mermaid svg { max-width: 100%; height: auto; }
+.wrap { overflow: auto; margin: 0 0 8px; max-width: 100%; max-height: min(720px, var(--armada-vh, 720px)); }
+.mermaid { margin: 0 0 8px; overflow: auto; background: transparent; max-width: 100%; max-height: min(720px, var(--armada-vh, 720px)); }
+.mermaid svg { max-width: 100%; max-height: min(720px, var(--armada-vh, 720px)); height: auto; }
 .mermaid .background { fill: transparent !important; }
-</style></head><body>$inner$scripts</body></html>"""
+</style></head><body><div class="md-viewport">$inner</div>$scripts</body></html>"""
     }
 
-    private sealed class Block {
-        data class Html(val html: String) : Block()
-        data class Fence(val lang: String, val code: String) : Block()
-    }
+    /**
+     * `--armada-vh` is in this platform's WebView CSS pixels, which are not interchangeable:
+     * Android writes physical pixels (`shownDp * density`) to match the island frame's layout px.
+     * iOS writes points (the island frame height in points). WKWebView uses width=device-width
+     * and initial-scale=1, so 1 CSS px == 1 point. Never pass Android physical pixels into the
+     * iOS CSS variable or the cap and the frame will misalign.
+     *
+     * Remaining WebViews are Mermaid islands only. The native frame height is always
+     * min(content, cap) — never unconstrained wrap_content.
+     */
+    fun mermaidDocument(code: String, fontScale: String = "normal", theme: String = "dark", viewportPx: Int? = null): String =
+        from("```mermaid\n$code\n```", fontScale, theme, viewportPx)
 
-    private fun fenceLang(info: String): String {
-        val token = info.trim().split(Regex("\\s+")).firstOrNull() ?: ""
-        return token.lowercase()
-    }
+    internal fun renderArticle(blocks: List<MdBlock>): String =
+        blocks.joinToString("") { renderBlock(it) }
 
-    private fun splitFences(source: String): List<Block> {
-        val out = mutableListOf<Block>()
-        var rest = source
-        while (true) {
-            val start = rest.indexOf("```")
-            if (start < 0) {
-                if (rest.trim().isNotEmpty()) out += parseFlow(rest).map { Block.Html(it) }
-                break
-            }
-            val before = rest.substring(0, start)
-            if (before.trim().isNotEmpty()) out += parseFlow(before).map { Block.Html(it) }
-            rest = rest.substring(start + 3)
-            val nl = rest.indexOf('\n')
-            val lang = fenceLang(if (nl < 0) rest else rest.substring(0, nl))
-            rest = if (nl < 0) "" else rest.substring(nl + 1)
-            val end = rest.indexOf("```")
-            if (end >= 0) {
-                out += Block.Fence(lang, rest.substring(0, end).trim('\n'))
-                rest = rest.substring(end + 3).removePrefix("\n")
-            } else {
-                out += Block.Fence(lang, rest)
-                rest = ""
-            }
+    private fun renderBlock(b: MdBlock): String = when (b) {
+        is MdBlock.Mermaid -> "<div class=\"mermaid\">${escape(b.code)}</div>"
+        is MdBlock.CodeFence -> "<pre><code>${escape(b.code)}</code></pre>"
+        is MdBlock.Paragraph -> "<p>${renderInlines(b.spans)}</p>"
+        is MdBlock.Heading -> "<h${b.level}>${renderInlines(b.spans)}</h${b.level}>"
+        is MdBlock.Quote -> "<blockquote>${renderInlines(b.spans)}</blockquote>"
+        is MdBlock.Rule -> "<hr>"
+        is MdBlock.ListBlock -> {
+            val tag = if (b.ordered) "ol" else "ul"
+            "<$tag>" + b.items.joinToString("") { "<li>${renderInlines(it)}</li>" } + "</$tag>"
         }
-        return out
+        is MdBlock.Table -> renderTable(b)
     }
 
-    private fun renderBlock(b: Block): String = when (b) {
-        is Block.Fence -> if (b.lang == "mermaid") {
-            "<div class=\"mermaid\">${escape(b.code)}</div>"
-        } else {
-            "<pre><code>${escape(b.code)}</code></pre>"
-        }
-        is Block.Html -> b.html
-    }
-
-    private fun parseFlow(text: String): List<String> {
-        val lines = text.split("\n")
-        var i = 0
-        val out = mutableListOf<String>()
-        while (i < lines.size) {
-            val t = lines[i].trim()
-            if (t.isEmpty()) { i++; continue }
-            if (t.startsWith("|") && t.contains("|")) {
-                val rows = mutableListOf<String>()
-                while (i < lines.size) {
-                    val r = lines[i].trim()
-                    if (r.startsWith("|")) { rows += r; i++ } else break
-                }
-                out += renderTable(rows)
-                continue
-            }
-            if (t == "---" || t == "***" || t == "___") {
-                out += "<hr>"
-                i++
-                continue
-            }
-            if (t.startsWith("> ") || t == ">") {
-                val buf = mutableListOf<String>()
-                while (i < lines.size) {
-                    val r = lines[i].trim()
-                    when {
-                        r.startsWith("> ") -> { buf += r.removePrefix("> "); i++ }
-                        r == ">" -> { buf += ""; i++ }
-                        else -> break
-                    }
-                }
-                out += "<blockquote>${inline(buf.joinToString(" "))}</blockquote>"
-                continue
-            }
-            val headingParts = heading(t)
-            if (headingParts != null) {
-                out += "<h${headingParts.first}>${inline(headingParts.second)}</h${headingParts.first}>"
-                i++
-                continue
-            }
-            if (isUl(t) || isOl(t)) {
-                val ordered = isOl(t)
-                val items = mutableListOf<String>()
-                while (i < lines.size) {
-                    val r = lines[i].trim()
-                    val item = if (ordered) olItem(r) else ulItem(r)
-                    if (item != null) { items += item; i++ } else break
-                }
-                val tag = if (ordered) "ol" else "ul"
-                out += "<$tag>" + items.joinToString("") { "<li>${inline(it)}</li>" } + "</$tag>"
-                continue
-            }
-            val para = mutableListOf(t)
-            i++
-            while (i < lines.size) {
-                val r = lines[i].trim()
-                if (r.isEmpty() || r.startsWith("|") || r.startsWith("#") || r.startsWith("> ") || isUl(r) || isOl(r) || r == "---") break
-                para += r
-                i++
-            }
-            out += "<p>${inline(para.joinToString(" "))}</p>"
-        }
-        return out
-    }
-
-    private fun heading(t: String): Pair<Int, String>? = when {
-        t.startsWith("### ") -> 3 to t.removePrefix("### ")
-        t.startsWith("## ") -> 2 to t.removePrefix("## ")
-        t.startsWith("# ") -> 1 to t.removePrefix("# ")
-        else -> null
-    }
-
-    private fun isUl(t: String) = t.startsWith("- ") || t.startsWith("* ")
-    private fun ulItem(t: String): String? = when {
-        t.startsWith("- ") -> t.removePrefix("- ")
-        t.startsWith("* ") -> t.removePrefix("* ")
-        else -> null
-    }
-    private fun isOl(t: String) = olItem(t) != null
-    private fun olItem(t: String): String? {
-        val dot = t.indexOf('.')
-        if (dot <= 0) return null
-        val n = t.substring(0, dot)
-        if (n.any { !it.isDigit() }) return null
-        if (!t.substring(dot).startsWith(". ")) return null
-        return t.substring(dot + 2)
-    }
-
-    private fun renderTable(rows: List<String>): String {
-        val parsed = rows.map { row ->
-            val parts = row.split("|").map { it.trim() }.toMutableList()
-            if (parts.firstOrNull() == "") parts.removeFirst()
-            if (parts.lastOrNull() == "") parts.removeLast()
-            parts
-        }.filter { row -> !row.all { cell -> cell.all { it == '-' || it == ':' || it.isWhitespace() } } }
-        val head = parsed.firstOrNull() ?: return ""
-        val body = parsed.drop(1)
+    private fun renderTable(table: MdBlock.Table): String {
         val sb = StringBuilder("<div class=\"wrap\"><table><thead><tr>")
-        head.forEach { sb.append("<th>${inline(it)}</th>") }
+        table.head.forEach { sb.append("<th>${renderInlines(it)}</th>") }
         sb.append("</tr></thead><tbody>")
-        body.forEach { r ->
+        table.body.forEach { r ->
             sb.append("<tr>")
-            r.forEach { sb.append("<td>${inline(it)}</td>") }
+            r.forEach { sb.append("<td>${renderInlines(it)}</td>") }
             sb.append("</tr>")
         }
         sb.append("</tbody></table></div>")
         return sb.toString()
     }
 
-    private fun inline(raw: String): String {
-        var s = escape(raw)
-        s = s.replace(Regex("`([^`]+)`"), "<code>$1</code>")
-        s = s.replace(Regex("""\*\*([^*]+)\*\*"""), "<strong>$1</strong>")
-        s = s.replace(Regex("""\*([^*]+)\*"""), "<em>$1</em>")
-        s = s.replace(Regex("""\[([^\]]+)\]\(([^)]+)\)""")) { m ->
-            val label = m.groupValues[1]
-            val href = WorkspaceFile.rewriteHref(m.groupValues[2])
-            """<a href="${href.replace("\"", "&quot;")}">$label</a>"""
+    private fun renderInlines(spans: List<MdInline>): String = spans.joinToString("") { span ->
+        when (span) {
+            is MdInline.Text -> escape(span.text)
+            is MdInline.Code -> "<code>${escape(span.text)}</code>"
+            is MdInline.Bold -> "<strong>${escape(span.text)}</strong>"
+            is MdInline.Italic -> "<em>${escape(span.text)}</em>"
+            is MdInline.Link -> {
+                val href = span.href.replace("\"", "&quot;")
+                "<a href=\"$href\">${escape(span.label)}</a>"
+            }
         }
-        return s
     }
 
     private fun escape(s: String): String =

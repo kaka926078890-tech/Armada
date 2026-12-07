@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { followupTurnStarted } from "../src/followupStart";
-import { createMacKeySender, macKeyScript, macListCursorWindowNamesScript, macRaiseWindowScript, macResolveCursorProcessNameScript, pickCursorWindowName } from "../src/macComposerKeys";
+import { createMacKeySender, CURSOR_BUNDLE_ID, macFrontFocusedWindowScript, macKeyScript, macListCursorWindowsScript, pickCursorWindowName } from "../src/macComposerKeys";
 import { pickWorkbenchPage } from "../src/workbenchEval";
 
 /**
@@ -71,8 +71,9 @@ describe("07:48 finclip FOLLOWUP_NOT_STARTED regression", () => {
       exec: (args) => {
         calls.push(args);
         const script = args[1] ?? "";
-        if (script.includes("bundle identifier")) return "Cursor";
-        if (script.includes("character id 10")) return `${CHATKIT_TITLE}\n`;
+        if (script.includes("AXFocusedWindow")) return `Cursor\n${CHATKIT_TITLE}`;
+        if (script.includes("unix id of p")) return `1\t${CHATKIT_TITLE}\n`;
+        if (script.includes("CURSOR_PROCESS_NOT_FOUND")) return "Cursor";
         throw new Error("should not raise or type");
       },
     });
@@ -82,46 +83,38 @@ describe("07:48 finclip FOLLOWUP_NOT_STARTED regression", () => {
 });
 
 describe("08:22 finclip FOCUS_LOST regression", () => {
-  test("localized process name Grok Build still raises the finclip.code-workspace window", async () => {
+  test("opening the workspace file focuses finclip before any key", async () => {
     const titles = [
       "index.ts - chatkit-middleware - Cursor",
       "README.md - finclip.code-workspace - Cursor",
     ];
-    expect(pickCursorWindowName(titles, "finclip")).toBe("README.md - finclip.code-workspace - Cursor");
     const calls: string[][] = [];
     let focused = titles[0]!;
+    let opened = 0;
     const sender = createMacKeySender({
       sleep: async () => {},
       windowTitle: "finclip",
       raise: async () => false,
+      openWorkspace: async () => {
+        opened += 1;
+        focused = titles[1]!;
+        return true;
+      },
       exec: (args) => {
         calls.push(args);
         const script = args[1] ?? "";
-        if (script.includes("bundle identifier")) return "Grok Build";
-        if (script.includes("AXFocusedWindow")) {
-          if (!script.includes('tell process "Grok Build"')) throw new Error("read focus on the wrong process");
-          return `Grok Build\n${focused}`;
-        }
-        if (script.includes("character id 10")) {
-          if (!script.includes('tell process "Grok Build"')) throw new Error("listed the wrong process");
-          return titles.join("\n") + "\n";
-        }
-        if (script === macKeyScript("V")) {
-          expect(focused).toBe(titles[1]!);
-          return "";
-        }
-        if (script.includes("AXRaise")) {
-          focused = titles[1]!;
-          return "";
-        }
+        if (script.includes("AXFocusedWindow")) return `Grok Build\n${focused}\n${CURSOR_BUNDLE_ID}`;
+        if (script.includes("unix id of p") || script.includes("AXRaise")) throw new Error("title search");
+        if (script === macKeyScript("V")) return "";
         throw new Error(`unexpected script: ${script}`);
       },
     });
     await sender.paste();
+    expect(opened).toBe(1);
     const scripts = calls.map((c) => c[1]);
-    expect(scripts[0]).toBe(macResolveCursorProcessNameScript());
-    expect(scripts).toContain(macListCursorWindowNamesScript("Grok Build"));
-    expect(scripts).toContain(macRaiseWindowScript("README.md - finclip.code-workspace - Cursor", "Grok Build"));
+    expect(scripts[0]).toBe(macFrontFocusedWindowScript());
+    expect(scripts).not.toContain(macListCursorWindowsScript());
+    expect(scripts.some((s) => s.includes("AXRaise"))).toBe(false);
     expect(scripts.at(-1)).toBe(macKeyScript("V"));
   });
 });

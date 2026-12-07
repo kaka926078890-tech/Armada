@@ -11,30 +11,27 @@ import { matchHookToPending, claimConversation, eventBelongsToWindow, transcript
 import { TranscriptTailer } from "./transcript";
 import { Executor, CancelWatcher } from "./executor";
 import { createCdpSubmitter, createImagePaster, createFileMentionPaster, createComposerFinisher, createAskQuestionDriver, cdpReadyReport, probeCdpReadyForInject, type AskCdpInspect } from "./cdpInject";
-import { submitAskByKeys } from "./commandAsk";
+import { submitAskByKeys, submitPlanBuildOnPage } from "./commandAsk";
 import { execFileSync } from "child_process";
-import { followupKeyFailureReason, MENTION_MENU_EXPRESSION, submitFollowupByKeys } from "./commandFollowup";
+import { submitFollowupByKeys, submitFollowupInProcess } from "./commandFollowup";
 import { beginComposerCreateNew } from "./commandSubmit";
 import { readCursorModelCatalog } from "./cursorModels";
-import { createMacKeySender, macOpenCursorWorkspaceArgs, type MacKeyDeps } from "./macComposerKeys";
-import { evaluateInWorkbench, focusWorkbenchWindow } from "./workbenchEval";
+import { createMacKeySender, macOpenCursorWorkspaceArgs, macTargetWindowHasFocus, type MacKeyDeps } from "./macComposerKeys";
+import { followupWindowTitle } from "./cdpPage";
+import { claimWorkbenchForThisWindow, electronPageCount, evaluateInWorkbench, focusWorkbenchWindow, insertTextInWorkbench, pasteInWorkbench, setWorkbenchEvalLog } from "./workbenchEval";
+import { submitAskOnPage } from "./askPage";
+import { canFallbackToOsKeys, reasonAfterEmptyElectronKeys, submitOpenedComposerInWorkbench, withWorkbenchThenKeys } from "./workbenchComposer";
 import { createOsClipboardWriter } from "./osClipboard";
-import { createWinKeySender, type WinKeySender } from "./winComposerKeys";
-
-let sharedWinKeys: WinKeySender | null = null;
+import { createWinKeySender } from "./winComposerKeys";
+import { retireWinResident } from "./winResident";
 
 function createDesktopKeySender(over: Partial<MacKeyDeps> = {}) {
-  if (process.platform === "win32") {
-    if (!sharedWinKeys) sharedWinKeys = createWinKeySender();
-    return sharedWinKeys;
-  }
+  if (process.platform === "win32") return createWinKeySender({ windowTitle: over.windowTitle });
   return createMacKeySender(over);
 }
 
 function retireWinKeys() {
-  const cur = sharedWinKeys;
-  sharedWinKeys = null;
-  void cur?.close();
+  retireWinResident();
 }
 
 const desktopKeys = process.platform === "win32" || process.platform === "darwin";
@@ -72,6 +69,7 @@ export function activate(context: vscode.ExtensionContext): void {
 
   const out = vscode.window.createOutputChannel("Armada");
   const log = (s: string) => out.appendLine(`[${new Date().toLocaleTimeString()}] ${s}`);
+  setWorkbenchEvalLog(log);
   context.subscriptions.push(out);
 
   const config = loadConfig();
@@ -128,7 +126,17 @@ export function activate(context: vscode.ExtensionContext): void {
   const askPlanTextByRun = new Map<string, string>();
 
   const cdpLockPath = join(armadaDir, "cdp.lock");
-  const cdpDeps = { port: config.cdpPort, log, windowId, cdpLockPath };
+  const cdpDeps = {
+    port: config.cdpPort,
+    log,
+    windowId,
+    cdpLockPath,
+    windowTitle: () => followupWindowTitle({
+      openFolders: (vscode.workspace.workspaceFolders ?? []).map((folder) => folder.uri.fsPath),
+      workspaceName: vscode.workspace.name,
+      workspaceFile: vscode.workspace.workspaceFile?.fsPath,
+    }),
+  };
   const cdpSubmit = config.autoSubmit ? createCdpSubmitter(cdpDeps) : null;
   const imagePaster = createImagePaster(cdpDeps);
   const filePaster = createFileMentionPaster(cdpDeps);
@@ -370,7 +378,53 @@ export function activate(context: vscode.ExtensionContext): void {
     },
   });
 
+  const thisWorkbenchTarget = (workspaceRoot?: string) => ({
+    windowId,
+    workspaceFolder: followupWindowTitle({
+      workspaceRoot,
+      openFolders: (vscode.workspace.workspaceFolders ?? []).map((folder) => folder.uri.fsPath),
+      workspaceName: vscode.workspace.name,
+      workspaceFile: vscode.workspace.workspaceFile?.fsPath,
+    }),
+  });
+  const sleepMs = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+  const executeCommand = (command: string, ...args: unknown[]) =>
+    Promise.resolve(vscode.commands.executeCommand(command, ...args));
+
+  const revealWorkbenchClaim = async (token: { title: string; marker: string }) => {
+    const panel = vscode.window.createWebviewPanel(
+      "armada.workbenchClaim",
+      token.title,
+      { viewColumn: vscode.ViewColumn.Active, preserveFocus: true },
+      { enableScripts: false, retainContextWhenHidden: true },
+    );
+    // 不依赖 HTML 是否画出来；认窗靠 Electron 标题。
+    panel.webview.html = "<!DOCTYPE html><html><body></body></html>";
+    return { dispose: () => { try { panel.dispose(); } catch { /* already gone */ } } };
+  };
+  const claimThisWorkbench = () => claimWorkbenchForThisWindow(windowId, {
+    revealClaim: revealWorkbenchClaim,
+    sleep: sleepMs,
+    log,
+  });
+
+  void (async () => {
+    try {
+      for (const delay of [120, 400, 1500]) {
+        await sleepMs(delay);
+        if (await claimThisWorkbench()) {
+          log("workbench stamp ready");
+          return;
+        }
+      }
+      log("workbench stamp not claimed; in-process submit will retry before sending");
+    } catch (e) {
+      log(`workbench stamp failed: ${e instanceof Error ? e.message : String(e)}`);
+    }
+  })();
+
   const executor = new Executor({
+
     cdpLockPath,
     send: (m) => { log(`=> ${JSON.stringify(m)}`); core.enqueue(m); },
     addPending: (run) => {
@@ -406,100 +460,208 @@ export function activate(context: vscode.ExtensionContext): void {
         opts?.modelParams,
       ));
     },
-    commandFollowup: desktopKeys
-      ? async (conversationId, prompt, opts) => {
-          const windowTitle = opts?.workspaceRoot
-            ? opts.workspaceRoot.split(/[\\/]/).filter(Boolean).at(-1) ?? ""
-            : (vscode.workspace.name ?? "");
-          const keys = createDesktopKeySender({
-            raise: async () => {
-              const ok = await focusWorkbenchWindow(windowId, windowTitle);
-              log(`followup raise workbench=${ok} folder=${windowTitle}`);
-              return ok;
-            },
-            windowTitle,
-            log,
-            openWorkspace: async () => {
-              const target = vscode.workspace.workspaceFile?.fsPath
-                || opts?.workspaceRoot
-                || vscode.workspace.workspaceFolders?.[0]?.uri.fsPath
-                || "";
-              if (!target) return false;
-              try {
-                execFileSync("open", macOpenCursorWorkspaceArgs(target), { encoding: "utf8", timeout: 8_000 });
-                log(`followup raise open workspace=${target}`);
-                return true;
-              } catch (e) {
-                log(`followup raise open workspace failed: ${e instanceof Error ? e.message : String(e)}`);
-                return false;
-              }
-            },
-          });
-          const writer = createOsClipboardWriter();
-          try {
-            const submitted = await submitFollowupByKeys({
-              executeCommand: (command, ...args) => Promise.resolve(vscode.commands.executeCommand(command, ...args)),
-              writeText: (text) => vscode.env.clipboard.writeText(text),
+    commandFollowup: async (conversationId, prompt, opts) => {
+      const followupInput = {
+        conversationId,
+        prompt,
+        attachments: opts?.attachments,
+        shouldAbort: opts?.shouldAbort,
+        ...(opts?.model ? { model: opts.model, modelParams: opts.modelParams, previousModel: readCursorModelCatalog().current } : {}),
+      };
+      const target = thisWorkbenchTarget(opts?.workspaceRoot);
+      const writer = createOsClipboardWriter();
+      const runInProcess = async () => {
+        try {
+          const claimed = await claimThisWorkbench();
+          if (!claimed) log("followup claim did not stamp this window; submit will try pick anyway");
+          const submitted = await submitFollowupInProcess({
+            executeCommand,
+            sleep: sleepMs,
+            uriFile: (path) => vscode.Uri.file(path),
+            submitOpenedComposer: (input) => submitOpenedComposerInWorkbench({
+              evaluate: (source) => evaluateInWorkbench(source, target),
+              insertText: (text) => insertTextInWorkbench(text, target),
               writeImage: (bytes, mime) => writer.write(bytes, mime),
+              pasteInPage: () => pasteInWorkbench(target),
               readFile: (path) => readFileSync(path),
-              focusWindow: () => keys.focusWindow(),
-              clearDraft: () => keys.clearDraft(),
-              paste: () => keys.paste(),
-              enter: () => keys.enter(),
-              sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
-              uriFile: (path) => vscode.Uri.file(path),
-              typeText: (text) => keys.typeText(text),
-              tab: () => keys.key("TAB"),
-              escape: () => keys.key("ESC"),
-              readMentionMenu: () => evaluateInWorkbench(MENTION_MENU_EXPRESSION, {
-                windowId,
-                workspaceFolder: windowTitle,
-              }),
-            }, {
-              conversationId,
-              prompt,
-              attachments: opts?.attachments,
-              shouldAbort: opts?.shouldAbort,
-              ...(opts?.model ? { model: opts.model, modelParams: opts.modelParams, previousModel: readCursorModelCatalog().current } : {}),
-            });
-            log(`followup keys run conversation=${conversationId} ok=${submitted.ok}${submitted.reason ? ` reason=${submitted.reason}` : ""}`);
-            return submitted;
-          } catch (e) {
-            const reason = e instanceof Error ? e.message : String(e);
-            log(`key send failed: ${reason}`);
-            if (process.platform === "win32" && reason === "KEY_SEND_FAILED") retireWinKeys();
-            return { ok: false, reason: followupKeyFailureReason(e) };
-          } finally {
-            await writer.close();
-            if (process.platform !== "win32") await keys.close();
-          }
+              sleep: sleepMs,
+            }, input),
+          }, followupInput);
+          log(`followup in-process conversation=${conversationId} ok=${submitted.ok}${submitted.reason ? ` reason=${submitted.reason}` : ""}`);
+          return submitted;
+        } catch (e) {
+          const reason = e instanceof Error ? e.message : String(e);
+          log(`followup in-process failed: ${reason}`);
+          return { ok: false, reason: reason === "CANCELLED" ? reason : "WORKBENCH_UNAVAILABLE" };
         }
-      : undefined,
-    commandAnswerAsk: desktopKeys
-      ? async (args) => {
-          const keys = createDesktopKeySender();
-          try {
-            return await submitAskByKeys({
-              executeCommand: (command, ...cmdArgs) => Promise.resolve(vscode.commands.executeCommand(command, ...cmdArgs)),
-              writeText: (text) => vscode.env.clipboard.writeText(text),
-              focusWindow: () => keys.focusWindow(),
-              paste: () => keys.paste(),
-              key: (token) => keys.key(token),
-              sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
-            }, args);
-          } catch (e) {
-            const reason = e instanceof Error ? e.message : String(e);
-            log(`key send failed: ${reason}`);
-            if (process.platform === "win32" && reason === "KEY_SEND_FAILED") retireWinKeys();
-            if (reason === "FOCUS_LOST" || reason === "KEY_SEND_FAILED" || reason === "CANCELLED") {
-              return { ok: false, reason };
+      };
+      const runKeys = async () => {
+        const windowTitle = target.workspaceFolder;
+        const keys = createDesktopKeySender({
+          raise: async () => {
+            const ok = await focusWorkbenchWindow(windowId, windowTitle);
+            log(`followup raise workbench=${ok} folder=${windowTitle}`);
+            return ok;
+          },
+          windowTitle,
+          log,
+          openWorkspace: async () => {
+            const openTarget = vscode.workspace.workspaceFile?.fsPath
+              || opts?.workspaceRoot
+              || vscode.workspace.workspaceFolders?.[0]?.uri.fsPath
+              || "";
+            if (!openTarget) return false;
+            try {
+              execFileSync("open", macOpenCursorWorkspaceArgs(openTarget), { encoding: "utf8", timeout: 8_000 });
+              log(`followup raise open workspace=${openTarget}`);
+              return true;
+            } catch (e) {
+              log(`followup raise open workspace failed: ${e instanceof Error ? e.message : String(e)}`);
+              return false;
             }
-            return { ok: false, reason: "ASK_SUBMIT_FAILED" };
-          } finally {
-            if (process.platform !== "win32") await keys.close();
+          },
+        });
+        try {
+          const submitted = await submitFollowupByKeys({
+            executeCommand,
+            writeText: (text) => vscode.env.clipboard.writeText(text),
+            writeImage: (bytes, mime) => writer.write(bytes, mime),
+            readFile: (path) => readFileSync(path),
+            focusWindow: async () => {
+              await keys.focusWindow();
+              const info = keys.getRaiseInfo();
+              log(`followup raise info openedWorkspace=${info.openedWorkspace} window=${info.focusedWindow}`);
+            },
+            clearDraft: () => keys.clearDraft(),
+            paste: () => keys.paste(),
+            enter: () => keys.enter(),
+            sleep: sleepMs,
+            uriFile: (path) => vscode.Uri.file(path),
+            log,
+          }, followupInput);
+          log(`followup keys run conversation=${conversationId} ok=${submitted.ok}${submitted.reason ? ` reason=${submitted.reason}` : ""}`);
+          return submitted;
+        } catch (e) {
+          const reason = e instanceof Error ? e.message : String(e);
+          log(`key send failed: ${reason}`);
+          if (process.platform === "win32" && reason === "KEY_SEND_FAILED") retireWinKeys();
+          if (reason === "FOCUS_LOST" || reason === "KEY_SEND_FAILED" || reason === "CANCELLED") {
+            return { ok: false, reason };
           }
+          return { ok: false, reason: "FOLLOWUP_FAILED" };
+        } finally {
+          if (process.platform !== "win32") await keys.close();
         }
-      : undefined,
+      };
+      try {
+        const pages = electronPageCount();
+        if (pages === 0) log("followup electron pages empty; open workspace then keys");
+        const submitted = await withWorkbenchThenKeys(
+          pages === 0 ? async () => ({ ok: false, reason: "WORKBENCH_UNAVAILABLE" }) : runInProcess,
+          runKeys,
+          desktopKeys,
+          () => canFallbackToOsKeys({
+            raise: () => focusWorkbenchWindow(windowId, target.workspaceFolder),
+            osHasFocus: async () => process.platform !== "darwin" || macTargetWindowHasFocus(target.workspaceFolder ?? ""),
+            electronPages: pages,
+          }),
+        );
+        if (pages === 0 && submitted.reason) {
+          return { ok: submitted.ok, reason: reasonAfterEmptyElectronKeys(submitted.reason) };
+        }
+        return submitted;
+      } finally {
+        await writer.close();
+      }
+    },
+    commandAnswerAsk: async (args) => {
+      const target = thisWorkbenchTarget();
+      const runInProcess = async () => {
+        try {
+          const claimed = await claimThisWorkbench();
+          if (!claimed) log("ask/plan claim did not stamp this window; submit will try pick anyway");
+          if (args.kind === "plan") {
+            const submitted = await submitPlanBuildOnPage({
+              executeCommand,
+              evaluate: (source) => evaluateInWorkbench(source, target),
+              sleep: sleepMs,
+            }, args);
+            log(`plan build in-process conversation=${args.conversationId} ok=${submitted.ok}${submitted.reason ? ` reason=${submitted.reason}` : ""}`);
+            return submitted;
+          }
+          const submitted = await submitAskOnPage({
+            executeCommand,
+            evaluate: (source) => evaluateInWorkbench(source, target),
+            sleep: sleepMs,
+          }, args);
+          log(`ask in-process conversation=${args.conversationId} ok=${submitted.ok}${submitted.reason ? ` reason=${submitted.reason}` : ""}`);
+          return submitted;
+        } catch (e) {
+          const reason = e instanceof Error ? e.message : String(e);
+          log(`ask in-process failed: ${reason}`);
+          return { ok: false, reason: reason === "CANCELLED" ? reason : "WORKBENCH_UNAVAILABLE" };
+        }
+      };
+      const runKeys = async () => {
+        const windowTitle = target.workspaceFolder;
+        const keys = createDesktopKeySender({
+          raise: async () => focusWorkbenchWindow(windowId, windowTitle),
+          windowTitle,
+          log,
+          openWorkspace: async () => {
+            const openTarget = vscode.workspace.workspaceFile?.fsPath
+              || vscode.workspace.workspaceFolders?.[0]?.uri.fsPath
+              || "";
+            if (!openTarget) return false;
+            try {
+              execFileSync("open", macOpenCursorWorkspaceArgs(openTarget), { encoding: "utf8", timeout: 8_000 });
+              return true;
+            } catch (e) {
+              log(`ask raise open workspace failed: ${e instanceof Error ? e.message : String(e)}`);
+              return false;
+            }
+          },
+        });
+        try {
+          return await submitAskByKeys({
+            executeCommand,
+            writeText: (text) => vscode.env.clipboard.writeText(text),
+            focusWindow: () => keys.focusWindow(),
+            paste: () => keys.paste(),
+            key: (token) => keys.key(token),
+            sleep: sleepMs,
+          }, args);
+        } catch (e) {
+          const reason = e instanceof Error ? e.message : String(e);
+          log(`key send failed: ${reason}`);
+          if (process.platform === "win32" && reason === "KEY_SEND_FAILED") retireWinKeys();
+          if (reason === "FOCUS_LOST" || reason === "KEY_SEND_FAILED" || reason === "CANCELLED") {
+            return { ok: false, reason };
+          }
+          return { ok: false, reason: "ASK_SUBMIT_FAILED" };
+        } finally {
+          if (process.platform !== "win32") await keys.close();
+        }
+      };
+      // Created Plan Build 没有可靠的系统按键路径，认不出工作台就失败上报。
+      const pages = electronPageCount();
+      const allowKeys = desktopKeys && args.kind !== "plan";
+      if (pages === 0 && allowKeys) log("ask electron pages empty; open workspace then keys");
+      const submitted = await withWorkbenchThenKeys(
+        pages === 0 ? async () => ({ ok: false, reason: "WORKBENCH_UNAVAILABLE" }) : runInProcess,
+        runKeys,
+        allowKeys,
+        () => canFallbackToOsKeys({
+          raise: () => focusWorkbenchWindow(windowId, target.workspaceFolder),
+          osHasFocus: async () => process.platform !== "darwin" || macTargetWindowHasFocus(target.workspaceFolder ?? ""),
+          electronPages: pages,
+        }),
+      );
+      if (pages === 0 && submitted.reason) {
+        return { ok: submitted.ok, reason: reasonAfterEmptyElectronKeys(submitted.reason) };
+      }
+      return submitted;
+    },
     bindKnown: ({ runId, conversationId, workspaceRoot }) => {
       const run = pendingRuns.find((r) => r.runId === runId);
       if (!run) return;
@@ -718,7 +880,7 @@ export function activate(context: vscode.ExtensionContext): void {
         openWorkspaces: workspaces(),
         activeRunIds: [...boundRuns.keys()],
         commandSubmit: true,
-        ...(desktopKeys ? { commandFollowup: true } : {}),
+        commandFollowup: true,
         ...(probe ? cdpReadyReport(probe) : {}),
         ...(typeof queueMessageDefaultBehavior === "string" ? { queueMessageDefaultBehavior } : {}),
         ...modelReport(),
@@ -994,7 +1156,7 @@ export function activate(context: vscode.ExtensionContext): void {
           cursorVersion: vscode.version, extensionVersion: EXTENSION_VERSION,
           openWorkspaces: workspaces(),
           commandSubmit: true,
-          ...(desktopKeys ? { commandFollowup: true } : {}),
+          commandFollowup: true,
           ...(probe ? cdpReadyReport(probe) : {}),
           ...modelReport(),
         });

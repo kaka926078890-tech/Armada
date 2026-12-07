@@ -184,6 +184,7 @@ export interface ExecutorDeps {
     text?: string;
     freeformLetter?: string;
     shouldAbort?: () => boolean;
+    kind?: "plan";
   }) => Promise<{ ok: boolean; reason?: string }>;
 }
 
@@ -846,7 +847,7 @@ export class Executor {
     try {
       const down = await this.cdpDownReason();
       const stop = this.openAttempt(msg.runId, priorCancel);
-      if (down && msg.kind !== "plan" && this.deps.commandAnswerAsk) {
+      if (down && this.deps.commandAnswerAsk) {
         const picks = (msg.answers ?? []).map((a, i) => {
           const m = /^q(\d+)$/.exec(a.question_id);
           const text = typeof a.text === "string" ? a.text.trim() : "";
@@ -859,6 +860,7 @@ export class Executor {
           text: msg.text,
           freeformLetter: msg.freeformLetter,
           shouldAbort: stop,
+          ...(msg.kind === "plan" ? { kind: "plan" as const } : {}),
         });
         this.deps.send({
           type: "run.ack", runId: msg.runId,

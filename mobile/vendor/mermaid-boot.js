@@ -19,7 +19,9 @@
       themeVariables: {
         background: "transparent",
         fontFamily: "ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, PingFang SC, Microsoft YaHei, sans-serif"
-      }
+      },
+      flowchart: { useMaxWidth: true },
+      sequence: { useMaxWidth: true }
     });
     Promise.resolve(window.mermaid.run({ querySelector: ".mermaid", suppressErrors: true })).then(notify, notify);
   }

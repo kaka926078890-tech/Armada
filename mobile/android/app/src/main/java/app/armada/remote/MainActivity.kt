@@ -21,6 +21,12 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -46,8 +52,12 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -59,6 +69,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material3.Text
 import androidx.compose.material3.DropdownMenu
@@ -70,12 +81,14 @@ import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
@@ -83,12 +96,20 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.activity.result.PickVisualMediaRequest
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.platform.LocalView
@@ -1158,13 +1179,83 @@ fun DispatchSheet(vm: SessionVm, workspace: WorkspaceDto, followupRunId: String?
     }
 }
 
+@Composable
+fun DetailNotice(text: String) {
+    val ink = StatusRed
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(10.dp))
+            .background(ink.copy(alpha = 0.10f))
+            .border(1.dp, ink.copy(alpha = 0.28f), RoundedCornerShape(10.dp))
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.Top,
+    ) {
+        Box(
+            Modifier.padding(top = 1.dp).size(16.dp).clip(CircleShape).background(ink),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text("!", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold, lineHeight = 11.sp)
+        }
+        Text(text, color = ink, fontSize = 13.sp, lineHeight = 18.sp, modifier = Modifier.weight(1f))
+    }
+}
+
+@Composable
+fun BackToTopButton(
+    down: Boolean = false,
+    contentDescription: String = if (down) "跳到最底部" else "回到顶部",
+    onClick: () -> Unit,
+) {
+    val ink = MaterialTheme.colorScheme.onSurface
+    Surface(
+        onClick = onClick,
+        shape = CircleShape,
+        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.94f),
+        shadowElevation = 3.dp,
+        modifier = Modifier.size(40.dp).semantics { this.contentDescription = contentDescription },
+    ) {
+        Box(
+            Modifier.fillMaxSize().border(1.dp, MaterialTheme.colorScheme.outline, CircleShape),
+            contentAlignment = Alignment.Center,
+        ) {
+            Canvas(Modifier.size(14.dp)) {
+                val stroke = Stroke(width = 2.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+                val mark = Path().apply {
+                    if (down) {
+                        moveTo(size.width * 0.18f, size.height * 0.38f)
+                        lineTo(size.width * 0.5f, size.height * 0.68f)
+                        lineTo(size.width * 0.82f, size.height * 0.38f)
+                    } else {
+                        moveTo(size.width * 0.18f, size.height * 0.62f)
+                        lineTo(size.width * 0.5f, size.height * 0.32f)
+                        lineTo(size.width * 0.82f, size.height * 0.62f)
+                    }
+                }
+                drawPath(mark, ink, style = stroke)
+            }
+        }
+    }
+}
+
+suspend fun LazyListState.animateScrollToListBottom() {
+    val lastIndex = layoutInfo.totalItemsCount - 1
+    if (lastIndex < 0) return
+    animateScrollToItem(lastIndex)
+    val item = layoutInfo.visibleItemsInfo.lastOrNull() ?: return
+    if (item.index != lastIndex) return
+    val delta = (item.offset + item.size) - layoutInfo.viewportEndOffset
+    if (delta > 1) animateScrollBy(delta.toFloat())
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun RunDetailScreen(vm: SessionVm, state: UiState, runId: String, onBack: () -> Unit, onOpenFile: (String) -> Unit = {}, onOpenChat: () -> Unit = {}) {
     var run by remember { mutableStateOf(state.board.runs.find { it.runId == runId } ?: state.board.hidden.find { it.runId == runId }) }
     val clockNow = rememberTickingNow(run?.let { it.isLive && (it.endedAt ?: 0L) <= 0L } == true)
     var err by remember { mutableStateOf<String?>(null) }
-    var thread by remember(runId) { mutableStateOf<List<ChatItemDto>>(emptyList()) }
+    var processFolds by remember(runId) { mutableStateOf<List<ChatItemDto.Process>>(emptyList()) }
     var showFollow by remember { mutableStateOf(false) }
     var copied by remember { mutableStateOf(false) }
     var refreshing by remember { mutableStateOf(false) }
@@ -1193,7 +1284,7 @@ fun RunDetailScreen(vm: SessionVm, state: UiState, runId: String, onBack: () -> 
     suspend fun reloadThread() {
         try {
             val pending = run?.latestPromptBody.orEmpty()
-            thread = detailCurrentRound(chatDisplayItems(vm.api().chat(runId), pending))
+            processFolds = detailProcessFolds(vm.api().chat(runId), pending)
         } catch (e: Exception) {
             if (e is kotlinx.coroutines.CancellationException) throw e
         }
@@ -1312,6 +1403,10 @@ fun RunDetailScreen(vm: SessionVm, state: UiState, runId: String, onBack: () -> 
             }
         },
     ) { pad ->
+        val detailListState = rememberLazyListState()
+        val showBackToTop = detailListState.firstVisibleItemIndex > 0 || detailListState.firstVisibleItemScrollOffset > 0
+        var promptExpanded by remember(run?.latestPromptBody) { mutableStateOf(false) }
+        Box(Modifier.padding(pad).fillMaxSize()) {
         PullToRefreshBox(
             isRefreshing = refreshing,
             onRefresh = {
@@ -1324,13 +1419,14 @@ fun RunDetailScreen(vm: SessionVm, state: UiState, runId: String, onBack: () -> 
                     }
                 }
             },
-            modifier = Modifier.padding(pad).fillMaxSize(),
+            modifier = Modifier.fillMaxSize(),
         ) {
-        Column(Modifier.fillMaxSize().padding(16.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        LazyColumn(Modifier.fillMaxSize().padding(16.dp), state = detailListState) {
             val r = run
-            if (r == null) CircularProgressIndicator()
-            else {
-                err?.let { Text(it, color = StatusRed) }
+            if (r == null) {
+                item { err?.let { DetailNotice(it) } ?: CircularProgressIndicator() }
+            } else {
+                item {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
                         taskStatusLine(r),
@@ -1355,15 +1451,31 @@ fun RunDetailScreen(vm: SessionVm, state: UiState, runId: String, onBack: () -> 
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
-                r.displayError?.let { Text(operatorMessage(it), color = StatusRed) }
-                if (slot?.canDispatch == false && r.displayError != "CDP_NOT_READY") Text(operatorMessage("CDP_NOT_READY"), color = StatusRed)
-                if (thread.isNotEmpty()) {
-                    DetailThread(thread)
-                } else {
-                    if (r.latestPromptBody.isNotBlank()) DetailPromptCard("最近", r.latestPromptBody)
-                    DetailReplyBlock(detailVisibleReply(r.isLive, r.finalText), r.isLive, onOpenFile)
+                err?.let { DetailNotice(it) }
+                r.displayError?.let { DetailNotice(operatorMessage(it)) }
+                if (slot?.canDispatch == false && r.displayError != "CDP_NOT_READY") DetailNotice(operatorMessage("CDP_NOT_READY"))
                 }
-                r.pendingAsk?.let { AskBlock(vm, runId, it) { runCatching { adopt(vm.api().run(runId)) } } }
+                if (r.latestPromptBody.isNotBlank()) {
+                    item(key = "gap-before-prompt") { Spacer(Modifier.height(12.dp)) }
+                    detailPromptItems(
+                        label = "最近",
+                        text = r.latestPromptBody,
+                        expanded = promptExpanded,
+                        onToggle = { promptExpanded = !promptExpanded },
+                    )
+                }
+                processFolds.forEachIndexed { i, fold ->
+                    item(key = "gap-fold-$i") { Spacer(Modifier.height(12.dp)) }
+                    item(key = "fold-$i") { ProcessFold(fold) }
+                }
+                item(key = "gap-before-reply") { Spacer(Modifier.height(12.dp)) }
+                detailReplyItems(detailVisibleReply(r.isLive, r.finalText), r.isLive, onOpenFile)
+                r.pendingAsk?.let { ask ->
+                    item(key = "gap-before-ask") { Spacer(Modifier.height(12.dp)) }
+                    item(key = "ask-$runId") { AskBlock(vm, runId, ask) { runCatching { adopt(vm.api().run(runId)) } } }
+                }
+                item(key = "gap-before-queues") { Spacer(Modifier.height(12.dp)) }
+                item {
                 if (r.heldOutbound.isNotEmpty()) {
                     Column(
                         Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(MaterialTheme.colorScheme.surface).border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(10.dp)).padding(12.dp),
@@ -1398,6 +1510,18 @@ fun RunDetailScreen(vm: SessionVm, state: UiState, runId: String, onBack: () -> 
                         })
                     }
                 }
+                }
+            }
+        }
+        }
+        AnimatedVisibility(
+            visible = showBackToTop,
+            enter = fadeIn() + scaleIn(initialScale = 0.86f),
+            exit = fadeOut() + scaleOut(targetScale = 0.86f),
+            modifier = Modifier.align(Alignment.BottomEnd).padding(end = 16.dp, bottom = 16.dp),
+        ) {
+            BackToTopButton {
+                scope.launch { detailListState.animateScrollToItem(0) }
             }
         }
         }
@@ -1421,11 +1545,25 @@ fun RunDetailScreen(vm: SessionVm, state: UiState, runId: String, onBack: () -> 
 }
 
 @Composable
+fun rememberMarkdownSafeMaxDp(): Float {
+    val density = LocalDensity.current.density
+    val screenH = LocalConfiguration.current.screenHeightDp.toFloat()
+    return markdownSafeMaxHeight(density, screenH)
+}
+
+@Composable
+fun MarkdownFade(color: Color, visible: Boolean) {
+    if (!visible) return
+    Box(
+        Modifier.fillMaxWidth().height(28.dp)
+            .background(Brush.verticalGradient(listOf(color.copy(alpha = 0f), color))),
+    )
+}
+
+@Composable
 fun DetailPromptCard(label: String, text: String) {
-    var contentH by remember(text) { mutableFloatStateOf(40f) }
     var expanded by remember(text) { mutableStateOf(false) }
-    val overflows = contentH > DETAIL_PROMPT_MAX_HEIGHT
-    val shown = if (expanded) maxOf(contentH, 24f) else detailPromptShownHeight(contentH)
+    val preview = remember(text) { MarkdownBlocks.collapsedPlainPreview(text) }
     val bubble = LocalIosPalette.current.secondary
     Column(
         Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(bubble).padding(12.dp),
@@ -1433,30 +1571,23 @@ fun DetailPromptCard(label: String, text: String) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(label, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onSurfaceVariant)
             Spacer(Modifier.weight(1f))
-            if (overflows) BarButton(if (expanded) "收起" else "展开", compact = true) { expanded = !expanded }
+            if (preview.overflows) BarButton(markdownToggleLabel(expanded), compact = true) { expanded = !expanded }
         }
         Spacer(Modifier.height(8.dp))
-        Box(Modifier.fillMaxWidth().height(shown.dp)) {
-            MarkdownFrame(text, heightDp = maxOf(contentH, 24f), onHeight = { contentH = it })
-            if (overflows && !expanded) {
-                Box(
-                    Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(28.dp)
-                        .background(Brush.verticalGradient(listOf(bubble.copy(alpha = 0f), bubble))),
-                )
-            }
+        if (!expanded) {
+            CollapsedPlainPreview(preview.text)
+        } else {
+            MarkdownBlockColumn(MarkdownBlocks.parse(text))
         }
     }
 }
 
 @Composable
 fun DetailReplyBlock(text: String?, isLive: Boolean, onOpenFile: (String) -> Unit = {}) {
-    var height by remember(text) { mutableFloatStateOf(80f) }
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        if (!text.isNullOrEmpty()) {
-            MarkdownFrame(text, heightDp = detailReplyShownHeight(height), onHeight = { height = it }, onWorkspaceFile = onOpenFile)
-        } else {
-            Text(if (isLive) "还没有终态正文" else "没有正文", color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f))
-        }
+    if (!text.isNullOrEmpty()) {
+        MarkdownDocument(text, onWorkspaceFile = onOpenFile)
+    } else {
+        Text(if (isLive) "还没有终态正文" else "没有正文", color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f))
     }
 }
 
@@ -1488,7 +1619,10 @@ fun AskBlock(vm: SessionVm, runId: String, ask: PendingAskDto, onDone: suspend (
                 Text("计划", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp, fontWeight = FontWeight.Medium)
                 Text(ask.questions.firstOrNull()?.prompt.orEmpty())
                 val overview = ask.questions.firstOrNull()?.options?.firstOrNull()?.text
-                if (!overview.isNullOrEmpty() && overview != "Build") MarkdownFrame(overview)
+                if (!overview.isNullOrEmpty() && overview != "Build") {
+                    val overviewBlocks = remember(overview) { MarkdownBlocks.parse(overview) }
+                    MarkdownBlockColumn(overviewBlocks)
+                }
                 err?.let { Text(it, color = StatusRed) }
                 if (canContinue) {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
@@ -1638,10 +1772,11 @@ fun AskBlock(vm: SessionVm, runId: String, ask: PendingAskDto, onDone: suspend (
     }
 }
 
-private class MermaidBridge(private val web: WebView, private val holder: MarkdownHolder) {
+internal class MermaidBridge(private val web: WebView, private val holder: MarkdownHolder) {
     @JavascriptInterface
     fun done() {
         web.post {
+            web.evaluateJavascript(MarkdownHtml.viewportSizeJs(holder.viewportPx, holder.scrollable), null)
             web.evaluateJavascript(MarkdownHtml.MEASURE_JS) { raw ->
                 val h = raw?.trim('"')?.toFloatOrNull() ?: return@evaluateJavascript
                 holder.onHeight(maxOf(h, 1f))
@@ -1650,87 +1785,14 @@ private class MermaidBridge(private val web: WebView, private val holder: Markdo
     }
 }
 
-private class MarkdownHolder {
+internal class MarkdownHolder {
     var lastKey = ""
     var onHeight: (Float) -> Unit = {}
     var onWorkspaceFile: ((String) -> Unit)? = null
+    var scrollable = false
+    var viewportPx = 0
 }
 
-@Composable
-fun MarkdownFrame(text: String, heightDp: Float? = null, onHeight: ((Float) -> Unit)? = null, onWorkspaceFile: ((String) -> Unit)? = null) {
-    val fontScale = LocalFontScale.current
-    val theme = LocalAppTheme.current
-    var measured by remember(text, fontScale, theme) { mutableFloatStateOf(heightDp ?: 80f) }
-    val holder = remember { MarkdownHolder() }
-    holder.onHeight = { h ->
-        measured = h
-        onHeight?.invoke(h)
-    }
-    holder.onWorkspaceFile = onWorkspaceFile
-    val shown = heightDp ?: maxOf(measured, 80f)
-    AndroidView(
-        factory = { c ->
-            WebView(c).apply {
-                settings.javaScriptEnabled = true
-                isVerticalScrollBarEnabled = false
-                isHorizontalScrollBarEnabled = false
-                isNestedScrollingEnabled = false
-                overScrollMode = View.OVER_SCROLL_NEVER
-                setBackgroundColor(android.graphics.Color.TRANSPARENT)
-                addJavascriptInterface(MermaidBridge(this, holder), "ArmadaMermaid")
-                setOnTouchListener { v, event ->
-                    if (event.actionMasked == MotionEvent.ACTION_MOVE) {
-                        v.parent?.requestDisallowInterceptTouchEvent(false)
-                    }
-                    event.actionMasked == MotionEvent.ACTION_MOVE
-                }
-                webViewClient = object : WebViewClient() {
-                    override fun onPageFinished(view: WebView, url: String?) {
-                        view.evaluateJavascript(MarkdownHtml.MEASURE_JS) { raw ->
-                            val h = raw?.trim('"')?.toFloatOrNull() ?: return@evaluateJavascript
-                            holder.onHeight(maxOf(h, 1f))
-                        }
-                    }
-                    override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? {
-                        val uri = request.url
-                        if (uri.host != "armada.local") return null
-                        val name = uri.lastPathSegment ?: return null
-                        if (name != "mermaid.min.js" && name != "mermaid-boot.js") return null
-                        return try {
-                            WebResourceResponse("application/javascript", "UTF-8", view.context.assets.open(name))
-                        } catch (_: Exception) {
-                            null
-                        }
-                    }
-                    override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
-                        val uri = request.url
-                        val path = WorkspaceFile.pathFromHref(uri.toString())
-                        if (path != null) {
-                            holder.onWorkspaceFile?.invoke(path)
-                            return true
-                        }
-                        val scheme = uri.scheme ?: return false
-                        if (scheme == "http" || scheme == "https") {
-                            runCatching { view.context.startActivity(Intent(Intent.ACTION_VIEW, uri)) }
-                            return true
-                        }
-                        return false
-                    }
-                }
-            }
-        },
-        update = { web ->
-            val key = "$text|$fontScale|$theme"
-            if (holder.lastKey != key) {
-                holder.lastKey = key
-                val html = MarkdownHtml.from(text, fontScale, theme)
-                val base = if (html.contains("mermaid-boot.js")) "https://armada.local/" else null
-                web.loadDataWithBaseURL(base, html, "text/html", "utf-8", null)
-            }
-        },
-        modifier = Modifier.fillMaxWidth().height(shown.dp),
-    )
-}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -1762,6 +1824,21 @@ fun ChatHistoryScreen(vm: SessionVm, runId: String, onBack: () -> Unit) {
             }
         },
     ) { pad ->
+        val listState = rememberLazyListState()
+        val jumpToBottomVisible by remember {
+            derivedStateOf {
+                val info = listState.layoutInfo
+                val last = info.visibleItemsInfo.lastOrNull()
+                showJumpToBottom(
+                    totalItems = info.totalItemsCount,
+                    viewportEnd = info.viewportEndOffset,
+                    lastVisibleIndex = last?.index,
+                    lastVisibleOffset = last?.offset,
+                    lastVisibleSize = last?.size,
+                )
+            }
+        }
+        Box(Modifier.padding(pad).fillMaxSize()) {
         PullToRefreshBox(
             isRefreshing = refreshing,
             onRefresh = {
@@ -1774,33 +1851,44 @@ fun ChatHistoryScreen(vm: SessionVm, runId: String, onBack: () -> Unit) {
                     }
                 }
             },
-            modifier = Modifier.padding(pad).fillMaxSize(),
+            modifier = Modifier.fillMaxSize(),
         ) {
         val rows = page?.let { chatRows(it, watched?.latestPromptBody.orEmpty()) }
         if (rows == null && err == null) {
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 CircularProgressIndicator()
             }
-        } else Column(
-            Modifier.fillMaxSize().padding(16.dp).verticalScroll(rememberScrollState()),
-            verticalArrangement = Arrangement.spacedBy(16.dp),
+        } else {
+        val expandedTurns = remember { mutableStateMapOf<String, Boolean>() }
+        LazyColumn(
+            Modifier.fillMaxSize().padding(16.dp),
+            state = listState,
         ) {
-            err?.let { Text(it, color = StatusRed) }
+            err?.let { item { Text(it, color = StatusRed) } }
             if (rows.isNullOrEmpty() && err == null) {
-                Text(
-                    "还没有对话",
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    fontSize = 13.sp,
-                    textAlign = TextAlign.Center,
-                    modifier = Modifier.fillMaxWidth().padding(vertical = 32.dp),
-                )
-            } else {
-                rows.orEmpty().forEach { item ->
-                    when (item) {
-                        is ChatItemDto.Line -> ChatTurnBubble(ChatTurnDto(item.role, item.text))
-                        is ChatItemDto.Process -> ProcessFold(item)
-                    }
+                item {
+                    Text(
+                        "还没有对话",
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        fontSize = 13.sp,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.fillMaxWidth().padding(vertical = 32.dp),
+                    )
                 }
+            } else {
+                chatHistoryMarkdownRows(rows.orEmpty(), expandedTurns)
+            }
+        }
+        }
+        }
+        AnimatedVisibility(
+            visible = jumpToBottomVisible,
+            enter = fadeIn() + scaleIn(initialScale = 0.86f),
+            exit = fadeOut() + scaleOut(targetScale = 0.86f),
+            modifier = Modifier.align(Alignment.BottomEnd).padding(end = 16.dp, bottom = 16.dp),
+        ) {
+            BackToTopButton(down = true) {
+                scope.launch { listState.animateScrollToListBottom() }
             }
         }
         }
@@ -1857,25 +1945,20 @@ fun ProcessFold(item: ChatItemDto.Process) {
 }
 
 @Composable
-fun ChatTurnBubble(turn: ChatTurnDto) {
+fun ChatTurnBubble(turn: ChatTurnDto, onWorkspaceFile: ((String) -> Unit)? = null) {
+    var expanded by remember(turn.text) { mutableStateOf(false) }
+    val preview = remember(turn.text) { MarkdownBlocks.collapsedPlainPreview(turn.text) }
     val user = turn.role == "user"
-    var height by remember(turn.text) { mutableFloatStateOf(24f) }
-    Row(Modifier.fillMaxWidth(), horizontalArrangement = if (user) Arrangement.End else Arrangement.Start) {
-        Box(
-            Modifier
-                .fillMaxWidth(if (user) 0.78f else 1f)
-                .then(
-                    if (user) {
-                        Modifier.clip(RoundedCornerShape(16.dp)).background(LocalIosPalette.current.secondary).padding(horizontal = 14.dp, vertical = 8.dp)
-                    } else {
-                        Modifier
-                    },
-                ),
-        ) {
-            MarkdownFrame(turn.text, heightDp = height, onHeight = { height = it })
+    ChatTurnShell(user = user, first = true, last = true) {
+        if (!expanded) {
+            CollapsedPlainPreview(preview.text)
+        } else {
+            MarkdownBlockColumn(MarkdownBlocks.parse(turn.text), onWorkspaceFile = onWorkspaceFile)
         }
+        if (preview.overflows) MarkdownToggle(expanded) { expanded = !expanded }
     }
 }
+
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -1908,13 +1991,13 @@ fun WorkspaceFileScreen(
             }
         },
     ) { pad ->
-        Column(Modifier.padding(pad).padding(16.dp).verticalScroll(rememberScrollState())) {
-            err?.let { Text(it, color = StatusRed) }
+        LazyColumn(Modifier.padding(pad).padding(16.dp)) {
+            err?.let { item { Text(it, color = StatusRed) } }
             val body = file
-            if (body == null && err == null) CircularProgressIndicator()
+            if (body == null && err == null) item { CircularProgressIndicator() }
             else if (body != null) {
-                if (markdown) MarkdownFrame(body.text, onWorkspaceFile = onOpenFile)
-                else Text(body.text, fontFamily = FontFamily.Monospace, fontSize = 13.sp)
+                if (markdown) workspaceMarkdownItems(body.text, onOpenFile)
+                else item { Text(body.text, fontFamily = FontFamily.Monospace, fontSize = 13.sp) }
             }
         }
     }
@@ -2054,7 +2137,7 @@ fun SnippetEditSheet(
 
 private fun Exception.uiMessage(): String? {
     if (this is kotlinx.coroutines.CancellationException) throw this
-    return message
+    return presentFailure(message)
 }
 
 fun taskStatusLine(run: RunDto): String = when {

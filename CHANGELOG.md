@@ -47,13 +47,23 @@ Armada 按 **面** 发版：扩展、桌面、iOS、Android 可以不同号。RE
 
 ## Unreleased
 
+---
+
+## 2026-12-07 — 扩展 0.4.103 · iOS TF 58 · Android 0.1.36 · 桌面 0.1.0
+
+### 新增
+
+- 手机对话记录在列表比一屏长、人还在上部时，右下角显示「跳到最底部」。详情页保留「回到顶部」。
+
 ### 修复
 
+- 已绑定续聊先在本窗工作台进程内写入。认窗在 `getAllWebContents()` 为空时改为从 `BrowserWindow` 收集页面，再按标题核对。生产包要退回按键时，先确认 `composer.getOrderedSelectedComposerIds` 选中的就是这条 conversationId，才全选、粘贴、回车。确认不了报 `FOLLOWUP_COMPOSER_UNCONFIRMED`，不再空等 20 秒。不把 `composer.openComposer` 没抛错当成已选中，也不把已绑定续聊改成 `composer.createNew`。系统按键只在目标窗真正拥有键盘焦点时发出；对不上停在 `WORKBENCH_UNAVAILABLE`。
+- 手机详情和对话记录的 Markdown 改为原生块，随父列表滚动。只有 Mermaid 仍用有高度上限的 WebView。未展开时只显示去掉标记后的纯文本前缀，最多 240 个码点，不再为折叠去测量整段或启动 Mermaid。详情终态正文仍不折叠。连接失败显示在详情里。
 - Mac 从中台打开文件夹改为按 Cursor 的 bundle id（`open -b`）。应用显示名或磁盘目录是 Grok Build 时，不再因为 `open -a Cursor` 找不到应用而提示「没有打开这个文件夹。」创建舰队时，`Grok Build.app` 和 `Cursor.app` 都算已安装。
 
 ### 操作员注意
 
-桌面仍是 **0.1.0**，须覆盖安装后这条打开路径才生效。扩展、iOS、Android 不用升。
+扩展装 **0.4.103**。同号 **0.4.89** 不会覆盖。中台须是含 `REQUIRED_EXTENSION_VERSION=0.4.103` 的包装 hub，覆盖安装后空闲 Reload。Windows 把 `armada-agent-0.4.103.vsix` 解开到扩展目录后再 Reload。桌面仍是 **0.1.0**，打开文件夹的 bundle id 路径随这次覆盖安装生效。Android 装 `Armada-Remote-0.1.36-release.apk`（versionCode 37）。iOS 源码是 TestFlight **58**，这一轮不上传 TestFlight。中转不用升。
 
 ---
 

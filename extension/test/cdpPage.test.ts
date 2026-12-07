@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { pickCdpPage, titleMatchesWorkspace } from "../src/cdpPage";
+import { followupWindowTitle, pickCdpPage, titleMatchesWorkspace } from "../src/cdpPage";
 
 describe("titleMatchesWorkspace", () => {
   test("matches Cursor em-dash title and exact folder title", () => {
@@ -150,5 +150,88 @@ describe("pickCdpPage", () => {
       "C:\\Users\\PC\\Desktop\\work",
     );
     expect(hit).toEqual({ ok: false, reason: "WINDOW_TARGET_AMBIGUOUS" });
+  });
+
+  test("uses the workspace title when the root is only one folder inside it", () => {
+    const hit = pickCdpPage(
+      [page("Grok Build Settings — chatkit-middleware (Workspace)", "ws://multi")],
+      "/Users/wubingjie/Documents/Code/coo-wanwu",
+      "chatkit-middleware",
+    );
+    expect(hit).toEqual({ ok: true, wsUrl: "ws://multi" });
+    expect(pickCdpPage(
+      [page("Grok Build Settings — chatkit-middleware (Workspace)", "ws://multi")],
+      "/Users/wubingjie/Documents/Code/coo-wanwu",
+    )).toEqual({ ok: false, reason: "WINDOW_TARGET_NOT_FOUND" });
+  });
+});
+
+describe("followupWindowTitle", () => {
+  const multiRoot = [
+    "/Users/wubingjie/Documents/Code/chatkit-middleware",
+    "/Users/wubingjie/Documents/Code/findesk-unicom",
+  ];
+  const title = "Git Graph — chatkit-middleware (Workspace)";
+
+  test("uses the workspace file name when this window owns the folder", () => {
+    const key = followupWindowTitle({
+      workspaceRoot: "/Users/wubingjie/Documents/Code/findesk-unicom",
+      openFolders: multiRoot,
+      workspaceName: "chatkit-middleware",
+    });
+    expect(key).toBe("chatkit-middleware");
+    expect(titleMatchesWorkspace(title, key)).toBe(true);
+  });
+
+  test("keeps the folder name when this window does not own the root", () => {
+    const key = followupWindowTitle({
+      workspaceRoot: "/Users/wubingjie/Documents/Code/findesk-unicom",
+      openFolders: ["/Users/wubingjie/Documents/Code/finclip"],
+      workspaceName: "finclip",
+    });
+    expect(key).toBe("findesk-unicom");
+    expect(titleMatchesWorkspace(title, key)).toBe(false);
+  });
+
+  test("a single-folder window still matches its folder name", () => {
+    expect(followupWindowTitle({
+      workspaceRoot: "/Users/wubingjie/Documents/Code/findesk-unicom",
+      openFolders: ["/Users/wubingjie/Documents/Code/findesk-unicom"],
+      workspaceName: "findesk-unicom",
+    })).toBe("findesk-unicom");
+  });
+
+  test("without a root, uses the workspace name", () => {
+    expect(followupWindowTitle({
+      openFolders: multiRoot,
+      workspaceName: "chatkit-middleware",
+    })).toBe("chatkit-middleware");
+  });
+
+  test("uses the workspace file stem when workspace.name is empty", () => {
+    expect(followupWindowTitle({
+      workspaceRoot: "/Users/wubingjie/Documents/Code/coo-wanwu",
+      openFolders: ["/Users/wubingjie/Documents/Code/coo-wanwu"],
+      workspaceFile: "/Users/wubingjie/Documents/Code/chatkit-middleware.code-workspace",
+    })).toBe("chatkit-middleware");
+    expect(followupWindowTitle({
+      workspaceRoot: "/Users/wubingjie/Documents/Code/finclip",
+      openFolders: ["/Users/wubingjie/Documents/Code/coo-wanwu"],
+      workspaceFile: "/Users/wubingjie/Documents/Code/chatkit-middleware.code-workspace",
+    })).toBe("finclip");
+  });
+
+  test("strips the (Workspace) suffix Cursor adds to workspace.name", () => {
+    const key = followupWindowTitle({
+      workspaceRoot: "/Users/wubingjie/Documents/Code/coo-wanwu",
+      openFolders: ["/Users/wubingjie/Documents/Code/coo-wanwu", "/Users/wubingjie/Documents/Code/finclip"],
+      workspaceName: "chatkit-middleware (Workspace)",
+    });
+    expect(key).toBe("chatkit-middleware");
+    expect(titleMatchesWorkspace("Grok Build Settings — chatkit-middleware (Workspace)", key)).toBe(true);
+    expect(titleMatchesWorkspace("index.ts - chatkit-middleware - Cursor", key)).toBe(true);
+    expect(titleMatchesWorkspace("Grok Build Settings — finclip (Workspace)", key)).toBe(false);
+    expect(titleMatchesWorkspace("file.ts — chatkit-middleware (Workspace) — Grok Build", key)).toBe(true);
+    expect(titleMatchesWorkspace("file.ts — finclip (Workspace) — Grok Build", key)).toBe(false);
   });
 });

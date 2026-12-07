@@ -860,18 +860,19 @@ describe("Executor answerAsk", () => {
     expect(commands).toEqual([]);
   });
 
-  test("CDP_UNREACHABLE plan answerAsk does not send keys", async () => {
-    let called = false;
+  test("CDP_UNREACHABLE plan answerAsk uses commandAnswerAsk with kind plan", async () => {
+    const seen: unknown[] = [];
     const { ex, acks } = makeExec({
       probeCdp: async () => ({ ok: false, reason: "CDP_UNREACHABLE" }),
-      commandAnswerAsk: async () => { called = true; return { ok: true }; },
+      commandAnswerAsk: async (args) => { seen.push(args); return { ok: true }; },
     });
     await ex.answerAsk({
       runId: "r1", conversationId: "cid", workspaceRoot: "/ws/a",
       request_id: "req", action: "continue", kind: "plan",
     });
-    expect(acks[0]).toMatchObject({ status: "rejected", reason: "CDP_UNREACHABLE" });
-    expect(called).toBe(false);
+    expect(acks[0]).toMatchObject({ status: "accepted" });
+    expect(seen).toHaveLength(1);
+    expect(seen[0]).toMatchObject({ conversationId: "cid", kind: "plan", action: "continue" });
   });
 
   test("CDP_UNREACHABLE answerAsk does not openComposer", async () => {

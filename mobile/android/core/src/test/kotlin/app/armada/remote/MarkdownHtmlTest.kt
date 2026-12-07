@@ -1,6 +1,7 @@
 package app.armada.remote
 
 import kotlin.test.Test
+import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 class MarkdownHtmlTest {
@@ -49,6 +50,32 @@ class MarkdownHtmlTest {
         assertTrue(!MarkdownHtml.MEASURE_JS.contains("documentElement.scrollHeight"), MarkdownHtml.MEASURE_JS)
         assertTrue(MarkdownHtml.MEASURE_JS.contains("lastElementChild"), MarkdownHtml.MEASURE_JS)
         assertTrue(MarkdownHtml.MEASURE_JS.contains("Math.ceil"), MarkdownHtml.MEASURE_JS)
+        assertTrue(MarkdownHtml.MEASURE_JS.contains(".md-viewport"), MarkdownHtml.MEASURE_JS)
+        val page = MarkdownHtml.from("hello")
+        assertTrue(page.contains("class=\"md-viewport\""), page)
+        assertTrue(MarkdownHtml.viewportOverflowJs(true).contains("auto"), MarkdownHtml.viewportOverflowJs(true))
+        assertTrue(MarkdownHtml.viewportOverflowJs(false).contains("hidden"), MarkdownHtml.viewportOverflowJs(false))
+    }
+
+    @Test
+    fun markdownTextLivesInsideViewportAndPercentHeightDoesNotCollapse() {
+        val html = MarkdownHtml.from("请核实一下是否属实")
+        assertTrue(html.contains("<div class=\"md-viewport\">"), html)
+        val innerStart = html.indexOf("<div class=\"md-viewport\">") + "<div class=\"md-viewport\">".length
+        val innerEnd = html.indexOf("</div>", innerStart)
+        val inner = html.substring(innerStart, innerEnd)
+        assertTrue(inner.contains("请核实一下是否属实"), inner)
+        assertTrue(inner.contains("<p>"), inner)
+        assertFalse(Regex("html,\\s*body\\s*\\{[^}]*height:\\s*100%").containsMatchIn(html), html)
+        assertTrue(html.contains("height: auto"), html)
+        assertTrue(html.contains("max-height: var(--armada-vh, none)"), html)
+        assertFalse(html.contains("70vh"), html)
+        val sized = MarkdownHtml.from("请核实一下是否属实", viewportPx = 180)
+        assertTrue(sized.contains("--armada-vh: 180px"), sized)
+        assertTrue(sized.substringAfter("<div class=\"md-viewport\">").substringBefore("</div>").contains("请核实一下是否属实"), sized)
+        assertFalse(MarkdownHtml.viewportSizeJs(0, true).contains("0px"), MarkdownHtml.viewportSizeJs(0, true))
+        assertTrue(MarkdownHtml.viewportSizeJs(180, true).contains("--armada-vh','180px'"), MarkdownHtml.viewportSizeJs(180, true))
+        assertTrue(MarkdownHtml.viewportSizeJs(180, true).contains("auto"), MarkdownHtml.viewportSizeJs(180, true))
     }
 
     @Test

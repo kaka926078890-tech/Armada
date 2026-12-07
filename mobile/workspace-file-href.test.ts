@@ -11,11 +11,12 @@ describe("workspace file hrefs stay aligned on App", () => {
     expect(workspaceFilePathFromHref("docs/foo.md")).toBe("docs/foo.md");
     expect(looksLikeWorkspaceFileHref("https://example.com/a.md")).toBe(false);
     const swift = readFileSync(join(root, "ios/ArmadaRemote/MarkdownView.swift"), "utf8");
+    const blocksSwift = readFileSync(join(root, "ios/ArmadaRemote/MarkdownBlocks.swift"), "utf8");
     const kt = readFileSync(join(root, "android/core/src/main/kotlin/app/armada/remote/WorkspaceFile.kt"), "utf8");
-    const html = readFileSync(join(root, "android/core/src/main/kotlin/app/armada/remote/MarkdownHtml.kt"), "utf8");
+    const blocksKt = readFileSync(join(root, "android/core/src/main/kotlin/app/armada/remote/MarkdownBlocks.kt"), "utf8");
     expect(swift).toContain(`static let scheme = "${ARMADA_FILE_SCHEME}"`);
     expect(kt).toContain(`const val SCHEME = "${ARMADA_FILE_SCHEME}"`);
-    expect(html).toContain("WorkspaceFile.rewriteHref");
-    expect(swift).toContain("WorkspaceFileLink.rewrite");
+    expect(blocksKt).toContain("WorkspaceFile.rewriteHref");
+    expect(blocksSwift).toContain("WorkspaceFileLink.rewrite");
   });
 });
