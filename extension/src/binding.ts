@@ -1,5 +1,6 @@
 import { workspacePathIn } from "./workspacePath";
 import { hasImageMarkers, stripImageMarkers } from "./imageMarkers";
+import { stripLeadingInboxMentions } from "./inboxMentions";
 
 export interface PendingRun {
   runId: string;
@@ -67,11 +68,11 @@ export function matchHookToPending(pending: PendingRun[], ev: HookEventView): Ho
   const roots: string[] = Array.isArray(ev.raw?.workspace_roots) ? ev.raw.workspace_roots : [];
   const evMs = ev.ts * 1000;
   const rawPrompt = typeof ev.raw?.prompt === "string" ? ev.raw.prompt : "";
-  const prompt = stripImageMarkers(rawPrompt);
+  const prompt = stripLeadingInboxMentions(stripImageMarkers(rawPrompt));
   const hits = pending.filter((p) => {
     if (!workspacePathIn(p.workspaceRoot, roots)) return false;
     if (evMs < p.dispatchedAt - TOLERANCE_MS) return false;
-    const want = stripImageMarkers(p.prompt);
+    const want = stripLeadingInboxMentions(stripImageMarkers(p.prompt));
     if (prompt && want === prompt) return true;
     const n = p.attachmentIds?.length ?? 0;
     if (!prompt && n > 0 && (hasImageMarkers(rawPrompt) || !want)) return true;

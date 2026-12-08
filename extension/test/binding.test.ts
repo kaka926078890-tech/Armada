@@ -41,6 +41,22 @@ describe("matchHookToPending", () => {
     expect(m && "run" in m ? m.run.runId : null).toBe("r-1");
   });
 
+  test("Mac file chip after the prompt still binds that prompt", () => {
+    // 2026-12-08 desk composer bubble 1da438e8: the inbox chip is the next line, not a prefix.
+    const prompt = "仅测试文件派发，回复你好即可";
+    const chip = "@.armada/inbox/r-8b6a97e5-446d-4ae6-91d6-6ca0c14d0d6e/aeca9309-r-8b6a97e5-446d-4ae6-91d6-6ca0c14d0d6e-2026-12-08.log";
+    const run = { ...P, runId: "r-8b6a97e5", prompt, attachmentIds: ["aeca9309"] };
+    const m = matchHookToPending([run], ev("beforeSubmitPrompt", 1_002_000, {
+      conversation_id: "1da438e8-d299-4bc8-a3b1-c455f8d6e9be",
+      workspace_roots: ["/ws/a"],
+      prompt: `${prompt}\n${chip}`,
+    }));
+    expect(m && "run" in m ? m.run.runId : null).toBe("r-8b6a97e5");
+    expect(matchHookToPending([run], ev("beforeSubmitPrompt", 1_002_000, {
+      conversation_id: "c-other", workspace_roots: ["/ws/a"], prompt: `${prompt}\n@README.md`,
+    }))).toBeNull();
+  });
+
   test("beforeSubmitPrompt with a different prompt does not bind", () => {
     expect(matchHookToPending([P], ev("beforeSubmitPrompt", 1_002_000, {
       conversation_id: "c-other", workspace_roots: ["/ws/a"], prompt: "样式优化一下",

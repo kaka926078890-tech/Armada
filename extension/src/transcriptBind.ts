@@ -1,10 +1,13 @@
 import { closeSync, existsSync, openSync, readFileSync, readSync, readdirSync, statSync } from "fs";
 import { dirname, join } from "path";
 import { hasImageMarkers, stripImageMarkers } from "./imageMarkers";
+import { stripLeadingInboxMentions } from "./inboxMentions";
 import { normalizePrompt } from "./promptNormalize";
 import { normalizeWorkspacePath } from "./workspacePath";
 import { stopFromJsonlTurnEnded } from "../../hub/src/generationOwnership";
 import type { HookMatch, PendingRun } from "./binding";
+
+export { stripLeadingInboxMentions };
 
 const TOLERANCE_MS = 5_000;
 
@@ -63,17 +66,6 @@ const CID_RE = "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}";
 const LEAF_RE = new RegExp(`/agent-transcripts/(${CID_RE})/\\1\\.jsonl$`, "i");
 const SUB_RE = new RegExp(`/subagents/(${CID_RE})\\.jsonl$`, "i");
 const QUERY_RE = /<user_query>\s*([\s\S]*?)\s*<\/user_query>/;
-/** Cursor 把工作区文件芯片写成 `@.armada/inbox/<run>/<file>`，接在提示词前面。2026-09-28 PF39WTSM jsonl。 */
-const INBOX_MENTION_RE = /^@\.armada[/\\]inbox[/\\]\S+(?:\s+|$)/;
-
-export function stripLeadingInboxMentions(s: string): string {
-  let rest = s;
-  for (;;) {
-    const next = rest.replace(INBOX_MENTION_RE, "");
-    if (next === rest) return rest;
-    rest = next;
-  }
-}
 
 export interface UserTurn {
   prompt: string;

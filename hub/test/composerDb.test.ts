@@ -1621,6 +1621,29 @@ describe("composer header bind", () => {
     }], run, new Set())).toBeNull();
   });
 
+  test("Mac inbox file chip on the next line still binds that prompt", () => {
+    const prompt = "仅测试文件派发，回复你好即可";
+    const chip = "@.armada/inbox/r-8b6a97e5-446d-4ae6-91d6-6ca0c14d0d6e/aeca9309-r-8b6a97e5-446d-4ae6-91d6-6ca0c14d0d6e-2026-12-08.log";
+    const started = 1_796_726_295_873;
+    const run = {
+      prompt,
+      workspaceRoot: "/Users/apple/Desktop/desk",
+      createdAt: started,
+      attachmentCount: 1,
+    };
+    expect(matchComposer([{
+      composerId: "1da438e8-d299-4bc8-a3b1-c455f8d6e9be",
+      createdAt: started,
+      isSubagent: false,
+      workspacePath: run.workspaceRoot,
+      firstUserText: `${prompt}\n${chip}`,
+    }], run, new Set())).toBe("1da438e8-d299-4bc8-a3b1-c455f8d6e9be");
+    expect(matchComposer([{
+      composerId: "readme", createdAt: started, isSubagent: false,
+      workspacePath: run.workspaceRoot, firstUserText: `${prompt}\n@README.md`,
+    }], run, new Set())).toBeNull();
+  });
+
   test("a later follow-up that sorts first is not the dispatch prompt", () => {
     const prompt = "帮忙格式化一下这个小说的格式，调整成更加符合看小说的阅读习惯，而且把无关小说的内容做一下删除，包括但不限于打赏等内容";
     const chip = "@.armada/inbox/r-e4992caf-a504-4298-92ea-b1fa076b112c/0f3eacff-r-e4992caf-a504-4298-92ea-b1fa076b112c-鹏程万里一二未删减整理.txt ";

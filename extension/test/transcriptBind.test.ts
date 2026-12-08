@@ -126,6 +126,21 @@ describe("matchTranscriptToPending", () => {
     expect(m && "transcriptPath" in m ? m.transcriptPath : null).toBe(file.path);
   });
 
+  test("Mac inbox file chip after the prompt still binds that prompt", () => {
+    const prompt = "仅测试文件派发，回复你好即可";
+    const chip = "@.armada/inbox/r-8b6a97e5-446d-4ae6-91d6-6ca0c14d0d6e/aeca9309-r-8b6a97e5-446d-4ae6-91d6-6ca0c14d0d6e-2026-12-08.log";
+    const query = `${prompt}\n${chip}`;
+    const line = JSON.stringify({
+      role: "user",
+      message: { content: [{ type: "text", text: `<user_query>\n${query}\n</user_query>` }] },
+    });
+    expect(extractFirstUserPrompt(line)).toBe(prompt);
+    const pending = { ...P, runId: "r-8b6a97e5", prompt, attachmentIds: ["aeca9309"] };
+    const hit = { ...file, firstPrompt: query, conversationId: "1da438e8-d299-4bc8-a3b1-c455f8d6e9be" };
+    const m = matchTranscriptToPending([pending], [hit]);
+    expect(m && "run" in m ? m.run.runId : null).toBe("r-8b6a97e5");
+  });
+
   test("PF39WTSM inbox file chips before the prompt still bind that prompt", () => {
     const prompt = "ARMADA_WIN_PNG_TXT_1408 Reply ACK_PNG_TXT then stop. Do not edit files.";
     const prefixed = "@.armada/inbox/r-8fa4dae9-8590-4d10-b8f5-83c720aacf1e/15585008-2026-09-21.log @.armada/inbox/r-8fa4dae9-8590-4d10-b8f5-83c720aacf1e/254c4033-armada-probe.txt " + prompt;

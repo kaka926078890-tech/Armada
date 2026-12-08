@@ -88,8 +88,9 @@ export function emptyCursor(): ComposerCursor {
 }
 
 export function promptsMatch(runPrompt: string, bubble: string, attachmentCount = 0): boolean {
-  // Cursor writes an attached file as `@.armada/inbox/<run>/<file> ` in front of the prompt.
-  // jsonl bind already strips that; the composer table must use the same text.
+  // Cursor writes an attached file as `@.armada/inbox/<run>/<file>`.
+  // Windows puts that chip in front of the prompt; Mac puts it on the next line.
+  // jsonl bind already strips either place; the composer table must use the same text.
   const a = stripLeadingInboxMentions(stripImageMarkers(bubble));
   const b = stripLeadingInboxMentions(stripImageMarkers(runPrompt ?? ""));
   if (a && a === b) return true;
