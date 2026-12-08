@@ -55,6 +55,39 @@ function imageWaitMs(byteLength: number): number {
   return 700 + extra;
 }
 
+function fileMentionText(files: CommandAttachment[]): string {
+  return files.map((f) => `@${f.relPath.replace(/\\/g, "/")}`).join(" ");
+}
+
+/** Cursor 3.3x `addfilestocomposer` does `[...M,...T]` with no `M=[]` (folderSelections has it). */
+function isMissingFileSelectionsError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err);
+  return /is not iterable/i.test(msg);
+}
+
+async function addFilesOrMentionFallback(
+  deps: {
+    executeCommand: (command: string, ...args: unknown[]) => Promise<unknown>;
+    uriFile: (path: string) => unknown;
+    log?: (message: string) => void;
+  },
+  files: CommandAttachment[],
+): Promise<"chips" | "mentions"> {
+  if (files.length === 0) return "chips";
+  try {
+    for (const file of files) {
+      await deps.executeCommand(COMPOSER_ADD_FILES, deps.uriFile(file.absPath), { useExactResource: true });
+    }
+    return "chips";
+  } catch (err) {
+    if (!isMissingFileSelectionsError(err)) throw err;
+    deps.log?.(
+      `addfilestocomposer fileSelections missing (${err instanceof Error ? err.message : String(err)}); paste @mentions instead`,
+    );
+    return "mentions";
+  }
+}
+
 /**
  * 同一条对话续聊。先把目标窗抢回键盘焦点（生产包按键路径会复用工作区），再打开绑定 composer 并确认
  * 选中的就是这个 conversationId，然后才全选删掉草稿、粘贴并回车。
@@ -122,12 +155,21 @@ export async function submitFollowupByKeys(
     if (input.shouldAbort?.()) return { ok: false, reason: "CANCELLED" };
   }
 
-  for (const file of files) {
-    await deps.executeCommand(COMPOSER_ADD_FILES, deps.uriFile(file.absPath), { useExactResource: true });
-  }
   if (files.length) {
-    await deps.executeCommand(COMPOSER_FOCUS, input.conversationId);
-    await deps.sleep(150);
+    const mode = await addFilesOrMentionFallback(deps, files);
+    if (mode === "mentions") {
+      const mention = fileMentionText(files);
+      if (mention) {
+        await deps.executeCommand(COMPOSER_FOCUS, input.conversationId);
+        await deps.writeText(mention);
+        if (deps.focusWindow) await deps.focusWindow();
+        await deps.paste();
+        await deps.sleep(150);
+      }
+    } else {
+      await deps.executeCommand(COMPOSER_FOCUS, input.conversationId);
+      await deps.sleep(150);
+    }
   }
   if (input.shouldAbort?.()) return { ok: false, reason: "CANCELLED" };
   if (deps.focusWindow) await deps.focusWindow();
@@ -185,15 +227,21 @@ export async function submitFollowupInProcess(
   await deps.sleep(200);
   if (input.shouldAbort?.()) return { ok: false, reason: "CANCELLED" };
 
-  for (const file of files) {
-    await deps.executeCommand(COMPOSER_ADD_FILES, deps.uriFile(file.absPath), { useExactResource: true });
+  let submitPrompt = prompt;
+  if (files.length) {
+    const mode = await addFilesOrMentionFallback(deps, files);
+    if (mode === "mentions") {
+      const mention = fileMentionText(files);
+      submitPrompt = [prompt, mention].filter(Boolean).join("\n");
+    } else {
+      await deps.sleep(150);
+    }
   }
-  if (files.length) await deps.sleep(150);
   if (input.shouldAbort?.()) return { ok: false, reason: "CANCELLED" };
 
   return deps.submitOpenedComposer({
     conversationId: input.conversationId,
-    prompt,
+    prompt: submitPrompt,
     ...(attachments.length ? { attachments } : {}),
   });
 }

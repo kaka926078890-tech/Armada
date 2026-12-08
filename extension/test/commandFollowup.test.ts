@@ -66,6 +66,47 @@ describe("submitFollowupByKeys", () => {
     expect(commands).not.toContain("composer.createNew");
   });
 
+  test("2026-12-08 Mac: first file followup pastes @mention when Cursor fileSelections spread throws", async () => {
+    // Cursor addfilestocomposer does [...M,...T] with no M=[] default (folderSelections has it).
+    // Live desk followup of 随缘小店.txt: key send failed: M is not iterable → FOLLOWUP_FAILED.
+    const commands: string[] = [];
+    const texts: string[] = [];
+    const keys: string[] = [];
+    const logs: string[] = [];
+    const result = await submitFollowupByKeys({
+      executeCommand: async (command) => {
+        commands.push(command);
+        if (command === COMPOSER_GET_ORDERED_SELECTED_IDS) return ["c6c1105e-bec9-4508-ae0e-4e50aed9ac94"];
+        if (command === COMPOSER_ADD_FILES) throw new TypeError("M is not iterable");
+      },
+      writeText: async (text) => { texts.push(text); },
+      writeImage: async () => {},
+      readFile: () => Buffer.from("x"),
+      clearDraft: async () => { keys.push("CLR"); },
+      paste: async () => { keys.push("V"); },
+      enter: async () => { keys.push("E"); },
+      sleep: async () => {},
+      uriFile: (path) => ({ fsPath: path }),
+      log: (m) => logs.push(m),
+    }, {
+      conversationId: "c6c1105e-bec9-4508-ae0e-4e50aed9ac94",
+      prompt: "测试任务：简单总结一下文件内容，不超过五十个字",
+      attachments: [{
+        kind: "file",
+        absPath: "/Users/apple/Desktop/desk/.armada/inbox/r-1c8dc052/随缘小店.txt",
+        relPath: ".armada/inbox/r-1c8dc052/随缘小店.txt",
+      }],
+    });
+    expect(result).toEqual({ ok: true });
+    expect(commands).toContain(COMPOSER_ADD_FILES);
+    expect(texts).toEqual([
+      "测试任务：简单总结一下文件内容，不超过五十个字",
+      "@.armada/inbox/r-1c8dc052/随缘小店.txt",
+    ]);
+    expect(keys).toEqual(["CLR", "V", "V", "E"]);
+    expect(logs.some((m) => /fileSelections|not iterable|mention/i.test(m))).toBe(true);
+  });
+
   test("does not open the composer or send keys when the target window cannot be locked", async () => {
     const order: string[] = [];
     await expect(submitFollowupByKeys({

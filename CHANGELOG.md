@@ -49,6 +49,19 @@ Armada 按 **面** 发版：扩展、桌面、iOS、Android 可以不同号。RE
 
 ---
 
+## 2026-12-08 — 扩展 0.4.105 · iOS TF 59 · Android 0.1.36 · 桌面 0.1.0
+
+### 修复
+
+- Mac 上文件芯片写在提示词下一行时，绑定仍能认上派发原文。不再停在「正在接上这次对话」。
+- 续聊带文件、调试口不通时，Cursor 首次写入 `fileSelections` 若抛 `M is not iterable`，改为粘贴 `@.armada/inbox/…` 提及并继续提交，不再整轮 `FOLLOWUP_FAILED`。
+
+### 操作员注意
+
+扩展装 **0.4.105**。同号 **0.4.104** 不会覆盖。中台须是含 `REQUIRED_EXTENSION_VERSION=0.4.105` 的包装 hub，覆盖安装后空闲 Reload。桌面仍是 **0.1.0**。iOS 仍是 TestFlight **59**。Android 仍是 **0.1.36**。这一轮不用升手机和中转。
+
+---
+
 ## 2026-12-07 — 扩展 0.4.104 · iOS TF 59 · Android 0.1.36 · 桌面 0.1.0
 
 ### 修复
