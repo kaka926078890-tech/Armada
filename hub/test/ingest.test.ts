@@ -229,6 +229,32 @@ describe("event ingest", () => {
     ws.close();
   });
 
+  test("protocol Briefly inform BSP after completed reopens", async () => {
+    const G1 = "61192e2d-998b-4139-b37b-8e25f3abf2a1";
+    const G2 = "a1b2c3d4-e5f6-7890-abcd-ef1234567891";
+    const { ws, api, runId } = await startBoundRun();
+    const snap = async () => (await (await api(`/api/runs/${runId}`)).json()) as any;
+    ws.send(JSON.stringify(ev(runId, 1, "beforeSubmitPrompt", {
+      conversation_id: "cid-1", generation_id: G1, prompt: "先跑一轮", bubble_id: "b1",
+    })));
+    ws.send(JSON.stringify(ev(runId, 2, "stop", {
+      status: "completed", conversation_id: "cid-1", generation_id: G1,
+    })));
+    await new Promise((r) => setTimeout(r, 80));
+    expect((await snap()).status).toBe("completed");
+    ws.send(JSON.stringify(ev(runId, 3, "beforeSubmitPrompt", {
+      conversation_id: "cid-1",
+      generation_id: G2,
+      bubble_id: "b2",
+      prompt: "<timestamp>Friday, Dec 11, 2026, 4:50 PM (UTC+8)</timestamp>\n<system_notification>\nsubagent done\n</system_notification>\n<user_query>Briefly inform the user about the task result and perform any follow-up actions (if needed).</user_query>",
+    })));
+    await new Promise((r) => setTimeout(r, 80));
+    const mid = await snap();
+    expect(mid.status).toBe("running");
+    expect(mid.live_generation_id).toBe(G2);
+    ws.close();
+  });
+
   test("system_notification BSP after completed does not reopen", async () => {
     const G1 = "61192e2d-998b-4139-b37b-8e25f3abf2a9";
     const G2 = "a1b2c3d4-e5f6-7890-abcd-ef1234567890";

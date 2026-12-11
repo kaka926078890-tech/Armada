@@ -18,17 +18,54 @@ export function isAlertStatus(s: string): s is AlertStatus {
   return (ALERT_STATUSES as readonly string[]).includes(s);
 }
 
+/** 本操作员轮次已弹过完成类通知的 run。新续聊（alert_prompt 变或进入 dispatched/binding）清掉。 */
+const completedAlerted = new Set<string>();
+const lastNotifyPrompt = new Map<string, string>();
+
+function operatorNotifyKey(r: RunRow): string {
+  return `${r.alert_prompt ?? ""}\n${r.prompt ?? ""}`;
+}
+
+function clearCompletedLatchIfNewOperatorRound(r: RunRow, lastStatus: string | undefined): void {
+  const key = operatorNotifyKey(r);
+  if (lastNotifyPrompt.get(r.id) !== key) {
+    completedAlerted.delete(r.id);
+    lastNotifyPrompt.set(r.id, key);
+  }
+  if (r.status === "dispatched" || r.status === "binding" || r.status === "queued") {
+    completedAlerted.delete(r.id);
+  }
+  // 仅当从终态被操作员路径重新派发时清；reopen 到 running 不清（同轮不重复完成横幅）
+  if (lastStatus && isAlertStatus(lastStatus) && (r.status === "dispatched" || r.status === "binding")) {
+    completedAlerted.delete(r.id);
+  }
+}
+
 /** 把 prev 推进到当前 runs，返回本次新进入 ALERT_STATUSES 的卡片。首次调用前应先 seed。 */
 export function takeNewlyAlertable(prev: Map<string, string>, runs: RunRow[]): RunRow[] {
   const out: RunRow[] = [];
   for (const r of runs) {
     const last = prev.get(r.id);
+    clearCompletedLatchIfNewOperatorRound(r, last);
     // After seed: new id already terminal (fast local test) still fires — same as unread red.
     // Seed snapshot itself uses seedRunStatus and must not toast history.
-    if (isAlertStatus(r.status) && (last == null || !isAlertStatus(last))) out.push(r);
+    if (isAlertStatus(r.status) && (last == null || !isAlertStatus(last))) {
+      if (r.status === "completed" && completedAlerted.has(r.id)) {
+        prev.set(r.id, r.status);
+        continue;
+      }
+      out.push(r);
+      if (r.status === "completed") completedAlerted.add(r.id);
+    }
     prev.set(r.id, r.status);
   }
   return out;
+}
+
+/** 测试用：清空完成通知去重闩。 */
+export function resetCompletionAlertLatches(): void {
+  completedAlerted.clear();
+  lastNotifyPrompt.clear();
 }
 
 export function seedRunStatus(runs: RunRow[]): Map<string, string> {

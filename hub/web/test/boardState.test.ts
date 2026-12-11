@@ -53,15 +53,12 @@ describe("cardView", () => {
     expect(v.elapsed).toBe("60s");
     expect(v.quiet).toBe(false);
   });
-  test("a running card with no recent event says 已无活动", () => {
+  test("a running card keeps normal elapsed even with a stale last_event_at", () => {
     const v = cardView({ ...base, last_event_at: 2_000 }, 122_000);
-    expect(v.elapsed).toBe("已无活动 2m");
-    expect(v.quiet).toBe(true);
-    expect(cardView({ ...base, last_event_at: 2_000, pending_ask: {
-      request_id: "ask", questions: [],
-    } }, 122_000).quiet).toBe(false);
+    expect(v.elapsed).toBe("2m0s");
+    expect(v.quiet).toBe(false);
     expect(cardView({ ...base, status: "completed", ended_at: 10_000, last_event_at: 2_000 }, 122_000).elapsed).toBe("8s");
-    expect(terminalReasonCopy("NO_ACTIVITY")).toContain("没有新的思考");
+    expect(terminalReasonCopy("NO_ACTIVITY")).toBeNull();
     expect(terminalReasonCopy("COMPOSER_ERROR")).toContain("提交时中断");
   });
   test("waiting badge text", () => {

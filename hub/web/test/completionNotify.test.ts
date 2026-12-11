@@ -3,7 +3,7 @@ import type { RunRow } from "../src/boardState";
 import {
   BASE_TITLE, completionHeadline, completionBody, shouldAlert, seedRunStatus, takeNewlyAlertable,
   seedAskStatus, takeNewlyNeedInput, NEED_INPUT_TITLE, needInputBody,
-  alertTitle, alertBody, RESUME_STALL_TITLE,
+  alertTitle, alertBody, RESUME_STALL_TITLE, resetCompletionAlertLatches,
 } from "../src/completionNotify";
 
 const base: RunRow = {
@@ -26,11 +26,25 @@ describe("takeNewlyAlertable", () => {
     expect(takeNewlyAlertable(prev, [done])).toEqual([]);
   });
 
-  test("followup complete after another running cycle fires again", () => {
-    const prev = seedRunStatus([{ ...base, status: "completed", ended_at: 9 }]);
+  test("reopen complete in the same operator round does not fire again", () => {
+    resetCompletionAlertLatches();
+    const prev = seedRunStatus([base]);
+    expect(takeNewlyAlertable(prev, [{ ...base, status: "completed", ended_at: 9 }]).map((r) => r.id)).toEqual(["r-1"]);
     const running = { ...base, status: "running", ended_at: null };
     expect(takeNewlyAlertable(prev, [running])).toEqual([]);
-    expect(takeNewlyAlertable(prev, [{ ...base, status: "completed", ended_at: 20 }]).map((r) => r.id)).toEqual(["r-1"]);
+    expect(takeNewlyAlertable(prev, [{ ...base, status: "completed", ended_at: 20 }])).toEqual([]);
+  });
+
+  test("new operator followup after complete can notify again", () => {
+    resetCompletionAlertLatches();
+    const prev = seedRunStatus([base]);
+    expect(takeNewlyAlertable(prev, [{ ...base, status: "completed", ended_at: 9 }]).map((r) => r.id)).toEqual(["r-1"]);
+    const dispatched = { ...base, status: "dispatched", ended_at: null, alert_prompt: "结论是什么？" };
+    expect(takeNewlyAlertable(prev, [dispatched])).toEqual([]);
+    expect(takeNewlyAlertable(prev, [{ ...base, status: "running", alert_prompt: "结论是什么？" }])).toEqual([]);
+    expect(takeNewlyAlertable(prev, [{
+      ...base, status: "completed", ended_at: 20, alert_prompt: "结论是什么？",
+    }]).map((r) => r.id)).toEqual(["r-1"]);
   });
 
   test("after seed, a new id that appears already completed fires (same as unread red)", () => {

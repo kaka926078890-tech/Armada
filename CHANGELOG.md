@@ -52,6 +52,7 @@ Armada 按 **面** 发版：扩展、桌面、iOS、Android 可以不同号。RE
 - 看板在途对齐 Cursor 侧栏小点（glass `c0n` / `isComposerRunning`）：只认 `generating`、Ask 阻塞、待确认计划。不再把残留 `chatGenerationUUID` / `queueItems` / `unfinishedRunAt` 当 busy。
 - 去掉 `unfinishedRunAt` 专用收口。中途 abort 且 uuid 不消时，仅当该 generation 曾 `generating` 或气泡已有 tool/回复证据才停（`r-7d236cbc`）；续聊在 aborted 壳下尚未 live 的新 gen 不误停（`r-02f61132`）。
 - running 时纯 `system_notification`（无 `user_query`）不再武装/退役 generation；真轮 composer stop 不会变成 `STOP_GEN_RETIRED`（同卡 shell 通知竞态）。带协议 `user_query` 的续跑仍正常 rearm。中台即可，扩展不用升。
+- 卡片执行态对齐 Cursor 小豆子：Cursor idle 时协议续写不再拖收口；纯通知不复活，带协议 `user_query` 可 reopen。删除 `NO_ACTIVITY` 结卡与看板「已无活动」。同操作员轮次 reopen 再完成不重复弹「任务完成」。详情保留协议句、折叠纯通知。见 `docs/superpowers/specs/2026-12-11-armada-cursor-status-parity-design.md`。
 
 ### 操作员注意
 

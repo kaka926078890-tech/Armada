@@ -481,17 +481,16 @@ describe("composer table plan", () => {
     expect(events[stopAt]?.payload).toMatchObject({ status: "completed", generation_id: "gen-1" });
   });
 
-  // r-cf2d0a37: tools and thoughts, then Cursor inserts "Briefly inform the user".
-  // The same tick used to stop the open generation as aborted. The protocol
-  // sentence cannot reopen a terminal card, so its later reply never completed.
-  test("protocol inform after tools does not abort the open turn", () => {
+  // Cursor idle（aborted）+ 协议句：按小豆子收口上一轮；协议真再 generating 时由 reopen 拉回。
+  test("protocol inform while Cursor idle stops the prior turn", () => {
     const prior = "18326b5d-6d34-4ff3-a3c5-c0415e099e2f";
     const nextGen = "f422a6e7-8438-4de0-8749-2de83211c83f";
     const protocol = "<timestamp>Thursday, Nov 12, 2026, 3:25 PM (UTC+8)</timestamp>\n<system_notification>The beginning of the above subagent result is already visible to the user.</system_notification>\n<user_query>Briefly inform the user about the task result and perform any follow-up actions (if needed). If there's no follow-ups needed, don't explicitly say that.</user_query>";
     const open = [
-      bubble({ id: "u1", type: 1, text: "upload the package" }),
+      bubble({ id: "u1", type: 1, text: "upload the package", requestId: prior }),
       bubble({ id: "th", type: 2, thinking: "checking the directory", text: "" }),
       bubble({ id: "tool", type: 2, toolName: "Shell", toolStatus: "completed", text: "", toolInput: { command: "echo" } }),
+      bubble({ id: "a1", type: 2, text: "uploaded already" }),
     ];
     const armed = planComposerTick(snap({
       cid: "cid-1",
@@ -510,26 +509,39 @@ describe("composer table plan", () => {
         bubble({ id: "u2", type: 1, text: protocol, requestId: nextGen }),
       ],
     }), [], armed);
-    expect(cut.events.some((e) => e.hook === "stop")).toBe(false);
-    expect(cut.events.find((e) => e.hook === "beforeSubmitPrompt" && e.payload.bubble_id === "u2")?.payload.generation_id).toBe(nextGen);
-    expect(cut.cursor.stopped).toBe(false);
+    expect(cut.events.find((e) => e.hook === "stop")?.payload).toMatchObject({
+      status: "completed",
+      generation_id: prior,
+    });
+    // 同 tick 会继续盯协议 gen（feed 内 reopen），stopped 可能被清掉。
+    expect(cut.events.some((e) => e.hook === "beforeSubmitPrompt" && e.payload.bubble_id === "u2")).toBe(true);
+  });
 
-    const replied = snap({
+  test("protocol inform while still generating does not stop yet", () => {
+    const prior = "18326b5d-6d34-4ff3-a3c5-c0415e099e2f";
+    const nextGen = "f422a6e7-8438-4de0-8749-2de83211c83f";
+    const protocol = "<timestamp>Thursday, Nov 12, 2026, 3:25 PM (UTC+8)</timestamp>\n<system_notification>subagent done</system_notification>\n<user_query>Briefly inform the user about the task result and perform any follow-up actions (if needed).</user_query>";
+    const open = [
+      bubble({ id: "u1", type: 1, text: "upload the package", requestId: prior }),
+      bubble({ id: "tool", type: 2, toolName: "Shell", toolStatus: "running", text: "", toolInput: { command: "echo" } }),
+    ];
+    const armed = planComposerTick(snap({
       cid: "cid-1",
-      status: "aborted",
-      generationId: null,
+      status: "generating",
+      generationId: prior,
+      bubbles: open,
+    }), [], emptyCursor()).cursor;
+    const cut = planComposerTick(snap({
+      cid: "cid-1",
+      status: "generating",
+      generationId: nextGen,
       bubbles: [
         ...open,
         bubble({ id: "u2", type: 1, text: protocol, requestId: nextGen }),
-        bubble({ id: "a2", type: 2, text: "the package is uploaded" }),
       ],
-    });
-    const hold = planComposerTick(replied, [], cut.cursor);
-    const done = hold.events.some((e) => e.hook === "stop") ? hold : planComposerTick(replied, [], hold.cursor);
-    expect(done.events.find((e) => e.hook === "stop")?.payload).toMatchObject({
-      status: "completed",
-      generation_id: nextGen,
-    });
+    }), [], armed);
+    expect(cut.events.some((e) => e.hook === "stop")).toBe(false);
+    expect(cut.cursor.stopped).toBe(false);
   });
 
   // r-cf2d0a37: reload attaches with an empty cursor. The previous reply is

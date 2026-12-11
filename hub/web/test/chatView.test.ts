@@ -457,6 +457,7 @@ describe("eventsToChat", () => {
     expect(asst[1]).toMatchObject({ kind: "assistant", seq: 2301 });
     expect(blocks.filter((b) => b.kind === "user").map((b) => b.kind === "user" ? b.text : "")).toEqual([
       "review结果出来了么？",
+      "Perform any necessary follow-up actions in response to the subagent completion above.",
     ]);
   });
 
@@ -490,8 +491,11 @@ describe("eventsToChat", () => {
     ]);
     const asst = blocks.filter((b) => b.kind === "assistant");
     expect(asst.map((b) => b.kind === "assistant" ? b.text : "")).toEqual([long, summary]);
-    expect(asst[1]).toMatchObject({ kind: "assistant", seq: 287 });
-    expect(blocks.filter((b) => b.kind === "user")).toEqual([]);
+    // 协议句重复写入时保留最后一次摘要（seq 296）；协议用户句进时间线。
+    expect(asst[1]).toMatchObject({ kind: "assistant", seq: 296 });
+    const protocolUsers = blocks.filter((b) => b.kind === "user");
+    expect(protocolUsers.length).toBeGreaterThanOrEqual(1);
+    expect(protocolUsers.every((b) => b.kind === "user" && b.text.startsWith("Briefly inform"))).toBe(true);
   });
 
   test("jsonl A/B/A/B replay after turn_ended is one pair (r-c56e8162 seq 191-223)", () => {
@@ -547,7 +551,8 @@ describe("eventsToChat", () => {
     expect(blocks.filter((b) => b.kind === "assistant")).toHaveLength(2);
   });
 
-  test("Cursor scope-done protocol user_query is not an operator bubble (r-4510dd36 seq 3685)", () => {
+  test("Cursor scope-done protocol user_query stays in the timeline (r-4510dd36 seq 3685)", () => {
+    const protocol = "Briefly inform the user about the task result and perform any follow-up actions (if needed). If there's no follow-ups needed, don't explicitly say that.";
     const blocks = eventsToChat([
       ev({ seq: 3677, source: "transcript", payload: JSON.stringify({
         role: "user", message: { content: [{ type: "text", text: "<user_query>\n怎么还有团队的事？\n</user_query>" }] },
@@ -557,7 +562,7 @@ describe("eventsToChat", () => {
       }) }),
       ev({ seq: 3681, source: "transcript", payload: JSON.stringify({ type: "turn_ended", status: "success" }) }),
       ev({ seq: 3685, source: "transcript", payload: JSON.stringify({
-        role: "user", message: { content: [{ type: "text", text: "<user_query>Briefly inform the user about the task result and perform any follow-up actions (if needed). If there's no follow-ups needed, don't explicitly say that.</user_query>" }] },
+        role: "user", message: { content: [{ type: "text", text: `<user_query>${protocol}</user_query>` }] },
       }) }),
       ev({ seq: 3686, source: "transcript", payload: JSON.stringify({
         role: "assistant", message: { content: [{ type: "text", text: "那次 aionui-sidebar 测试是 47 过、1 失败。" }] },
@@ -565,11 +570,13 @@ describe("eventsToChat", () => {
     ]);
     expect(blocks.filter((b) => b.kind === "user")).toEqual([
       { kind: "user", text: "怎么还有团队的事？", seq: 3677 },
+      { kind: "user", text: protocol, seq: 3685 },
     ]);
     expect(assistantBodyText(blocks)).toContain("47 过、1 失败");
   });
 
-  test("Cursor plan-mode protocol user_query is not a operator bubble (r-0f0eadc6 seq 2358)", () => {
+  test("Cursor plan-mode protocol user_query stays in the timeline (r-0f0eadc6 seq 2358)", () => {
+    const plan = "Implement the plan as specified, it is attached for your reference. Do NOT edit the plan file itself.\n\nTo-do's from the plan:\n1. Fix extraUsers";
     const blocks = eventsToChat([
       ev({ seq: 2300, source: "transcript", payload: JSON.stringify({
         role: "user", message: { content: [{ type: "text", text: "<user_query>\n先处理已经review出来的内容的问题\n</user_query>" }] },
@@ -578,11 +585,12 @@ describe("eventsToChat", () => {
         role: "assistant", message: { content: [{ type: "text", text: "先写计划。" }] },
       }) }),
       ev({ seq: 2358, hook_event_name: "beforeSubmitPrompt", payload: JSON.stringify({
-        prompt: "Implement the plan as specified, it is attached for your reference. Do NOT edit the plan file itself.\n\nTo-do's from the plan:\n1. Fix extraUsers",
+        prompt: plan,
       }) }),
     ]);
     expect(blocks.filter((b) => b.kind === "user")).toEqual([
       { kind: "user", text: "先处理已经review出来的内容的问题", seq: 2300 },
+      { kind: "user", text: plan, seq: 2358 },
     ]);
   });
 
@@ -849,9 +857,9 @@ describe("Cursor generation rendering", () => {
     ]);
     const assts = blocks.filter((b) => b.kind === "assistant");
     expect(assts.map((b) => b.kind === "assistant" ? b.text : "")).toEqual([table, last]);
-    expect(blocks.filter((b) => b.kind === "user")).toEqual([
-      { kind: "user", text: "Force build验证过了吗", seq: 1 },
-    ]);
+    const users = blocks.filter((b) => b.kind === "user");
+    expect(users[0]).toEqual({ kind: "user", text: "Force build验证过了吗", seq: 1 });
+    expect(users.length).toBeGreaterThanOrEqual(2);
     expect(assistantBodyForPrompt(blocks, "Force build验证过了吗")).toBe(`${table}\n\n${last}`);
     const segs = segmentChat(blocks);
     expect(segs.filter((s) => s.kind === "assistant")).toHaveLength(2);
@@ -873,9 +881,10 @@ describe("Cursor generation rendering", () => {
       ev({ seq: 5, source: "db", hook_event_name: "afterAgentResponse", payload: JSON.stringify({ text: report }) }),
       ev({ seq: 6, source: "db", hook_event_name: "afterAgentResponse", payload: JSON.stringify({ text: note }) }),
     ]);
-    expect(blocks.filter((b) => b.kind === "user")).toEqual([
-      { kind: "user", text: "帮我在OPC上测试一下", seq: 1 },
-    ]);
+    const users = blocks.filter((b) => b.kind === "user");
+    expect(users[0]).toEqual({ kind: "user", text: "帮我在OPC上测试一下", seq: 1 });
+    expect(users.some((b) => b.kind === "user" && b.text.includes("Briefly inform"))).toBe(true);
+    expect(users.every((b) => b.kind !== "user" || !b.text.includes("system_notification"))).toBe(true);
     const assts = blocks.filter((b) => b.kind === "assistant");
     expect(assts.map((b) => b.kind === "assistant" ? b.text : "")).toEqual([report, note]);
     expect(blocks.some((b) => b.kind === "thought" && b.text.startsWith("先看广发"))).toBe(true);

@@ -196,8 +196,10 @@ function parseHookAttachmentIds(raw: unknown): string[] {
 
 function emitUser(text: string, seq: number, imageIds?: string[]): ChatBlock[] {
   if (!text) return [];
-  if (isCursorProtocolUser(text)) return [];
-  if (isCursorInternalContext(text)) return [{ kind: "thought", text, seq }];
+  // 协议句（Briefly inform 等）进时间线，与 Cursor 可见内容对齐；纯 notification 已在 hookUserBody 滤掉。
+  if (isCursorInternalContext(text) && !isCursorProtocolUser(text)) {
+    return [{ kind: "thought", text, seq }];
+  }
   return [{ kind: "user", text, seq, ...(imageIds?.length ? { imageIds } : {}) }];
 }
 
@@ -876,7 +878,9 @@ export function splitChatTurns(blocks: ChatBlock[]): ChatBlock[][] {
   const turns: ChatBlock[][] = [];
   let cur: ChatBlock[] = [];
   for (const b of blocks) {
-    if (b.kind === "user" && cur.length > 0) {
+    // 协议句进时间线，但不切操作员轮次，否则 Briefly inform 会拆开 generation 折叠。
+    const operatorUser = b.kind === "user" && !isCursorProtocolUser(b.text);
+    if (operatorUser && cur.length > 0) {
       turns.push(cur);
       cur = [];
     }

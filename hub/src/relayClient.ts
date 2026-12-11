@@ -60,7 +60,7 @@ export type RunSnap = {
   /** Codex 桌面线程。有值时手机可以续聊；不写入 conversationId。 */
   chatgptThreadId?: string | null;
   updatedAt: number;
-  /** 最近一条 run_events 的时间。运行中长时间不更新时，看板写「已无活动」。 */
+  /** 最近一条 run_events 的时间。 */
   activityAt?: number;
   /** 本轮开始。手机用它算时长，不用中转每次写入的 updatedAt。 */
   startedAt?: number;

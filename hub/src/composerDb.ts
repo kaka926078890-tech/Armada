@@ -2,7 +2,7 @@ import { hasImageMarkers, stripImageMarkers } from "../../extension/src/imageMar
 import { stripLeadingInboxMentions, TRANSCRIPT_BIND_WINDOW_MS } from "../../extension/src/transcriptBind";
 import { workspacePathsEqual } from "../../extension/src/workspacePath";
 import { CHATGPT_LOCAL_MACHINE, sameHost } from "./chatgptAttach";
-import { operatorAlertPrompt } from "./outboundClaim";
+import { isNotificationOnlyPrompt, operatorAlertPrompt } from "./outboundClaim";
 
 /** Header createdAt may land a few milliseconds around dispatch. */
 export const HEADER_CREATED_SKEW_MS = 5_000;
@@ -971,27 +971,31 @@ export function planComposerTick(
     if ((stopForNewUser || flushed) && !childStillBusy(snap, children, next)) {
       const hadText = snap.bubbles.slice(0, cut).some((b) => b.type === 2 && !!b.text.trim() && next.assistants.includes(b.id));
       const cutting = stopForNewUser ? snap.bubbles[newUserAt] : undefined;
-      // 系统通知和协议句是同一轮的续写。前面已经有助手正文也先不收口，
-      // 否则卡片变成完成，桌面立刻弹「任务完成」，这句后面的工具还在跑。
-      // 操作员自己的下一句仍收口。
-      const continuation = stopForNewUser
-        && snap.status !== "error"
-        && operatorAlertPrompt(cutting?.text ?? "") == null;
-      if (continuation) heldForContinuation = true;
-      else {
-        next.stopped = true;
-        // armedGen 是用户 requestId。priorGen 常常只是 chatGenerationUUID，对不上中台 live。
-        const closeGen = next.armedGen || priorGen;
-        emit({
-          source: "db",
-          hook: "stop",
-          conversationId: snap.cid,
-          payload: {
-            status: hadText ? "completed" : snap.status === "error" ? "error" : "aborted",
-            conversation_id: snap.cid,
-            ...(closeGen ? { generation_id: closeGen } : {}),
-          },
-        });
+      const cuttingText = cutting?.text ?? "";
+      // 纯 system_notification：不是操作员下一句，也不拖收口。
+      if (stopForNewUser && isNotificationOnlyPrompt(cuttingText)) {
+        /* keep watching; later idle / protocol / operator paths close */
+      } else {
+        // 协议句：仅当 Cursor 仍在跑（小豆子亮）时拖住；已 idle 则立刻 stop，再 generating 时 reopen。
+        const continuation = stopForNewUser
+          && snap.status !== "error"
+          && operatorAlertPrompt(cuttingText) == null;
+        if (continuation && composerTurnInFlight(snap)) heldForContinuation = true;
+        else {
+          next.stopped = true;
+          // armedGen 是用户 requestId。priorGen 常常只是 chatGenerationUUID，对不上中台 live。
+          const closeGen = next.armedGen || priorGen;
+          emit({
+            source: "db",
+            hook: "stop",
+            conversationId: snap.cid,
+            payload: {
+              status: hadText ? "completed" : snap.status === "error" ? "error" : "aborted",
+              conversation_id: snap.cid,
+              ...(closeGen ? { generation_id: closeGen } : {}),
+            },
+          });
+        }
       }
     }
   }

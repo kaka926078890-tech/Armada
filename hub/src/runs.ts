@@ -26,7 +26,7 @@ import { BlobStore, parseAttachmentIds, type BlobMeta } from "./blobs";
 import { appendRetired, decideArm, decideStop, parseRetiredIds, retiredAfterRearm, isWindowsMachineOs, genOf, stopFromCursorSessionEnd, isResumeStallError } from "./generationOwnership";
 import { parsePendingAsk, continueAllowed, optionInAsk, isPlanAsk, mergePendingAskRecord, ASK_TEXT_MAX, ASK_SUBMIT_TIMEOUT_MS } from "./pendingAsk";
 import {
-  OUTBOUND_LIMIT, QUEUE_DRAIN_MS, hookSubmitPrompt, isCursorProtocolUser, isNotificationOnlyPrompt,
+  OUTBOUND_LIMIT, QUEUE_DRAIN_MS, isNotificationOnlyPrompt,
   operatorAlertPrompt, queueModeOf, statusUserPrompt,
 } from "./outboundClaim";
 
@@ -60,7 +60,7 @@ export type ToolUseEvent = {
 
 /**
  * 还有未完成的工具调用：preToolUse 没有对应的 postToolUse / postToolUseFailure。
- * 进行中的工具视为活动，不因 5 分钟没有新事件就标 NO_ACTIVITY。
+ * sweepPhantomRearm 等仍用：进行中的工具不算「幽灵安静」。
  */
 export function hasOpenToolUse(events: ToolUseEvent[]): boolean {
   const open = new Set<string>();
@@ -1115,7 +1115,7 @@ export class RunService {
 
   /**
    * resume 空转把本卡打成 error 之后，Cursor 会在同一条对话里自动追问并继续跑。
-   * 操作员或协议用户句一到就回到 running；内部目录和只有时间戳的空行不算追问。
+   * 操作员用户句一到就回到 running；内部目录和只有时间戳的空行不算追问。
    * 不在这里签发或退役 generation。
    */
   reopenAfterResumeStall(runId: string, payload: unknown): boolean {
@@ -1127,9 +1127,10 @@ export class RunService {
   }
 
   /**
-   * 终态之后，操作员在 Cursor 里提交的新一轮（beforeSubmitPrompt）要拉回 running，
+   * 终态之后，Cursor 再次提交（beforeSubmitPrompt）要拉回 running，
    * 否则这轮 stop 会在 onStopEvent 入口被丢掉。
-   * shell 通知的 preToolUse 比协议用户句早到，不能据此复活；协议句和只有 system_notification 的气泡也不复活。
+   * 纯 system_notification（无 user_query）不复活；带协议 user_query / 操作员句均可
+   *（subagent/Briefly inform 会再点亮小豆子，卡必须跟随）。
    * 操作员关闭的卡不复活。卡片标题仍是上次中台写入的 prompt。
    */
   reopenForOwnerGeneration(runId: string, hookEventName: string | null, payload: any, eventCid: unknown): boolean {
@@ -1138,8 +1139,6 @@ export class RunService {
     if (!isStatus(run.status, TERMINAL_STATUSES)) return false;
     if (hookEventName !== "beforeSubmitPrompt") return false;
     if (isNotificationOnlyPrompt(payload?.prompt)) return false;
-    const prompt = hookSubmitPrompt(payload);
-    if (prompt && isCursorProtocolUser(prompt)) return false;
     const retired = this.retiredState(run);
     const live = run.live_generation_id ?? null;
     const d = decideArm({
@@ -1317,7 +1316,7 @@ export class RunService {
     }
     this.replayCursorSessionEndStops();
     this.sweepUnstartedFollowups(now);
-    for (const machineId of this.sweepSilentRunning(now)) machines.add(machineId);
+    // NO_ACTIVITY / sweepSilentRunning 已删：收口只跟 Cursor composer idle，不用中台静默猜停。
     for (const machineId of this.sweepPhantomRearm(now)) machines.add(machineId);
     for (const machineId of this.sweepOrphanRunning()) machines.add(machineId);
     for (const machineId of machines) this.promoteNextQueued(machineId);
@@ -1384,53 +1383,6 @@ export class RunService {
       this.recordFollowupRejection(row.id, "FOLLOWUP_NOT_STARTED", row.alert_prompt ?? undefined);
       this.setStatus(row.id, "error", { end_reason: "FOLLOWUP_NOT_STARTED" });
     }
-  }
-
-  /**
-   * 提交已经发生，之后几分钟没有思考、工具、记录或回复。
-   * 不等机器离线。问询和还没消化的续发留着。
-   */
-  private sweepSilentRunning(now: number): string[] {
-    const rows = this.db.query(
-      `SELECT id, machine_id, created_at, started_at, live_generation_id, retired_generation_ids, pending_ask
-       FROM runs WHERE status='running'`,
-    ).all() as {
-      id: string; machine_id: string; created_at: number; started_at: number | null;
-      live_generation_id: string | null; retired_generation_ids: string | null; pending_ask: string | null;
-    }[];
-    const machines: string[] = [];
-    for (const row of rows) {
-      if (row.pending_ask && row.pending_ask.trim() && row.pending_ask.trim() !== "null") continue;
-      if (this.unconsumedOutboundCount(row.id) > 0) continue;
-      const since = (row.started_at ?? row.created_at) - 2_000;
-      const bsp = this.db.query(
-        `SELECT MAX(ts) AS ts FROM run_events
-         WHERE run_id=?1 AND ts>=?2 AND hook_event_name='beforeSubmitPrompt'`,
-      ).get(row.id, since) as { ts: number | null } | null;
-      if (typeof bsp?.ts !== "number") continue;
-      const progress = this.db.query(
-        `SELECT MAX(ts) AS ts FROM run_events
-         WHERE run_id=?1 AND ts>=?2
-           AND COALESCE(hook_event_name, '') NOT IN ('beforeSubmitPrompt', 'sessionStart')`,
-      ).get(row.id, since) as { ts: number | null } | null;
-      const anchor = Math.max(bsp.ts, typeof progress?.ts === "number" ? progress.ts : 0);
-      if (now - anchor < SILENT_RUNNING_MS) continue;
-      const tools = this.db.query(
-        `SELECT hook_event_name, payload FROM run_events
-         WHERE run_id=?1 AND ts>=?2
-           AND hook_event_name IN ('preToolUse','postToolUse','postToolUseFailure')
-         ORDER BY seq ASC`,
-      ).all(row.id, since) as { hook_event_name: string; payload: string }[];
-      if (hasOpenToolUse(tools)) continue;
-      const retired = appendRetired(parseRetiredIds(row.retired_generation_ids).ids, genOf(row.live_generation_id));
-      this.db.query(
-        `UPDATE runs SET live_generation_id=NULL, retired_generation_ids=?1 WHERE id=?2`,
-      ).run(JSON.stringify(retired), row.id);
-      this.setStatus(row.id, "unknown", { end_reason: "NO_ACTIVITY" });
-      this.audit("hub", "SWEEP_NO_ACTIVITY", row.id);
-      machines.push(row.machine_id);
-    }
-    return machines;
   }
 
   /**

@@ -9,7 +9,7 @@ export interface RunRow {
   chatgpt_thread_id?: string | null;
   transcript_path: string | null; parent_run_id: string | null;
   created_at: number; started_at: number | null; ended_at: number | null; end_reason: string | null;
-  /** 最近一条事件的时间。运行中超过一分钟没更新，卡片改写「已无活动」。 */
+  /** 最近一条事件的时间。 */
   last_event_at?: number | null;
   archived_at?: number | null;
   attachments?: string | null;
@@ -126,18 +126,8 @@ export function groupRuns(runs: RunRow[]): Record<ColumnKey, RunRow[]> {
   return g;
 }
 
-/** 运行中这么久没有新事件，就不要再显示成还在生成。 */
-export const CARD_IDLE_AFTER_MS = 60_000;
-
-function compactIdle(secs: number): string {
-  if (secs < 60) return `${secs}s`;
-  if (secs < 3600) return `${Math.floor(secs / 60)}m`;
-  return `${Math.floor(secs / 3600)}h`;
-}
-
 /** 收口原因里操作员能直接看懂的两句。其余仍走各自的专句。 */
 export function terminalReasonCopy(reason: string | null | undefined): string | null {
-  if (reason === "NO_ACTIVITY") return "已经开始，但有几分钟没有新的思考、工具或回复。";
   if (reason === "COMPOSER_ERROR") return "Cursor 提交时中断了这一轮，没有生成回复。";
   return null;
 }
@@ -154,14 +144,9 @@ export function cardView(run: RunRow, now: number): { title: string; elapsed: st
 
   const from = run.started_at ?? run.created_at;
   const secs = Math.max(0, Math.floor(((run.ended_at ?? now) - from) / 1000));
-  let elapsed = secs > 60 ? `${Math.floor(secs / 60)}m${secs % 60}s` : `${secs}s`;
-  const activity = run.last_event_at ?? run.started_at ?? run.created_at;
-  const quiet = !run.ended_at && run.status === "running" && !run.pending_ask
-    && now - activity >= CARD_IDLE_AFTER_MS;
-  if (quiet) {
-    const idleSecs = Math.max(0, Math.floor((now - activity) / 1000));
-    elapsed = `已无活动 ${compactIdle(idleSecs)}`;
-  }
+  const elapsed = secs > 60 ? `${Math.floor(secs / 60)}m${secs % 60}s` : `${secs}s`;
+  // quiet 不再表示「已无活动」：执行态只跟 Cursor 小豆子，不靠事件静默改文案。
+  const quiet = false;
   const badge = run.status === "queued" ? "排队中"
     : run.status === "binding" ? "绑定中"
     : run.status === "running" && run.pending_ask ? "待处理"
