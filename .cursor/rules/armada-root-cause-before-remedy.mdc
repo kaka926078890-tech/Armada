@@ -1,0 +1,33 @@
+---
+description: Root-cause and real shape before any fix or board cleanup; no symptom band-aids
+alwaysApply: true
+---
+
+# Armada: root cause before remedy
+
+看板 / 派发 / 续聊 / 停跑出问题：**先把机制和真形状查清，再改代码或动状态。** 禁止「先把现状抹平」当交付。
+
+## 必须
+
+1. 写清：**期望状态**、**实际状态**、**分叉点**（哪次事件 / 哪次快照 / 哪条闸）。
+2. 证据来自代码路径 + 同期 `hub.db` / 日志 / Cursor `composerData`（见 `armada-investigate-code-and-logs`）。
+3. 改动对准那个分叉点；失败测试用**这次**的真事件形状，再动生产。
+4. 若只是操作员要「卡片别转了」：说明选项（等根因修复 / 仅标终态 / cancel 会停 Cursor），**先问再动**。
+
+## 禁止
+
+```text
+❌ 未定位分叉就 POST cancel / close，只为看板离开「运行中」
+❌ 未问操作员就 composer.cancelChat / run.cancel 停掉 Cursor 对话
+❌ 再加一层兜底（超时强行 completed、忽略 gen、吞 STOP_*）却不改决策表与规格
+❌ 「先让现状能用，根因以后再说」当本轮结论
+❌ 用补丁堆叠掩盖续聊竞态、idle 闩、双源不一致
+```
+
+```text
+✅ 对拍 Cursor 快照与 runs.status → 指出 decideStop / feed skip / rearm 哪一步错
+✅ 真形状单测红了再改；补丁写进 CHANGELOG 的是根因一句话，不是「偶尔卡住」
+✅ 临时缓解与根因修复分开说；缓解须标注会破坏什么（例如 cancel 会停 IDE）
+```
+
+与 `armada-durable-boundaries`：禁止往 `decideStop` 加出口码而不改决策表 + 规格 + 真形状测试——本规则管的是**整轮工作方式**，不限于 stop。
