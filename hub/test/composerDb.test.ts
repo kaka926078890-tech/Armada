@@ -100,13 +100,11 @@ describe("composer table plan", () => {
     }
   });
 
-  // Cursor SDu: status generating, chatGenerationUUID, or a non-empty queueItems
-  // means the composer is still in flight. Restart rewrites generating to aborted
-  // and leaves the uuid for Cursor to clear. A step duration must not close the card
-  // while that uuid is still the one Cursor holds.
-  test("an aborted composer with chatGenerationUUID still set does not stop", () => {
+  // Glass sidebar (c0n): aborted + lingering uuid is idle. A turn that already
+  // wrote a reply closes even when chatGenerationUUID has not cleared yet.
+  test("an aborted composer with a finished reply stops while chatGenerationUUID remains", () => {
     const user = bubble({ id: "u", type: 1, text: "那就测试", requestId: "gen-1" });
-    const held = planComposerTick(snap({
+    const { events, cursor } = planComposerTick(snap({
       cid: "cid-1",
       status: "aborted",
       generationId: "gen-1",
@@ -116,50 +114,17 @@ describe("composer table plan", () => {
         bubble({ id: "s32", type: 2, text: "补测跑完了。", turnDurationMs: 219447 }),
       ],
     }), [], emptyCursor());
-    expect(held.events.some((e) => e.hook === "afterAgentResponse" && e.payload.text === "补测跑完了。")).toBe(true);
-    expect(held.events.some((e) => e.hook === "stop")).toBe(false);
-    expect(held.cursor.stopped).toBe(false);
-
-    const queued = planComposerTick(snap({
-      cid: "cid-1",
-      status: "aborted",
-      generationId: null,
-      queueCount: 1,
-      bubbles: [
-        user,
-        bubble({ id: "s32", type: 2, text: "补测跑完了。", turnDurationMs: 219447 }),
-      ],
-    }), [], held.cursor);
-    expect(queued.events.some((e) => e.hook === "stop")).toBe(false);
-
-    const released = planComposerTick(snap({
-      cid: "cid-1",
-      status: "aborted",
-      generationId: null,
-      queueCount: 0,
-      bubbles: [
-        user,
-        bubble({ id: "s32", type: 2, text: "补测跑完了。", turnDurationMs: 219447 }),
-      ],
-    }), [], queued.cursor);
-    const stop = released.events.find((e) => e.hook === "stop")
-      ?? planComposerTick(snap({
-        cid: "cid-1",
-        status: "completed",
-        generationId: null,
-        queueCount: 0,
-        bubbles: [
-          user,
-          bubble({ id: "s32", type: 2, text: "补测跑完了。", turnDurationMs: 219447 }),
-        ],
-      }), [], released.cursor).events.find((e) => e.hook === "stop");
-    expect(stop?.payload).toMatchObject({ status: "completed", generation_id: "gen-1" });
+    expect(events.some((e) => e.hook === "afterAgentResponse" && e.payload.text === "补测跑完了。")).toBe(true);
+    expect(cursor.stopped).toBe(true);
+    expect(events.find((e) => e.hook === "stop")?.payload).toMatchObject({
+      status: "completed",
+      generation_id: "gen-1",
+    });
   });
 
-  // r-7d236cbc: packing finished, follow-up「上传77」mid-turn aborted. Cursor left
-  // status=aborted, chatGenerationUUID still set, unfinishedRunAt stamped, no loading
-  // tools. Waiting for uuid clear never ends → card stays running, no completion notify.
-  test("an aborted composer with unfinishedRunAt stops even when chatGenerationUUID remains", () => {
+  // r-7d236cbc: mid-turn abort left chatGenerationUUID. Sidebar is idle; the gen
+  // already lived as generating / has tool work — close without waiting forever.
+  test("an aborted composer stops after the generation lived even when chatGenerationUUID remains", () => {
     const gen = "6c5caa7b-13cf-4c88-8d17-04d272702129";
     const userId = "e1ffe550-1b81-4266-93c0-e60bebac066d";
     const open = [
@@ -176,12 +141,12 @@ describe("composer table plan", () => {
       bubbles: open.slice(0, 4),
     }), [], emptyCursor()).cursor;
     expect(armed.stopped).toBe(false);
+    expect(armed.livedGens).toContain(gen);
 
     const { events, cursor } = planComposerTick(snap({
       cid: "f5560b93-d435-4a33-8bd6-8e9f03e2690e",
       status: "aborted",
       generationId: gen,
-      unfinishedRunAt: 1796962942067,
       bubbles: open,
     }), [], armed);
     expect(cursor.stopped).toBe(true);
@@ -191,28 +156,37 @@ describe("composer table plan", () => {
     });
   });
 
-  // r-02f61132 13:55:50: follow-up BSP while composer still aborted + unfinishedRunAt
-  // (Cursor refreshed the stamp). Must NOT abort the new generation in the same tick.
-  test("unfinishedRunAt does not abort a follow-up user that just appeared this tick", () => {
+  // r-02f61132: follow-up under aborted chrome must not stop — gen never lived.
+  test("aborted follow-up without lived work does not stop on the new generation", () => {
     const gen = "14ab724d-26de-4413-8dcf-5e08ec454d26";
     const userId = "26b05d4d-bb5e-4c13-b4a1-aa5d540af54e";
-    const { events, cursor } = planComposerTick(snap({
+    const first = planComposerTick(snap({
       cid: "8ea65976-2ba5-457d-98b4-00cb9e703ad8",
       status: "aborted",
       generationId: gen,
-      unfinishedRunAt: 1796968550243,
       bubbles: [
         bubble({ id: userId, type: 1, text: "你看刚才一派发任务就取消", requestId: gen }),
       ],
     }), [], emptyCursor());
-    expect(events.some((e) => e.hook === "beforeSubmitPrompt")).toBe(true);
-    expect(events.find((e) => e.hook === "stop")).toBeUndefined();
-    expect(cursor.stopped).toBe(false);
+    expect(first.events.some((e) => e.hook === "beforeSubmitPrompt")).toBe(true);
+    expect(first.events.find((e) => e.hook === "stop")).toBeUndefined();
+    expect(first.cursor.stopped).toBe(false);
+
+    // Next tick: same shape, user already known — still no lived work → still no stop.
+    const second = planComposerTick(snap({
+      cid: "8ea65976-2ba5-457d-98b4-00cb9e703ad8",
+      status: "aborted",
+      generationId: gen,
+      bubbles: [
+        bubble({ id: userId, type: 1, text: "你看刚才一派发任务就取消", requestId: gen }),
+      ],
+    }), [], first.cursor);
+    expect(second.events.find((e) => e.hook === "stop")).toBeUndefined();
+    expect(second.cursor.stopped).toBe(false);
   });
 
-  // Same card later:「切换到万悟的分支上去」aborted with unfinishedRunAt while a
-  // Shell bubble stayed toolStatus=loading. Orphan loading must not block close.
-  test("unfinishedRunAt still stops when an orphan tool is left loading", () => {
+  // Orphan loading after the gen lived as generating: sidebar idle → still close.
+  test("aborted composer with an orphan loading tool stops after the generation lived", () => {
     const gen = "cc0e27f1-9d21-4d1c-af14-5b43d05ffd84";
     const userId = "df4ddb37-e6bb-4208-8fec-7755626f2d6a";
     const open = [
@@ -234,7 +208,6 @@ describe("composer table plan", () => {
       cid: "f5560b93-d435-4a33-8bd6-8e9f03e2690e",
       status: "aborted",
       generationId: gen,
-      unfinishedRunAt: 1796968086182,
       bubbles: open,
     }), [], armed);
     expect(cursor.stopped).toBe(true);
@@ -243,7 +216,6 @@ describe("composer table plan", () => {
       generation_id: gen,
     });
   });
-
   test("clearing the uuid with status completed emits the assistant text and stop for that generation", () => {
     const live = snap({
       cid: "cid-1",
@@ -266,9 +238,9 @@ describe("composer table plan", () => {
     expect(events.some((e) => e.hook === "afterAgentResponse" && e.payload.text === "finished")).toBe(true);
   });
 
-  // r-4900ac33: the reply step has turnDurationMs while chatGenerationUUID stays.
-  // The body still flushes. Cursor has not cleared the uuid, so the card stays running.
-  test("a reply step with turnDurationMs flushes while chatGenerationUUID remains", () => {
+  // r-4900ac33: reply has turnDurationMs while uuid lingers. Sidebar is idle under
+  // aborted — settle and stop; do not wait for uuid clear.
+  test("a reply step with turnDurationMs stops while chatGenerationUUID remains", () => {
     const armed = planComposerTick(snap({
       cid: "cid-1",
       status: "aborted",
@@ -293,28 +265,15 @@ describe("composer table plan", () => {
       ],
     }), [], armed);
     expect(done.events.some((e) => e.hook === "afterAgentResponse" && e.payload.text === "补测跑完了。")).toBe(true);
-    expect(done.events.some((e) => e.hook === "stop")).toBe(false);
-    expect(done.cursor.stopped).toBe(false);
-    const released = planComposerTick(snap({
-      cid: "cid-1",
-      status: "completed",
-      generationId: null,
-      bubbles: [
-        bubble({ id: "u", type: 1, text: "那就测试", requestId: "gen-1" }),
-        bubble({ id: "tool", toolName: "Shell", toolStatus: "completed", toolInput: { command: "echo" } }),
-        bubble({ id: "s12", type: 2, text: "先看一眼" }),
-        bubble({ id: "s32", type: 2, text: "补测跑完了。", turnDurationMs: 219447 }),
-      ],
-    }), [], done.cursor);
-    expect(released.events.find((e) => e.hook === "stop")?.payload).toMatchObject({
+    expect(done.events.find((e) => e.hook === "stop")?.payload).toMatchObject({
       status: "completed",
       generation_id: "gen-1",
     });
+    expect(done.cursor.stopped).toBe(true);
   });
 
   // r-17a94c8c: chatGenerationUUID stayed a different id from the user requestId.
-  // BSP arms the requestId. The stop waits until Cursor clears the uuid, and
-  // then carries the requestId so decideStop does not drop STOP_GEN_MISMATCH.
+  // BSP arms the requestId; settled stop under aborted still carries that armed gen.
   test("stop uses the user requestId when chatGenerationUUID is a different id", () => {
     const requestId = "76558d8d-a104-459a-85bb-50e57ce1edc4";
     const uuid = "f5ac0d9f-6652-41e1-ac25-f4f9b8fc2f08";
@@ -330,28 +289,19 @@ describe("composer table plan", () => {
     expect(armed.cursor.armedGen).toBe(requestId);
     expect(armed.events.some((e) => e.hook === "stop")).toBe(false);
 
-    const held = planComposerTick(snap({
+    const done = planComposerTick(snap({
       cid: "cid-1",
       status: "aborted",
       generationId: uuid,
       bubbles: [...bubbles, bubble({ id: "s386", type: 2, text: "这一轮已经结束", turnDurationMs: 166890 })],
     }), [], armed.cursor);
-    expect(held.events.some((e) => e.hook === "afterAgentResponse" && e.payload.text === "这一轮已经结束")).toBe(true);
-    expect(held.events.some((e) => e.hook === "stop")).toBe(false);
-
-    const done = planComposerTick(snap({
-      cid: "cid-1",
-      status: "completed",
-      generationId: null,
-      bubbles: [...bubbles, bubble({ id: "s386", type: 2, text: "这一轮已经结束", turnDurationMs: 166890 })],
-    }), [], held.cursor);
+    expect(done.events.some((e) => e.hook === "afterAgentResponse" && e.payload.text === "这一轮已经结束")).toBe(true);
     expect(done.events.find((e) => e.hook === "stop")?.payload).toMatchObject({
       status: "completed",
       generation_id: requestId,
     });
     expect(done.cursor.stopped).toBe(true);
   });
-
   test("an in-progress step without turnDurationMs does not stop", () => {
     const { events, cursor } = planComposerTick(snap({
       cid: "cid-1",
@@ -412,17 +362,7 @@ describe("composer table plan", () => {
     }), [], cursor);
     const bodies = grown.events.filter((e) => e.hook === "afterAgentResponse" && e.payload.bubble_id === "s29");
     expect(bodies.map((e) => e.payload.text)).toEqual([full]);
-    expect(grown.events.some((e) => e.hook === "stop")).toBe(false);
-    const released = planComposerTick(snap({
-      cid: "cid-1",
-      status: "completed",
-      generationId: null,
-      bubbles: [
-        bubble({ id: "u", type: 1, text: "以前如果处理过", requestId: "gen-1" }),
-        bubble({ id: "s29", type: 2, text: full, turnDurationMs: 96762 }),
-      ],
-    }), [], grown.cursor);
-    expect(released.events.find((e) => e.hook === "stop")?.payload).toMatchObject({
+    expect(grown.events.find((e) => e.hook === "stop")?.payload).toMatchObject({
       status: "completed",
       generation_id: "gen-1",
     });
@@ -682,14 +622,8 @@ describe("composer table plan", () => {
       generationId: "gen-2",
       bubbles: repliedBubbles,
     }), [], continued.cursor);
-    expect(replied.events.some((e) => e.hook === "stop")).toBe(false);
-    const done = planComposerTick(snap({
-      cid: "cid-1",
-      status: "completed",
-      generationId: null,
-      bubbles: repliedBubbles,
-    }), [], replied.cursor);
-    expect(done.events.find((e) => e.hook === "stop")?.payload).toMatchObject({
+    // Settled reply under aborted (sidebar idle) — stop without waiting for uuid clear.
+    expect(replied.events.find((e) => e.hook === "stop")?.payload).toMatchObject({
       status: "completed",
       generation_id: "gen-2",
     });

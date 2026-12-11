@@ -49,13 +49,12 @@ Armada 按 **面** 发版：扩展、桌面、iOS、Android 可以不同号。RE
 
 ### 修复
 
-- Cursor 中途 aborted 却留下 `chatGenerationUUID`、并打了 `unfinishedRunAt` 时，中台仍收口，不再把卡永远闩在 loading、也不再漏完成通知（`r-7d236cbc`）。
-- 同上形状里若工具气泡仍停在 `loading`，也按已放弃收口，不再被孤儿 loading 挡住。
-- `unfinishedRunAt` 不得在「本拍刚出现的续聊用户句」上收口。Cursor 续聊时常保持 aborted 并刷新该戳，误停会把新一轮打成已取消（`r-02f61132` 13:55:50）。
+- 看板在途对齐 Cursor 侧栏小点（glass `c0n` / `isComposerRunning`）：只认 `generating`、Ask 阻塞、待确认计划。不再把残留 `chatGenerationUUID` / `queueItems` / `unfinishedRunAt` 当 busy。
+- 去掉 `unfinishedRunAt` 专用收口。中途 abort 且 uuid 不消时，仅当该 generation 曾 `generating` 或气泡已有 tool/回复证据才停（`r-7d236cbc`）；续聊在 aborted 壳下尚未 live 的新 gen 不误停（`r-02f61132`）。
 
 ### 操作员注意
 
-扩展号仍是 **0.4.105**，桌面仍是 **0.1.0**。这一轮只 overlay 中台；同号 vsix 不会覆盖，不必空闲 Reload。
+扩展号仍是 **0.4.105**，桌面仍是 **0.1.0**。改的是中台；overlay 后同号 vsix 不必空闲 Reload。
 
 ---
 

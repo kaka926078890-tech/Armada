@@ -41,15 +41,14 @@ export type ComposerView = {
   status: string;
   /** In-flight `chatGenerationUUID`. Empty once Cursor has cleared it. */
   generationId: string | null;
-  /** `queueItems` length. Cursor still holds the composer while this is non-zero. */
+  /** `queueItems` length. Not a sidebar busy signal (glass `c0n` ignores it). */
   queueCount?: number;
   /** `latestChatGenerationUUID` after the live uuid is gone. Not a busy signal. */
   lastGenerationId?: string | null;
-  /**
-   * Cursor stamped `unfinishedRunAt` when it aborted without clearing the uuid
-   * (r-7d236cbc). Not a busy signal — the opposite: the run was abandoned.
-   */
-  unfinishedRunAt?: number | null;
+  /** Glass agent header: Ask / pending user decision. */
+  hasBlockingPendingActions?: boolean;
+  /** Glass agent header: pending plan approval. */
+  hasPendingPlan?: boolean;
   /** Composer-level `errorDetails`. A bubble may carry its own `errorText`. */
   errorText?: string;
   subagentIds: string[];
@@ -76,6 +75,8 @@ export type ComposerCursor = {
   /** Generation id last placed on a beforeSubmitPrompt. */
   armedGen: string | null;
   sawGeneration: boolean;
+  /** Generations observed with composer status `generating` (sidebar was in progress). */
+  livedGens: string[];
   /** UUID already cleared once while status was still aborted. */
   abortSeen: boolean;
   stopped: boolean;
@@ -87,7 +88,8 @@ export type ComposerCursor = {
 export function emptyCursor(): ComposerCursor {
   return {
     users: [], thoughts: [], tools: [], assistants: [], assistantText: {},
-    generationId: null, armedGen: null, sawGeneration: false, abortSeen: false, stopped: false,
+    generationId: null, armedGen: null, sawGeneration: false, livedGens: [],
+    abortSeen: false, stopped: false,
     idleKey: "", children: {},
   };
 }
@@ -257,17 +259,14 @@ export function parseComposer(cid: string, raw: unknown, bubbles: ComposerBubble
     ? o.subagentComposerIds.filter((x): x is string => typeof x === "string" && !!x)
     : [];
   const gen = generationField(o, "chatGenerationUUID");
-  const unfinishedRaw = o.unfinishedRunAt;
-  const unfinishedRunAt = typeof unfinishedRaw === "number" && Number.isFinite(unfinishedRaw)
-    ? unfinishedRaw
-    : null;
   return {
     cid,
     status: typeof o.status === "string" ? o.status : "",
     generationId: gen,
     queueCount: Array.isArray(o.queueItems) ? o.queueItems.length : 0,
     lastGenerationId: generationField(o, "latestChatGenerationUUID"),
-    unfinishedRunAt,
+    hasBlockingPendingActions: o.hasBlockingPendingActions === true,
+    hasPendingPlan: o.hasPendingPlan === true,
     errorText: composerErrorText(o.errorDetails),
     subagentIds: ids,
     bubbles,
@@ -477,39 +476,21 @@ function doneStatus(status: string): boolean {
 }
 
 /**
- * Cursor stamped unfinishedRunAt and left status aborted/error. The uuid may
- * linger forever (r-7d236cbc); that is not "still holding the turn".
- * Loading tool rows can remain after abort — those are orphans, not live work
- * (r-7d236cbc follow-up「切换到万悟的分支」left run_terminal_command_v2 loading).
- */
-export function composerAbandoned(snap: {
-  status: string;
-  unfinishedRunAt?: number | null;
-  queueCount?: number;
-}): boolean {
-  if (snap.status !== "aborted" && snap.status !== "error") return false;
-  if (!snap.unfinishedRunAt) return false;
-  if ((snap.queueCount ?? 0) > 0) return false;
-  return true;
-}
-
-/**
- * Cursor 自己的在途判断（SDu）：generating、chatGenerationUUID 还在、或队列没空。
- * 崩溃重启时 Cursor 会把 generating 改写成 aborted，生成号留着由它自己清。
- * 生成号已经换到另一轮时，这一轮不再算它握着的那轮。
- * unfinishedRunAt + aborted/error：Cursor 已放弃，uuid 可能永远不清（r-7d236cbc）。
+ * Glass sidebar busy (`c0n` / `isComposerRunning`): in progress when generating,
+ * or when Ask / plan blocks the agent. chatGenerationUUID and queueItems alone
+ * do not light the sidebar dot — do not treat them as busy here.
  */
 export function composerTurnInFlight(snap: {
   status: string;
-  generationId: string | null;
+  generationId?: string | null;
   queueCount?: number;
-  unfinishedRunAt?: number | null;
+  hasBlockingPendingActions?: boolean;
+  hasPendingPlan?: boolean;
   bubbles?: readonly ComposerBubble[];
 }): boolean {
   if (snap.status === "generating") return true;
-  if ((snap.queueCount ?? 0) > 0) return true;
-  if (composerAbandoned(snap)) return false;
-  if (snap.generationId && snap.generationId.trim()) return true;
+  if (snap.hasBlockingPendingActions) return true;
+  if (snap.hasPendingPlan) return true;
   return false;
 }
 
@@ -764,10 +745,12 @@ export function readComposerTurnInFlight(db: Kv, cid: string): boolean {
     if (!raw) return false;
     const o = asRecord(JSON.parse(raw));
     if (!o) return false;
-    const gen = typeof o.chatGenerationUUID === "string" ? o.chatGenerationUUID : null;
     const status = typeof o.status === "string" ? o.status : "";
-    const queueCount = Array.isArray(o.queueItems) ? o.queueItems.length : 0;
-    return composerTurnInFlight({ status, generationId: gen, queueCount });
+    return composerTurnInFlight({
+      status,
+      hasBlockingPendingActions: o.hasBlockingPendingActions === true,
+      hasPendingPlan: o.hasPendingPlan === true,
+    });
   } catch {
     return false;
   }
@@ -803,7 +786,8 @@ function childStillBusy(parent: ComposerView, children: ComposerView[], cursor: 
 }
 
 /**
- * Events the hub already understands. Busy is chatGenerationUUID, not composer status.
+ * Events the hub already understands. Busy follows the glass sidebar (generating /
+ * Ask / plan), not a lingering chatGenerationUUID.
  * `liveGenerationId` is the hub-issued gen for this follow-up. A steer with no
  * requestId must stop on that gen. The previous user requestId is already retired,
  * and decideStop would leave the card running.
@@ -815,12 +799,18 @@ export function planComposerTick(
   liveGenerationId?: string | null,
 ): { events: DbEvent[]; cursor: ComposerCursor } {
   const next = structuredClone(cursor);
+  if (!Array.isArray(next.livedGens)) next.livedGens = [];
   const events: DbEvent[] = [];
   const emit = (ev: DbEvent) => events.push(ev);
   const flushedNow = new Set<string>();
   // Shell-finished / protocol bubbles are the same turn. Stopping on them
   // marks the card completed and the desktop banners while tools are still running.
   let heldForContinuation = false;
+  // Sidebar was in_progress for this generation — needed when uuid lingers after abort.
+  if (snap.status === "generating") {
+    const live = snap.generationId?.trim();
+    if (live && !next.livedGens.includes(live)) next.livedGens.push(live);
+  }
   const flushText = (b: ComposerBubble, gen: string | null): boolean => {
     const text = b.text.trim();
     if (b.type !== 2 || !text || b.toolName) return false;
@@ -1041,8 +1031,7 @@ export function planComposerTick(
         // That is not this turn's reply. Cursor leaves status at aborted after
         // a normal turn, so completed/success alone does not cover it.
         if (isLast && !freshText && (doneStatus(snap.status) || snap.status === "aborted")) continue;
-        // 侧边栏在途跟 Cursor 同一条：generating、生成号还在、或队列没空。
-        // Win 扩展和 Mac hub 都走 planComposerTick。
+        // Sidebar busy (glass c0n): generating / Ask / plan — not uuid alone.
         if (isLast && cursorHoldsThisTurn(snap, group.gen || "", genChanged)) continue;
         next.stopped = true;
         // 没有 requestId 的 steer：上一轮 requestId 已经被 hub 续聊退役。
@@ -1274,39 +1263,40 @@ export function planComposerTick(
       });
     }
   }
-  // r-7d236cbc: mid-turn abort left chatGenerationUUID and unfinishedRunAt. No
-  // settled /s:n, so the uuid-cleared path never runs. Close as aborted.
-  // r-02f61132 13:55:50: Cursor keeps status=aborted and refreshes unfinishedRunAt
-  // while already writing the next chatGenerationUUID / user bubble. That is a
-  // new follow-up starting, not this turn abandoned — do not stop the new gen.
-  const openUserIsNewThisTick = openAt >= 0
-    && !!snap.bubbles[openAt]
-    && !cursor.users.includes(snap.bubbles[openAt]!.id);
+  // r-7d236cbc: mid-turn abort leaves chatGenerationUUID; sidebar is already idle
+  // (c0n → done). Close only if this feed watched the gen as generating — bubble
+  // evidence alone would also match a still-streaming aborted Windows turn.
+  // A follow-up under aborted chrome has not lived yet (r-02f61132).
   if (
-    !next.stopped && !childBusy && !heldForContinuation && composerAbandoned(snap) && next.sawGeneration
-    && !openUserIsNewThisTick
+    !next.stopped && !childBusy && !heldForContinuation && next.sawGeneration
+    && !composerTurnInFlight(snap)
+    && (snap.status === "aborted" || snap.status === "error")
   ) {
     const gen = snap.generationId ?? next.generationId;
-    const owned = turnSlice(snap.bubbles, gen);
-    for (const b of owned.slice) flushText(b, gen);
-    const hadText = owned.slice.some((b) => b.type === 2 && !!b.text.trim() && !b.toolName && next.assistants.includes(b.id));
-    const stopStatus = hadText ? "completed"
-      : turnError || snap.status === "error" ? "error"
-      : "aborted";
-    if (!next.armedGen) next.armedGen = openReq || liveGenerationId || snap.lastGenerationId || null;
-    const closeGen = next.armedGen || gen;
-    next.stopped = true;
-    emit({
-      source: "db",
-      hook: "stop",
-      conversationId: snap.cid,
-      payload: {
-        status: stopStatus,
-        conversation_id: snap.cid,
-        ...(closeGen ? { generation_id: closeGen } : {}),
-        ...(stopStatus === "error" ? { error: "COMPOSER_ERROR" } : {}),
-      },
-    });
+    const g = gen?.trim() || "";
+    const ran = !!(g && next.livedGens.includes(g));
+    if (ran) {
+      const owned = turnSlice(snap.bubbles, gen);
+      for (const b of owned.slice) flushText(b, gen);
+      const hadText = owned.slice.some((b) => b.type === 2 && !!b.text.trim() && !b.toolName && next.assistants.includes(b.id));
+      const stopStatus = hadText ? "completed"
+        : turnError || snap.status === "error" ? "error"
+        : "aborted";
+      if (!next.armedGen) next.armedGen = openReq || liveGenerationId || snap.lastGenerationId || null;
+      const closeGen = next.armedGen || gen;
+      next.stopped = true;
+      emit({
+        source: "db",
+        hook: "stop",
+        conversationId: snap.cid,
+        payload: {
+          status: stopStatus,
+          conversation_id: snap.cid,
+          ...(closeGen ? { generation_id: closeGen } : {}),
+          ...(stopStatus === "error" ? { error: "COMPOSER_ERROR" } : {}),
+        },
+      });
+    }
   }
   // The follow-up was already closed before its /s:n row existed (r-7a755f88).
   // Emit that step once it arrives. A step of any other parent stays out.
