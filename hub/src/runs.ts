@@ -1145,8 +1145,12 @@ export class RunService {
     if (hookEventName === "afterAgentThought" || hookEventName === "afterAgentResponse") {
       const eventGen = genOf(payload?.generation_id);
       if (!eventGen) return false;
-      if (this.retiredState(run).includes(eventGen)) return false;
+      const retired = this.retiredState(run);
+      if (retired.includes(eventGen)) return false;
+      // 必须武装 live：否则随后 stop 会 STOP_UNARMED，卡永久停在 running（r-def80545）。
       this.setStatus(runId, "running", { ended_at: null, end_reason: null, started_at: Date.now() }, "extension");
+      this.persistGeneration(runId, eventGen, retired.filter((id) => id !== eventGen));
+      this.audit("hub", "GEN_ARMED", runId, { generation_id: eventGen, source: "reopen_activity" });
       return true;
     }
 
