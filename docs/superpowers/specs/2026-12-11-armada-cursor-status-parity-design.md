@@ -19,7 +19,7 @@
 | 问题 | 看板「运行中」跟 hub live/stop 与协议续写托底，不跟 Cursor 侧栏小豆子；Cursor 已 idle 时卡仍转十几秒到几十秒。另有 `NO_ACTIVITY` /「已无活动」等中台自造态。 |
 | 核心方案 | **卡片 busy/收口 = Cursor `isComposerRunning` / `isComposerLive` 等价条件。** idle 立即收口；Cursor 因 subagent/协议再 `generating` 时同卡 reopen。完成通知按「操作员这一轮第一次收口」；详情完整对照 Cursor，纯通知折叠。删除 `NO_ACTIVITY` 及「已无活动」展示。 |
 | 关键约束 | ① 不另造状态机与文案。② 一卡一条 `conversation_id`，彼此独立。③ 收口 p95 ≤ 读库 2 个周期（默认 ≤2s）；>3s 无协议托底算回归。④ Armada 取消 = 代停 Cursor，失败不先改卡。⑤ Windows 库内 `aborted` 按 Cursor UI：idle + 有结论 → `completed`。 |
-| 明确不做 | 用进程/侧栏 DOM 猜状态；保留 5 分钟 `NO_ACTIVITY` 结卡；为协议句故意拖延收口（`heldForContinuation` 在 Cursor 已 idle 时）；每次 reopen 再灭都弹完成横幅；把子 agent 摊成主卡假正文；推公司仓（除非点名）。 |
+| 明确不做 | 用进程/侧栏 DOM 猜状态；保留 5 分钟 `NO_ACTIVITY` 结卡；为协议句故意拖延收口（`heldForContinuation` 在 Cursor 已 idle 时）；**idle 时用协议 Briefly inform BSP 把终态拉回 running**；每次 reopen 再灭都弹完成横幅 / APNs；把子 agent 摊成主卡假正文；推公司仓（除非点名）。 |
 
 **备选（不选）：**
 
@@ -36,7 +36,7 @@
 | # | 原始诉求 | 设计映射 |
 | --- | --- | --- |
 | R1 | 卡片运行结束跟随 Cursor 执行状态 | busy = `composerTurnInFlight` / Cursor `isComposerRunning`∪blocking∪plan；灭则 stop |
-| R2 | Cursor 停了又因 subagent 等再跑，卡也跟随 | 允许终态 → `reopenForOwnerGeneration` / 等价路径再 `running` |
+| R2 | Cursor 停了又因 subagent 等再跑，卡也跟随 | 终态仅在**真写作活动**（`afterAgentThought` / `afterAgentResponse`）或**操作员 BSP** 时 → `reopenForOwnerGeneration`；**协议 Briefly inform BSP / 纯 notification / 单独 preToolUse 不 reopen**（避免 shell-notify 与退役 gen 二次完成） |
 | R3 | 详情完整对照 Cursor | 主对话+思考+工具；纯 `system_notification` 折叠；协议句进时间线；subagent 可展开 |
 | R4 | 完成要通知；reopen 与弹窗不冲突 | 操作员轮次首次收口通知一次；同轮 reopen 再灭不重复 |
 | R5 | 不另造状态机/文案 | 去掉「已无活动」、`NO_ACTIVITY` 结卡文案；薄映射 Cursor |
@@ -117,10 +117,10 @@
 | reopen 后再 completed | **不**再发完成横幅 / APNs「任务完成」 |
 | 新操作员续聊 | 新轮次，允许再通知 |
 
-实现落点（择一，v1 定一种并测）：
+实现落点（v1 已定）：
 
-- 优先：`runs` 上记 `completion_notified_at` 或 audit `NOTIFY_COMPLETED`；notify 前若本轮已有则 skip。
-- 备选：前端 `completionNotify` 按 `started_at`+轮次键去重（桌面）；手机/relay 须同一规则 — **跨面一致故优先 hub/audit 侧**。
+- 桌面：`completionNotify` 用 `alert_prompt+prompt` 闩住同轮 `completed`；reopen→`running` **不清**闩。
+- 手机 APNs：`relay/notifyEdges` 镜像同一闩（`notified_status` + `notified_prompt_key`）；reopen→`running` 保留 `completed` 闩；仅操作员键变化才允许再推。
 
 ### 4.3 详情
 
@@ -289,3 +289,4 @@ sequenceDiagram
 | --- | --- |
 | 2026-12-11 | 初稿：grill 锁定 R1–R7 / Q1–Q12；标为实施基准 v1 |
 | 2026-12-11 | v1 落地：idle 收口、协议可 reopen、删 NO_ACTIVITY/已无活动、完成通知去重、详情协议句可见 |
+| 2026-12-11 | Critical 修订：协议 BSP 不 reopen（真活动才拉回）；纯通知 idle 可 stop；relay APNs 同轮去重；iOS/Android 删「已无活动」 |

@@ -21,6 +21,8 @@ export type NotifyEdge = {
 export type NotifyPrev = {
   notifiedStatus: string | null;
   notifiedAskId: string | null;
+  /** 上次通知时的操作员提示词键；变了才允许同卡再弹完成。 */
+  notifiedPromptKey?: string | null;
 };
 
 export type NotifySnap = {
@@ -63,17 +65,27 @@ export function terminalBody(snap: NotifySnap): string {
   return clip120(snap.alertPrompt || "") || clip120(snap.prompt || "");
 }
 
+export function operatorNotifyKey(snap: Pick<NotifySnap, "alertPrompt" | "prompt">): string {
+  return `${snap.alertPrompt ?? ""}\n${snap.prompt ?? ""}`;
+}
+
 export function notifyEdges(prev: NotifyPrev, snap: NotifySnap): {
   edges: NotifyEdge[];
   notifiedStatus: string | null;
   notifiedAskId: string | null;
+  notifiedPromptKey: string | null;
 } {
   const nextAsk = askIdOf(snap.pendingAsk);
+  const key = operatorNotifyKey(snap);
+  const promptChanged = (prev.notifiedPromptKey ?? null) !== null && prev.notifiedPromptKey !== key;
+  let latch = promptChanged ? null : prev.notifiedStatus;
+
   if (snap.archived) {
     return {
       edges: [],
-      notifiedStatus: isAlertStatus(snap.status) ? (prev.notifiedStatus ?? snap.status) : null,
+      notifiedStatus: isAlertStatus(snap.status) ? (latch ?? snap.status) : latch === "completed" ? "completed" : null,
       notifiedAskId: nextAsk,
+      notifiedPromptKey: key,
     };
   }
   const edges: NotifyEdge[] = [];
@@ -83,8 +95,18 @@ export function notifyEdges(prev: NotifyPrev, snap: NotifySnap): {
 
   let notifiedStatus: string | null;
   if (!isAlertStatus(snap.status)) {
-    notifiedStatus = null;
-  } else if (prev.notifiedStatus == null || !isAlertStatus(prev.notifiedStatus)) {
+    // reopen → running：保留 completed 闩，避免协议再灭时二次 APNs。
+    notifiedStatus = latch === "completed" ? "completed" : null;
+  } else if (snap.status === "completed" && latch === "completed") {
+    notifiedStatus = "completed";
+  } else if (latch == null || !isAlertStatus(latch)) {
+    edges.push({
+      kind: snap.status,
+      title: ALERT_TITLE[snap.status],
+      body: terminalBody(snap),
+    });
+    notifiedStatus = snap.status;
+  } else if (snap.status !== latch) {
     edges.push({
       kind: snap.status,
       title: ALERT_TITLE[snap.status],
@@ -92,8 +114,8 @@ export function notifyEdges(prev: NotifyPrev, snap: NotifySnap): {
     });
     notifiedStatus = snap.status;
   } else {
-    notifiedStatus = prev.notifiedStatus;
+    notifiedStatus = latch;
   }
 
-  return { edges, notifiedStatus, notifiedAskId: nextAsk };
+  return { edges, notifiedStatus, notifiedAskId: nextAsk, notifiedPromptKey: key };
 }

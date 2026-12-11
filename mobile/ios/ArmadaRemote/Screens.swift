@@ -223,24 +223,13 @@ func boardCardElapsed(updatedAt: Int?, now: Date = Date()) -> String? {
     return "\(secs / 86_400)d"
 }
 
-/// 运行中超过一分钟没有新事件，就不要再显示成还在生成。问询待处理仍用原来的计时。
-let cardIdleAfterMs = 60_000
-
+/// 卡片时钟只显示耗时。执行态跟 Cursor 小豆子，不靠静默时长改文案。
 func boardCardClock(updatedAt: Int?, activityAt: Int?, status: String, pendingAsk: Bool, now: Date = Date(), startedAt: Int? = nil, endedAt: Int? = nil) -> String? {
-    let elapsed: String?
     if let startedAt, startedAt > 0 {
         let end = (endedAt ?? 0) > 0 ? Date(timeIntervalSince1970: Double(endedAt ?? 0) / 1000) : now
-        elapsed = boardCardElapsed(updatedAt: startedAt, now: end)
-    } else {
-        elapsed = boardCardElapsed(updatedAt: updatedAt, now: now)
+        return boardCardElapsed(updatedAt: startedAt, now: end)
     }
-    guard status == "running", !pendingAsk else { return elapsed }
-    let activity = activityAt ?? startedAt ?? updatedAt
-    guard let activity, activity > 0 else { return elapsed }
-    let idleMs = Int(now.timeIntervalSince1970 * 1000) - activity
-    guard idleMs >= cardIdleAfterMs else { return elapsed }
-    guard let idle = boardCardElapsed(updatedAt: activity, now: now) else { return elapsed }
-    return "已无活动 \(idle)"
+    return boardCardElapsed(updatedAt: updatedAt, now: now)
 }
 
 func runClockText(_ run: RunDTO, now: Date = Date()) -> String? {

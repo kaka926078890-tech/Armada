@@ -972,30 +972,30 @@ export function planComposerTick(
       const hadText = snap.bubbles.slice(0, cut).some((b) => b.type === 2 && !!b.text.trim() && next.assistants.includes(b.id));
       const cutting = stopForNewUser ? snap.bubbles[newUserAt] : undefined;
       const cuttingText = cutting?.text ?? "";
-      // 纯 system_notification：不是操作员下一句，也不拖收口。
-      if (stopForNewUser && isNotificationOnlyPrompt(cuttingText)) {
-        /* keep watching; later idle / protocol / operator paths close */
+      const noteOnly = stopForNewUser && isNotificationOnlyPrompt(cuttingText);
+      // 协议句：仅当 Cursor 仍在跑（小豆子亮）时拖住；已 idle 则立刻 stop。
+      // 纯 notification：idle 也要 stop，避免换 uuid 后永远不收口。
+      const continuation = stopForNewUser
+        && !noteOnly
+        && snap.status !== "error"
+        && operatorAlertPrompt(cuttingText) == null;
+      if (continuation && composerTurnInFlight(snap)) heldForContinuation = true;
+      else if (!continuation && noteOnly && composerTurnInFlight(snap)) {
+        /* 仍 generating：通知先忽略，等 idle / 正文路径收口 */
       } else {
-        // 协议句：仅当 Cursor 仍在跑（小豆子亮）时拖住；已 idle 则立刻 stop，再 generating 时 reopen。
-        const continuation = stopForNewUser
-          && snap.status !== "error"
-          && operatorAlertPrompt(cuttingText) == null;
-        if (continuation && composerTurnInFlight(snap)) heldForContinuation = true;
-        else {
-          next.stopped = true;
-          // armedGen 是用户 requestId。priorGen 常常只是 chatGenerationUUID，对不上中台 live。
-          const closeGen = next.armedGen || priorGen;
-          emit({
-            source: "db",
-            hook: "stop",
-            conversationId: snap.cid,
-            payload: {
-              status: hadText ? "completed" : snap.status === "error" ? "error" : "aborted",
-              conversation_id: snap.cid,
-              ...(closeGen ? { generation_id: closeGen } : {}),
-            },
-          });
-        }
+        next.stopped = true;
+        // armedGen 是用户 requestId。priorGen 常常只是 chatGenerationUUID，对不上中台 live。
+        const closeGen = next.armedGen || priorGen;
+        emit({
+          source: "db",
+          hook: "stop",
+          conversationId: snap.cid,
+          payload: {
+            status: hadText ? "completed" : snap.status === "error" ? "error" : "aborted",
+            conversation_id: snap.cid,
+            ...(closeGen ? { generation_id: closeGen } : {}),
+          },
+        });
       }
     }
   }

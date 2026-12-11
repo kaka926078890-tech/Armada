@@ -93,6 +93,7 @@ export function openRelayDb(home: string): Database {
   ensureColumn(db, "runs", "archived_at", "archived_at INTEGER");
   ensureColumn(db, "runs", "notified_status", "notified_status TEXT");
   ensureColumn(db, "runs", "notified_ask_id", "notified_ask_id TEXT");
+  ensureColumn(db, "runs", "notified_prompt_key", "notified_prompt_key TEXT");
   ensureColumn(db, "runs", "title", "title TEXT");
   ensureColumn(db, "runs", "conversation_id", "conversation_id TEXT");
   ensureColumn(db, "runs", "chatgpt_thread_id", "chatgpt_thread_id TEXT");

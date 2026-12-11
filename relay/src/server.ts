@@ -489,6 +489,7 @@ export function createRelayServer(opts: {
         archived_at?: number | null;
         notified_status?: string | null;
         notified_ask_id?: string | null;
+        notified_prompt_key?: string | null;
         attachments?: string | null;
         alert_prompt?: string | null;
       }
@@ -588,6 +589,7 @@ export function createRelayServer(opts: {
     const prev = {
       notifiedStatus: existing?.notified_status ?? null,
       notifiedAskId: existing?.notified_ask_id ?? null,
+      notifiedPromptKey: existing?.notified_prompt_key ?? null,
     };
     if (existing) {
       db.query(`UPDATE runs SET machine_id=?3, workspace_root=?4, prompt=?5, status=?6,
@@ -605,8 +607,8 @@ export function createRelayServer(opts: {
       pendingAsk: snap.pendingAsk,
       archived: archivedAt != null,
     });
-    db.query("UPDATE runs SET notified_status=?2, notified_ask_id=?3 WHERE id=?1 AND fleet_id=?4")
-      .run(snap.runId, decided.notifiedStatus, decided.notifiedAskId, fleetId);
+    db.query("UPDATE runs SET notified_status=?2, notified_ask_id=?3, notified_prompt_key=?5 WHERE id=?1 AND fleet_id=?4")
+      .run(snap.runId, decided.notifiedStatus, decided.notifiedAskId, fleetId, decided.notifiedPromptKey);
     dispatchEdges(fleetId, snap.runId, decided.edges);
     const row = db.query("SELECT * FROM runs WHERE id=?1 AND fleet_id=?2").get(snap.runId, fleetId);
     sseBroadcast(fleetId, sseEvent({ type: "run", run: runToJson(row, true) }));

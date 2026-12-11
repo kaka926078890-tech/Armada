@@ -26,7 +26,7 @@ import { BlobStore, parseAttachmentIds, type BlobMeta } from "./blobs";
 import { appendRetired, decideArm, decideStop, parseRetiredIds, retiredAfterRearm, isWindowsMachineOs, genOf, stopFromCursorSessionEnd, isResumeStallError } from "./generationOwnership";
 import { parsePendingAsk, continueAllowed, optionInAsk, isPlanAsk, mergePendingAskRecord, ASK_TEXT_MAX, ASK_SUBMIT_TIMEOUT_MS } from "./pendingAsk";
 import {
-  OUTBOUND_LIMIT, QUEUE_DRAIN_MS, isNotificationOnlyPrompt,
+  OUTBOUND_LIMIT, QUEUE_DRAIN_MS, hookSubmitPrompt, isCursorProtocolUser, isNotificationOnlyPrompt,
   operatorAlertPrompt, queueModeOf, statusUserPrompt,
 } from "./outboundClaim";
 
@@ -1127,18 +1127,33 @@ export class RunService {
   }
 
   /**
-   * 终态之后，Cursor 再次提交（beforeSubmitPrompt）要拉回 running，
-   * 否则这轮 stop 会在 onStopEvent 入口被丢掉。
-   * 纯 system_notification（无 user_query）不复活；带协议 user_query / 操作员句均可
-   *（subagent/Briefly inform 会再点亮小豆子，卡必须跟随）。
-   * 操作员关闭的卡不复活。卡片标题仍是上次中台写入的 prompt。
+   * 终态之后再拉回 running，否则后续 stop 会在 onStopEvent 入口被丢掉。
+   * - 操作员 BSP：复活。
+   * - 纯 system_notification / 协议 Briefly inform BSP：不复活（idle 时也会进这些；跟小豆子）。
+   * - afterAgentThought / afterAgentResponse：Cursor 真在写，复活。
+   * - preToolUse  alone：不复活（shell-notify / 已退役 gen 的迟到工具会误拉回并二次完成）。
+   * 操作员关闭的卡不复活。
    */
   reopenForOwnerGeneration(runId: string, hookEventName: string | null, payload: any, eventCid: unknown): boolean {
     const run = this.get(runId);
     if (!run || run.end_reason === "OPERATOR_CLOSED") return false;
     if (!isStatus(run.status, TERMINAL_STATUSES)) return false;
+    const cid = typeof eventCid === "string" ? eventCid : null;
+    const owner = run.conversation_id ?? null;
+    if (!cid || !owner || cid !== owner) return false;
+
+    if (hookEventName === "afterAgentThought" || hookEventName === "afterAgentResponse") {
+      const eventGen = genOf(payload?.generation_id);
+      if (!eventGen) return false;
+      if (this.retiredState(run).includes(eventGen)) return false;
+      this.setStatus(runId, "running", { ended_at: null, end_reason: null, started_at: Date.now() }, "extension");
+      return true;
+    }
+
     if (hookEventName !== "beforeSubmitPrompt") return false;
     if (isNotificationOnlyPrompt(payload?.prompt)) return false;
+    const prompt = hookSubmitPrompt(payload);
+    if (prompt && isCursorProtocolUser(prompt)) return false;
     const retired = this.retiredState(run);
     const live = run.live_generation_id ?? null;
     const d = decideArm({

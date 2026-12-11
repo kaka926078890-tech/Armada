@@ -266,7 +266,7 @@ struct RunDTO: Decodable, Identifiable, Hashable {
     var canRetry: Bool?
     var archived: Bool?
     var updatedAt: Int?
-    /// 最近一条事件的时间。运行中长时间不更新时，卡片写「已无活动」。
+    /// 最近一条事件的时间（展示耗时用；不再据此改「已无活动」文案）。
     var activityAt: Int?
     /// 本轮开始。时长从这里算，不从中转的 updatedAt 算。
     var startedAt: Int?

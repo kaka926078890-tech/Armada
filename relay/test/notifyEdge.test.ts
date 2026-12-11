@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { notifyEdges, NEED_INPUT_TITLE, ALERT_TITLE } from "../src/notifyEdge";
+import { notifyEdges, NEED_INPUT_TITLE, ALERT_TITLE, operatorNotifyKey } from "../src/notifyEdge";
 
 const snap = {
   runId: "r-1",
@@ -8,15 +8,24 @@ const snap = {
   pendingAsk: null as unknown,
 };
 
-const emptyPrev = { notifiedStatus: null as string | null, notifiedAskId: null as string | null };
+const emptyPrev = {
+  notifiedStatus: null as string | null,
+  notifiedAskId: null as string | null,
+  notifiedPromptKey: null as string | null,
+};
 
 describe("notifyEdges terminal", () => {
   test("does not fire on seed snapshot already completed", () => {
-    const prev = { notifiedStatus: "completed", notifiedAskId: null };
+    const prev = {
+      notifiedStatus: "completed",
+      notifiedAskId: null,
+      notifiedPromptKey: operatorNotifyKey(snap),
+    };
     expect(notifyEdges(prev, { ...snap, status: "completed" })).toEqual({
       edges: [],
       notifiedStatus: "completed",
       notifiedAskId: null,
+      notifiedPromptKey: operatorNotifyKey(snap),
     });
   });
 
@@ -46,22 +55,60 @@ describe("notifyEdges terminal", () => {
     expect(first.edges[0].title).toBe(ALERT_TITLE.completed);
     expect(first.edges[0].body).toBe("fix the bug");
     const again = notifyEdges(
-      { notifiedStatus: first.notifiedStatus, notifiedAskId: first.notifiedAskId },
+      {
+        notifiedStatus: first.notifiedStatus,
+        notifiedAskId: first.notifiedAskId,
+        notifiedPromptKey: first.notifiedPromptKey,
+      },
       { ...snap, status: "completed" },
     );
     expect(again.edges).toEqual([]);
   });
 
-  test("followup complete after another running cycle fires again", () => {
+  test("reopen to running keeps completed latch; same round does not fire again", () => {
     const afterDone = notifyEdges(
-      { notifiedStatus: "completed", notifiedAskId: null },
+      {
+        notifiedStatus: "completed",
+        notifiedAskId: null,
+        notifiedPromptKey: operatorNotifyKey(snap),
+      },
       { ...snap, status: "running" },
     );
     expect(afterDone.edges).toEqual([]);
-    expect(afterDone.notifiedStatus).toBeNull();
+    expect(afterDone.notifiedStatus).toBe("completed");
     const again = notifyEdges(
-      { notifiedStatus: afterDone.notifiedStatus, notifiedAskId: afterDone.notifiedAskId },
+      {
+        notifiedStatus: afterDone.notifiedStatus,
+        notifiedAskId: afterDone.notifiedAskId,
+        notifiedPromptKey: afterDone.notifiedPromptKey,
+      },
       { ...snap, status: "completed" },
+    );
+    expect(again.edges).toEqual([]);
+    expect(again.notifiedStatus).toBe("completed");
+  });
+
+  test("new operator followup after complete can notify again", () => {
+    const first = notifyEdges(emptyPrev, { ...snap, status: "completed" });
+    expect(first.edges.map((e) => e.kind)).toEqual(["completed"]);
+    const nextSnap = { ...snap, alertPrompt: "结论是什么？", prompt: "fix the bug" };
+    const running = notifyEdges(
+      {
+        notifiedStatus: first.notifiedStatus,
+        notifiedAskId: first.notifiedAskId,
+        notifiedPromptKey: first.notifiedPromptKey,
+      },
+      { ...nextSnap, status: "running" },
+    );
+    expect(running.edges).toEqual([]);
+    expect(running.notifiedStatus).toBeNull();
+    const again = notifyEdges(
+      {
+        notifiedStatus: running.notifiedStatus,
+        notifiedAskId: running.notifiedAskId,
+        notifiedPromptKey: running.notifiedPromptKey,
+      },
+      { ...nextSnap, status: "completed" },
     );
     expect(again.edges.map((e) => e.kind)).toEqual(["completed"]);
   });
@@ -83,7 +130,11 @@ describe("notifyEdges terminal", () => {
     expect(hidden.edges).toEqual([]);
     expect(hidden.notifiedStatus).toBe("completed");
     const shown = notifyEdges(
-      { notifiedStatus: hidden.notifiedStatus, notifiedAskId: hidden.notifiedAskId },
+      {
+        notifiedStatus: hidden.notifiedStatus,
+        notifiedAskId: hidden.notifiedAskId,
+        notifiedPromptKey: hidden.notifiedPromptKey,
+      },
       { ...snap, status: "completed", archived: false },
     );
     expect(shown.edges).toEqual([]);
@@ -93,7 +144,11 @@ describe("notifyEdges terminal", () => {
     const first = notifyEdges(emptyPrev, { ...snap, status: "completed" });
     expect(first.edges).toHaveLength(1);
     const hidden = notifyEdges(
-      { notifiedStatus: first.notifiedStatus, notifiedAskId: first.notifiedAskId },
+      {
+        notifiedStatus: first.notifiedStatus,
+        notifiedAskId: first.notifiedAskId,
+        notifiedPromptKey: first.notifiedPromptKey,
+      },
       { ...snap, status: "completed", archived: true },
     );
     expect(hidden.edges).toEqual([]);
@@ -113,12 +168,20 @@ describe("notifyEdges ask", () => {
     expect(first.edges[0].title).toBe(NEED_INPUT_TITLE);
     expect(first.edges[0].body).toContain("Questions 框");
     const same = notifyEdges(
-      { notifiedStatus: first.notifiedStatus, notifiedAskId: first.notifiedAskId },
+      {
+        notifiedStatus: first.notifiedStatus,
+        notifiedAskId: first.notifiedAskId,
+        notifiedPromptKey: first.notifiedPromptKey,
+      },
       { ...snap, pendingAsk: pending },
     );
     expect(same.edges).toEqual([]);
     const cleared = notifyEdges(
-      { notifiedStatus: same.notifiedStatus, notifiedAskId: same.notifiedAskId },
+      {
+        notifiedStatus: same.notifiedStatus,
+        notifiedAskId: same.notifiedAskId,
+        notifiedPromptKey: same.notifiedPromptKey,
+      },
       snap,
     );
     expect(cleared.edges).toEqual([]);
@@ -126,7 +189,11 @@ describe("notifyEdges ask", () => {
   });
 
   test("new request_id fires ask again", () => {
-    const prev = { notifiedStatus: null, notifiedAskId: "ask-1" };
+    const prev = {
+      notifiedStatus: null,
+      notifiedAskId: "ask-1",
+      notifiedPromptKey: operatorNotifyKey(snap),
+    };
     const next = notifyEdges(prev, {
       ...snap,
       pendingAsk: { ...pending, request_id: "ask-2" },
