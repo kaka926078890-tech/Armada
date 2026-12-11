@@ -26,7 +26,8 @@ import { BlobStore, parseAttachmentIds, type BlobMeta } from "./blobs";
 import { appendRetired, decideArm, decideStop, parseRetiredIds, retiredAfterRearm, isWindowsMachineOs, genOf, stopFromCursorSessionEnd, isResumeStallError } from "./generationOwnership";
 import { parsePendingAsk, continueAllowed, optionInAsk, isPlanAsk, mergePendingAskRecord, ASK_TEXT_MAX, ASK_SUBMIT_TIMEOUT_MS } from "./pendingAsk";
 import {
-  OUTBOUND_LIMIT, QUEUE_DRAIN_MS, hookSubmitPrompt, isCursorProtocolUser, operatorAlertPrompt, queueModeOf, statusUserPrompt,
+  OUTBOUND_LIMIT, QUEUE_DRAIN_MS, hookSubmitPrompt, isCursorProtocolUser, isNotificationOnlyPrompt,
+  operatorAlertPrompt, queueModeOf, statusUserPrompt,
 } from "./outboundClaim";
 
 type ChosenModel = { id: string; params: CursorModelParamValue[] };
@@ -1025,6 +1026,16 @@ export class RunService {
   tryArmLiveGeneration(runId: string, hookEventName: string | null, payload: any, eventCid: unknown): void {
     const run = this.get(runId);
     if (!run || isStatus(run.status, TERMINAL_STATUSES)) return;
+    // r-7d236cbc: shell 结束的纯 system_notification 也会进 beforeSubmitPrompt。
+    // running 时若 rearm，真轮 gen 被退役，随后 composer 合成的 stop 变成 STOP_GEN_RETIRED。
+    // 与 reopenForOwnerGeneration 同一条：没有 user_query 的通知不是操作员续聊。
+    if (hookEventName === "beforeSubmitPrompt" && isNotificationOnlyPrompt(payload?.prompt)) {
+      this.audit("hub", "GEN_ARMED_SKIP", runId, {
+        reason: "notification_only",
+        generation_id: payload?.generation_id ?? null,
+      });
+      return;
+    }
     const retired = this.retiredState(run);
     const live = run.live_generation_id ?? null;
     const d = decideArm({
@@ -1126,8 +1137,7 @@ export class RunService {
     if (!run || run.end_reason === "OPERATOR_CLOSED") return false;
     if (!isStatus(run.status, TERMINAL_STATUSES)) return false;
     if (hookEventName !== "beforeSubmitPrompt") return false;
-    const raw = typeof payload?.prompt === "string" ? payload.prompt : "";
-    if (raw.includes("<system_notification>") && !raw.includes("<user_query>")) return false;
+    if (isNotificationOnlyPrompt(payload?.prompt)) return false;
     const prompt = hookSubmitPrompt(payload);
     if (prompt && isCursorProtocolUser(prompt)) return false;
     const retired = this.retiredState(run);

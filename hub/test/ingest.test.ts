@@ -254,6 +254,68 @@ describe("event ingest", () => {
     ws.close();
   });
 
+  // r-7d236cbc: shell 轮询结束的纯通知在卡仍 running 时进 BSP，旧逻辑 rearm 退役真轮 gen，
+  // 随后 composer 合成的 stop(真轮) 变成 STOP_GEN_RETIRED，卡片停在「已无活动」。
+  test("r-7d236cbc: notification-only BSP while running does not retire the live gen", async () => {
+    const G1 = "15b279d1-aaaa-4bbb-8ccc-ddddeeee0001";
+    const G2 = "18e255cc-aaaa-4bbb-8ccc-ddddeeee0002";
+    const { ws, api, runId } = await startBoundRun();
+    const snap = async () => (await (await api(`/api/runs/${runId}`)).json()) as any;
+    ws.send(JSON.stringify(ev(runId, 1, "beforeSubmitPrompt", {
+      conversation_id: "cid-1", generation_id: G1, prompt: "轮询 Windows 打包结果",
+    })));
+    ws.send(JSON.stringify(ev(runId, 2, "afterAgentResponse", {
+      conversation_id: "cid-1", generation_id: G1, text: "包已打完。",
+    })));
+    await new Promise((r) => setTimeout(r, 80));
+    expect((await snap()).live_generation_id).toBe(G1);
+    ws.send(JSON.stringify(ev(runId, 3, "beforeSubmitPrompt", {
+      conversation_id: "cid-1",
+      generation_id: G2,
+      prompt: "<timestamp>Friday, Dec 11, 2026, 3:41 PM (UTC+8)</timestamp>\n<system_notification>\nThe following task has finished. If you were already aware, ignore this notification and do not restate prior responses.\n</system_notification>",
+    })));
+    await new Promise((r) => setTimeout(r, 80));
+    const mid = await snap();
+    expect(mid.status).toBe("running");
+    expect(mid.live_generation_id).toBe(G1);
+    expect(JSON.parse(mid.retired_generation_ids || "[]")).not.toContain(G1);
+    ws.send(JSON.stringify(ev(runId, 4, "stop", {
+      status: "completed", conversation_id: "cid-1", generation_id: G1,
+    })));
+    await new Promise((r) => setTimeout(r, 80));
+    const after = await snap();
+    expect(after.status).toBe("completed");
+    expect(after.live_generation_id).toBeNull();
+    expect(after.end_reason).toBe("completed");
+    ws.close();
+  });
+
+  test("notification plus user_query BSP while running still rearms", async () => {
+    const G1 = "25b279d1-aaaa-4bbb-8ccc-ddddeeee0001";
+    const G2 = "28e255cc-aaaa-4bbb-8ccc-ddddeeee0002";
+    const { ws, api, runId } = await startBoundRun();
+    const snap = async () => (await (await api(`/api/runs/${runId}`)).json()) as any;
+    ws.send(JSON.stringify(ev(runId, 1, "beforeSubmitPrompt", {
+      conversation_id: "cid-1", generation_id: G1, prompt: "先跑一轮",
+    })));
+    await new Promise((r) => setTimeout(r, 80));
+    ws.send(JSON.stringify(ev(runId, 2, "beforeSubmitPrompt", {
+      conversation_id: "cid-1",
+      generation_id: G2,
+      prompt: "<timestamp>Friday, Dec 11, 2026, 3:42 PM (UTC+8)</timestamp>\n<system_notification>\nThe following task has finished.\n</system_notification>\n<user_query>Briefly inform the user about the task result and perform any follow-up actions (if needed).</user_query>",
+    })));
+    await new Promise((r) => setTimeout(r, 80));
+    const mid = await snap();
+    expect(mid.status).toBe("running");
+    expect(mid.live_generation_id).toBe(G2);
+    ws.send(JSON.stringify(ev(runId, 3, "stop", {
+      status: "completed", conversation_id: "cid-1", generation_id: G2,
+    })));
+    await new Promise((r) => setTimeout(r, 80));
+    expect((await snap()).status).toBe("completed");
+    ws.close();
+  });
+
   test("later operator prompt is what the reminder will say; the card title stays", async () => {
     const { ws, api, runId } = await startBoundRun();
     const renamed = await api(`/api/runs/${runId}`, { method: "PATCH", body: JSON.stringify({ title: "看板标题" }) });

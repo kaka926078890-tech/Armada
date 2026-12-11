@@ -59,12 +59,22 @@ export function hookSubmitPrompt(payload: any): string | null {
 }
 
 /**
+ * Cursor 后台任务结束的纯通知气泡：有 system_notification、没有 user_query。
+ * 不是操作员续聊，也不能武装/退役 generation（终态复活与 running 武装共用）。
+ */
+export function isNotificationOnlyPrompt(raw: unknown): boolean {
+  return typeof raw === "string"
+    && raw.includes("<system_notification>")
+    && !raw.includes("<user_query>");
+}
+
+/**
  * 完成提醒要用的那句操作员提示词。
  * 卡片 title / 第一次派发的 prompt 不在这里。系统通知、协议续聊、内部目录都不是这句。
  */
 export function operatorAlertPrompt(raw: unknown): string | null {
   if (typeof raw !== "string" || !raw.trim()) return null;
-  if (raw.includes("<system_notification>") && !raw.includes("<user_query>")) return null;
+  if (isNotificationOnlyPrompt(raw)) return null;
   const extracted = hookSubmitPrompt({ prompt: raw });
   if (!extracted) return null;
   const text = stripImageMarkers(extracted);

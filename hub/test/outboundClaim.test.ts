@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { extractUserText, transcriptUserPrompt, statusUserPrompt, hookSubmitPrompt, operatorAlertPrompt, outboundClaimFromHook, outboundClaimKey, queueModeOf } from "../src/outboundClaim";
+import { extractUserText, transcriptUserPrompt, statusUserPrompt, hookSubmitPrompt, isNotificationOnlyPrompt, operatorAlertPrompt, outboundClaimFromHook, outboundClaimKey, queueModeOf } from "../src/outboundClaim";
 
 describe("outboundClaim", () => {
   test("extractUserText strips wrappers", () => {
@@ -27,6 +27,11 @@ describe("outboundClaim", () => {
     expect(operatorAlertPrompt("<timestamp>Friday, Nov 13, 2026, 4:10 PM (UTC+8)</timestamp>\n<system_notification>\nThe following task has finished.\n</system_notification>")).toBeNull();
     expect(operatorAlertPrompt("<user_query>Briefly inform the user about the task result and perform any follow-up actions.</user_query>")).toBeNull();
     expect(operatorAlertPrompt("<user_query>\n<available_subagent_types>\nx\n</available_subagent_types>\n</user_query>")).toBeNull();
+  });
+  test("notification-only prompt is shell notice without user_query", () => {
+    expect(isNotificationOnlyPrompt("<system_notification>\nThe following task has finished.\n</system_notification>")).toBe(true);
+    expect(isNotificationOnlyPrompt("<system_notification>done</system_notification>\n<user_query>Briefly inform.</user_query>")).toBe(false);
+    expect(isNotificationOnlyPrompt("普通续聊")).toBe(false);
   });
   test("image followup claim strips markers and keeps a caption", () => {
     expect(outboundClaimKey("[Image]\n<image_files>a.png</image_files>\n看图")).toEqual({ text: "看图", imageOnly: false });
