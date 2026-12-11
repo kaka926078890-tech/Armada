@@ -56,7 +56,7 @@ Armada 按 **面** 发版：扩展、桌面、iOS、Android 可以不同号。RE
 - 思考/回复 reopen 终态卡时同步武装 live generation，避免随后 stop 变 `STOP_UNARMED`、卡永久「进行中」（`r-def80545`）。
 - v1.1 拆除旁路（见设计文档 §12）：删除 phantom/orphan/unstarted 静默扫；`QUEUE_DRAIN` / `BG_DRAIN` 不再挡住已匹配的 completed stop。
 - v1.1 拆除 3：父卡收口不再看 `childBusy` / `childStillBusy`；删除 `heldForContinuation` 文案三分、`abortHold`、以及 `toolStillRunning` / `livedGens` 对收口的否决。busy 只认 `composerTurnInFlight`；`aborted` 且非 in flight 当拍收口。
-- v1.1 拆除 4–6：终态卡只在 beforeSubmitPrompt 且读库父 composer in flight 时回到 running；删除 `reopen_activity` 武装、afterAgent* 复活、`reopenAfterResumeStall` 与文案白名单（上一条「思考/回复 reopen」作废）。`decideStop` 只剩 cid 串台 ignore，`STOP_GEN_RETIRED` / `STOP_GEN_MISMATCH` / `STOP_UNARMED` / `STOP_NO_GEN*` 改为 apply + 审计，删 `STOP_SESSION_GEN`。
+- v1.1 拆除 4–6：终态卡在 composer feed **每拍**读到父 composer in flight 时回到 running（不单靠 BSP 时序）；删除 `reopen_activity` 武装、afterAgent* 复活、`reopenAfterResumeStall` 与文案白名单（上一条「思考/回复 reopen」作废）。`decideStop`：匹配 live / UNARMED / 无 live 初轮 apply；`STOP_GEN_RETIRED` / `STOP_GEN_MISMATCH` / `STOP_NO_GEN` 仍 ignore，避免迟到旧 gen 砍续聊；删 `STOP_SESSION_GEN`。
 - jsonl `turn_ended` 与 `sessionEnd`（含关窗）不再改卡、不再重放成 stop，详情时间线照常保留。
 - 取消在途卡不先改卡：只发 `run.cancel`，等 Cursor idle/aborted 的 stop 再收成 cancelled；还没有对话的派发/绑定中任务与排队任务仍立即取消。详情头部 `running` 显示与看板一致的转圈。
 
