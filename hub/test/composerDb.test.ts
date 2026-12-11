@@ -191,6 +191,25 @@ describe("composer table plan", () => {
     });
   });
 
+  // r-02f61132 13:55:50: follow-up BSP while composer still aborted + unfinishedRunAt
+  // (Cursor refreshed the stamp). Must NOT abort the new generation in the same tick.
+  test("unfinishedRunAt does not abort a follow-up user that just appeared this tick", () => {
+    const gen = "14ab724d-26de-4413-8dcf-5e08ec454d26";
+    const userId = "26b05d4d-bb5e-4c13-b4a1-aa5d540af54e";
+    const { events, cursor } = planComposerTick(snap({
+      cid: "8ea65976-2ba5-457d-98b4-00cb9e703ad8",
+      status: "aborted",
+      generationId: gen,
+      unfinishedRunAt: 1796968550243,
+      bubbles: [
+        bubble({ id: userId, type: 1, text: "你看刚才一派发任务就取消", requestId: gen }),
+      ],
+    }), [], emptyCursor());
+    expect(events.some((e) => e.hook === "beforeSubmitPrompt")).toBe(true);
+    expect(events.find((e) => e.hook === "stop")).toBeUndefined();
+    expect(cursor.stopped).toBe(false);
+  });
+
   // Same card later:「切换到万悟的分支上去」aborted with unfinishedRunAt while a
   // Shell bubble stayed toolStatus=loading. Orphan loading must not block close.
   test("unfinishedRunAt still stops when an orphan tool is left loading", () => {

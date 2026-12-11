@@ -1276,7 +1276,16 @@ export function planComposerTick(
   }
   // r-7d236cbc: mid-turn abort left chatGenerationUUID and unfinishedRunAt. No
   // settled /s:n, so the uuid-cleared path never runs. Close as aborted.
-  if (!next.stopped && !childBusy && !heldForContinuation && composerAbandoned(snap) && next.sawGeneration) {
+  // r-02f61132 13:55:50: Cursor keeps status=aborted and refreshes unfinishedRunAt
+  // while already writing the next chatGenerationUUID / user bubble. That is a
+  // new follow-up starting, not this turn abandoned — do not stop the new gen.
+  const openUserIsNewThisTick = openAt >= 0
+    && !!snap.bubbles[openAt]
+    && !cursor.users.includes(snap.bubbles[openAt]!.id);
+  if (
+    !next.stopped && !childBusy && !heldForContinuation && composerAbandoned(snap) && next.sawGeneration
+    && !openUserIsNewThisTick
+  ) {
     const gen = snap.generationId ?? next.generationId;
     const owned = turnSlice(snap.bubbles, gen);
     for (const b of owned.slice) flushText(b, gen);
