@@ -479,17 +479,17 @@ function doneStatus(status: string): boolean {
 /**
  * Cursor stamped unfinishedRunAt and left status aborted/error. The uuid may
  * linger forever (r-7d236cbc); that is not "still holding the turn".
+ * Loading tool rows can remain after abort — those are orphans, not live work
+ * (r-7d236cbc follow-up「切换到万悟的分支」left run_terminal_command_v2 loading).
  */
 export function composerAbandoned(snap: {
   status: string;
   unfinishedRunAt?: number | null;
   queueCount?: number;
-  bubbles?: readonly ComposerBubble[];
 }): boolean {
   if (snap.status !== "aborted" && snap.status !== "error") return false;
   if (!snap.unfinishedRunAt) return false;
   if ((snap.queueCount ?? 0) > 0) return false;
-  if ((snap.bubbles ?? []).some(toolStillRunning)) return false;
   return true;
 }
 

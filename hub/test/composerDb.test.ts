@@ -191,6 +191,40 @@ describe("composer table plan", () => {
     });
   });
 
+  // Same card later:「切换到万悟的分支上去」aborted with unfinishedRunAt while a
+  // Shell bubble stayed toolStatus=loading. Orphan loading must not block close.
+  test("unfinishedRunAt still stops when an orphan tool is left loading", () => {
+    const gen = "cc0e27f1-9d21-4d1c-af14-5b43d05ffd84";
+    const userId = "df4ddb37-e6bb-4208-8fec-7755626f2d6a";
+    const open = [
+      bubble({ id: userId, type: 1, text: "切换到万悟的分支上去", requestId: gen }),
+      bubble({
+        id: `${userId}/t:call-1`,
+        toolName: "run_terminal_command_v2",
+        toolStatus: "loading",
+        toolInput: { command: "git switch" },
+      }),
+    ];
+    const armed = planComposerTick(snap({
+      cid: "f5560b93-d435-4a33-8bd6-8e9f03e2690e",
+      status: "generating",
+      generationId: gen,
+      bubbles: open,
+    }), [], emptyCursor()).cursor;
+    const { events, cursor } = planComposerTick(snap({
+      cid: "f5560b93-d435-4a33-8bd6-8e9f03e2690e",
+      status: "aborted",
+      generationId: gen,
+      unfinishedRunAt: 1796968086182,
+      bubbles: open,
+    }), [], armed);
+    expect(cursor.stopped).toBe(true);
+    expect(events.find((e) => e.hook === "stop")?.payload).toMatchObject({
+      status: "aborted",
+      generation_id: gen,
+    });
+  });
+
   test("clearing the uuid with status completed emits the assistant text and stop for that generation", () => {
     const live = snap({
       cid: "cid-1",

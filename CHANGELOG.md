@@ -50,6 +50,7 @@ Armada 按 **面** 发版：扩展、桌面、iOS、Android 可以不同号。RE
 ### 修复
 
 - Cursor 中途 aborted 却留下 `chatGenerationUUID`、并打了 `unfinishedRunAt` 时，中台仍收口，不再把卡永远闩在 loading、也不再漏完成通知（`r-7d236cbc`）。
+- 同上形状里若工具气泡仍停在 `loading`，也按已放弃收口，不再被孤儿 loading 挡住。
 
 ### 操作员注意
 
