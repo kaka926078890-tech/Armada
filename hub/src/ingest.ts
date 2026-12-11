@@ -2,7 +2,6 @@ import type { Database } from "bun:sqlite";
 import type { RunService } from "./runs";
 import type { SseHub } from "./sse";
 import { outboundClaimFromHook, outboundClaimFromTranscript } from "./outboundClaim";
-import { stopFromCursorSessionEnd, stopFromJsonlTurnEnded, genOf } from "./generationOwnership";
 import { ACTIVE_STATUSES, OCCUPYING_STATUSES, TERMINAL_STATUSES } from "./concurrency";
 import { clientEventPayload } from "./clientEvent";
 
@@ -63,19 +62,6 @@ function rememberedChildCids(db: Database, runId: string): Set<string> {
 const TRANSCRIPT_SOURCES = new Set(["transcript", "subagent-transcript"]);
 /** Identical `turn_ended` from a second tailer lands in the same second; a later turn is minutes later. */
 const REPEAT_TURN_ENDED_MS = 60_000;
-
-function jsonlTurnEndedMayStop(db: Database, runId: string): boolean {
-  const hubBsp = db.query(
-    `SELECT seq FROM run_events WHERE run_id=?1 AND source='hub' AND hook_event_name='beforeSubmitPrompt'
-     ORDER BY seq DESC LIMIT 1`,
-  ).get(runId) as { seq: number } | undefined;
-  if (!hubBsp) return true;
-  const user = db.query(
-    `SELECT 1 AS n FROM run_events WHERE run_id=?1 AND source='transcript'
-     AND json_extract(payload, '$.role')='user' AND seq > ?2 LIMIT 1`,
-  ).get(runId, hubBsp.seq) as { n: number } | null;
-  return !!user;
-}
 
 /** Second Cursor window tails the same cid jsonl with a different ext_seq clock (r-182f5c19). */
 export function isRepeatTranscriptPayload(
@@ -150,9 +136,6 @@ export function ingestEvent(db: Database, runs: RunService, sse: SseHub, machine
     }
   }
 
-  if (source === "transcript" && runs.reopenAfterResumeStall(runId, msg.payload)) {
-    run = runs.get(runId) ?? run;
-  }
   if (runs.reopenForOwnerGeneration(runId, msg.hookEventName ?? null, msg.payload, cid)) {
     run = runs.get(runId) ?? run;
   }
@@ -196,18 +179,7 @@ export function ingestEvent(db: Database, runs: RunService, sse: SseHub, machine
   if (msg.source === "transcript") {
     const claim = outboundClaimFromTranscript(msg.payload);
     if (claim) runs.claimOutbound(runId, claim.text, msg.ts ?? Date.now(), { imageOnly: claim.imageOnly });
-    const mapped = stopFromJsonlTurnEnded(msg.payload);
-    if (mapped && jsonlTurnEndedMayStop(db, runId)) {
-      run = runs.get(runId) ?? run;
-      const live = genOf(run.live_generation_id);
-      const payloadGen = genOf((msg.payload as { generation_id?: unknown } | undefined)?.generation_id);
-      runs.onStopEvent(runId, {
-        ...mapped,
-        conversation_id: cid ?? run.conversation_id,
-        ...(payloadGen || live ? { generation_id: payloadGen ?? live } : {}),
-      });
-      if (run.conversation_id && cid === run.conversation_id) subagentCids.delete(runId);
-    }
+    // v1.1：jsonl turn_ended 只进详情时间线，不改 runs.status（收口只跟 composer idle / stop hook）。
   }
   if (msg.hookEventName === "subagentStart" && typeof cid === "string" && run.conversation_id && cid !== run.conversation_id) {
     rememberedChildCids(db, runId).add(cid);
@@ -222,13 +194,7 @@ export function ingestEvent(db: Database, runs: RunService, sse: SseHub, machine
     runs.onStopEvent(runId, msg.payload);
     if (run.conversation_id && cid === run.conversation_id) subagentCids.delete(runId);
   }
-  if (msg.hookEventName === "sessionEnd") {
-    const mapped = stopFromCursorSessionEnd(msg.payload);
-    if (mapped) {
-      runs.onStopEvent(runId, mapped);
-      if (run.conversation_id && cid === run.conversation_id) subagentCids.delete(runId);
-    }
-  }
+  // v1.1：sessionEnd（含关窗）只入库，不改卡，也不是第二条收口通道。
   sse.broadcast(runId, {
     type: "run.event", runId, seq: maxSeq + 1, hookEventName: msg.hookEventName,
     payload: clientEventPayload(msg.payload), ts: msg.ts,

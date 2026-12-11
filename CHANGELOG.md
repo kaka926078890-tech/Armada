@@ -50,11 +50,15 @@ Armada 按 **面** 发版：扩展、桌面、iOS、Android 可以不同号。RE
 ### 修复
 
 - 看板在途对齐 Cursor 侧栏小点（glass `c0n` / `isComposerRunning`）：只认 `generating`、Ask 阻塞、待确认计划。不再把残留 `chatGenerationUUID` / `queueItems` / `unfinishedRunAt` 当 busy。
-- 去掉 `unfinishedRunAt` 专用收口。中途 abort 且 uuid 不消时，仅当该 generation 曾 `generating` 或气泡已有 tool/回复证据才停（`r-7d236cbc`）；续聊在 aborted 壳下尚未 live 的新 gen 不误停（`r-02f61132`）。
+- 去掉 `unfinishedRunAt` 专用收口。中途 abort 且侧栏已 idle（`!composerTurnInFlight`）即收；`livedGens` 只审计（v1.1 序 3 覆盖旧 `r-7d236cbc` / `r-02f61132` 闸门）。
 - running 时纯 `system_notification`（无 `user_query`）不再武装/退役 generation；真轮 composer stop 不会变成 `STOP_GEN_RETIRED`（同卡 shell 通知竞态）。带协议 `user_query` 的续跑仍正常 rearm。中台即可，扩展不用升。
 - 卡片执行态对齐 Cursor 小豆子：Cursor idle 时协议续写不再拖收口；纯通知 idle 可 stop；协议 Briefly inform BSP / 纯 notification / 单独 preToolUse 不 reopen，真写作（思考/回复）或操作员 BSP 才拉回。删除 `NO_ACTIVITY` 结卡与中台/手机看板「已无活动」。同操作员轮次 reopen 再完成不重复弹「任务完成」/APNs。详情保留协议句、折叠纯通知。见 `docs/superpowers/specs/2026-12-11-armada-cursor-status-parity-design.md`。
 - 思考/回复 reopen 终态卡时同步武装 live generation，避免随后 stop 变 `STOP_UNARMED`、卡永久「进行中」（`r-def80545`）。
 - v1.1 拆除旁路（见设计文档 §12）：删除 phantom/orphan/unstarted 静默扫；`QUEUE_DRAIN` / `BG_DRAIN` 不再挡住已匹配的 completed stop。
+- v1.1 拆除 3：父卡收口不再看 `childBusy` / `childStillBusy`；删除 `heldForContinuation` 文案三分、`abortHold`、以及 `toolStillRunning` / `livedGens` 对收口的否决。busy 只认 `composerTurnInFlight`；`aborted` 且非 in flight 当拍收口。
+- v1.1 拆除 4–6：终态卡只在 beforeSubmitPrompt 且读库父 composer in flight 时回到 running；删除 `reopen_activity` 武装、afterAgent* 复活、`reopenAfterResumeStall` 与文案白名单（上一条「思考/回复 reopen」作废）。`decideStop` 只剩 cid 串台 ignore，`STOP_GEN_RETIRED` / `STOP_GEN_MISMATCH` / `STOP_UNARMED` / `STOP_NO_GEN*` 改为 apply + 审计，删 `STOP_SESSION_GEN`。
+- jsonl `turn_ended` 与 `sessionEnd`（含关窗）不再改卡、不再重放成 stop，详情时间线照常保留。
+- 取消在途卡不先改卡：只发 `run.cancel`，等 Cursor idle/aborted 的 stop 再收成 cancelled；还没有对话的派发/绑定中任务与排队任务仍立即取消。详情头部 `running` 显示与看板一致的转圈。
 
 ### 操作员注意
 

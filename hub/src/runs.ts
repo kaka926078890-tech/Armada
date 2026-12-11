@@ -23,11 +23,11 @@ import { workspacePathIn } from "../../extension/src/workspacePath";
 import { BIND_TIMEOUT_MS, WINDOWS_BIND_TIMEOUT_MS } from "../../extension/src/transcriptBind";
 import { collisionKey, hasImageMarkers, stripImageMarkers } from "../../extension/src/imageMarkers";
 import { BlobStore, parseAttachmentIds, type BlobMeta } from "./blobs";
-import { appendRetired, decideArm, decideStop, parseRetiredIds, retiredAfterRearm, isWindowsMachineOs, genOf, stopFromCursorSessionEnd, isResumeStallError } from "./generationOwnership";
+import { appendRetired, decideArm, decideStop, parseRetiredIds, retiredAfterRearm, isWindowsMachineOs, genOf, isResumeStallError } from "./generationOwnership";
 import { parsePendingAsk, continueAllowed, optionInAsk, isPlanAsk, mergePendingAskRecord, ASK_TEXT_MAX, ASK_SUBMIT_TIMEOUT_MS } from "./pendingAsk";
 import {
-  OUTBOUND_LIMIT, hookSubmitPrompt, isCursorProtocolUser, isNotificationOnlyPrompt,
-  operatorAlertPrompt, queueModeOf, statusUserPrompt,
+  OUTBOUND_LIMIT, isNotificationOnlyPrompt,
+  operatorAlertPrompt, queueModeOf,
 } from "./outboundClaim";
 
 type ChosenModel = { id: string; params: CursorModelParamValue[] };
@@ -88,7 +88,8 @@ export class RunService {
     retired_generation_ids: string | null;
   }>();
   private limits: ConcurrencyLimits;
-  private sessionEndReplaySeq = new Map<string, number>();
+  /** 读 Cursor state.vscdb 的父 composer 是否 in flight。由 composerDbFeed 注入；未注入 = 读不到 = false。 */
+  private composerInFlightProbe: ((machineId: string, cid: string) => boolean) | null = null;
 
   constructor(
     private db: Database,
@@ -99,6 +100,18 @@ export class RunService {
     this.limits = opts.limits ?? limitsFromEnv();
     this.blobs = opts.blobs;
     registry.onMachineOffline = (id) => this.onMachineOffline(id);
+  }
+
+  setComposerInFlightProbe(probe: ((machineId: string, cid: string) => boolean) | null): void {
+    this.composerInFlightProbe = probe;
+  }
+
+  private composerInFlight(machineId: string, cid: string): boolean {
+    try {
+      return this.composerInFlightProbe?.(machineId, cid) === true;
+    } catch {
+      return false;
+    }
   }
 
   setLimits(next: ConcurrencyLimits): void {
@@ -916,7 +929,7 @@ export class RunService {
     this.cancelRequested.add(runId);
     this.failUnconsumedOutbound(runId);
     this.clearDeferredStop(runId);
-    this.retireLiveGeneration(runId);
+    // v1.1：不先改卡、不退役 live。代停之后等 Cursor idle/aborted 合成 stop 再收口。
     const routed = this.resolveInjectWindow(run, { requireCdp: false });
     const windowId = routed.ok ? routed.windowId : null;
     let sent = false;
@@ -934,8 +947,11 @@ export class RunService {
       sent = this.registry.sendTo(run.machine_id, windowId, { type: "run.cancel", runId });
     }
     this.audit("operator", "run.cancel.requested", runId, { sent, windowId });
-    this.setStatus(runId, "cancelled", { end_reason: "cancelled" }, "operator");
-    this.promoteNextQueued(run.machine_id);
+    // 还没有 Cursor 对话（派发/绑定中）：没有 composer 会 idle，不会有 stop 可等，只能直接收。
+    if (!run.conversation_id) {
+      this.setStatus(runId, "cancelled", { end_reason: "cancelled" }, "operator");
+      this.promoteNextQueued(run.machine_id);
+    }
     return {};
   }
 
@@ -1029,15 +1045,6 @@ export class RunService {
     return !!row;
   }
 
-  private liveTurnSettled(runId: string, live: string | null): boolean {
-    if (!live) return false;
-    const row = this.db.query(
-      `SELECT 1 AS n FROM run_events WHERE run_id=?1 AND hook_event_name='afterAgentResponse'
-       AND json_extract(payload, '$.generation_id')=?2 LIMIT 1`,
-    ).get(runId, live) as { n: number } | null;
-    return !!row;
-  }
-
   private hasOpenSubagentTranscript(runId: string): boolean {
     const row = this.db.query(
       `SELECT 1 AS n FROM run_events e
@@ -1074,25 +1081,10 @@ export class RunService {
   }
 
   /**
-   * resume 空转把本卡打成 error 之后，Cursor 会在同一条对话里自动追问并继续跑。
-   * 操作员用户句一到就回到 running；内部目录和只有时间戳的空行不算追问。
-   * 不在这里签发或退役 generation。
-   */
-  reopenAfterResumeStall(runId: string, payload: unknown): boolean {
-    if (!statusUserPrompt(payload)) return false;
-    const run = this.get(runId);
-    if (!run || run.status !== "error" || !isResumeStallError(run.end_reason)) return false;
-    this.setStatus(runId, "running", { ended_at: null, end_reason: null }, "extension");
-    return true;
-  }
-
-  /**
    * 终态之后再拉回 running，否则后续 stop 会在 onStopEvent 入口被丢掉。
-   * - 操作员 BSP：复活。
-   * - 纯 system_notification / 协议 Briefly inform BSP：不复活（idle 时也会进这些；跟小豆子）。
-   * - afterAgentThought / afterAgentResponse：Cursor 真在写，复活。
-   * - preToolUse  alone：不复活（shell-notify / 已退役 gen 的迟到工具会误拉回并二次完成）。
-   * 操作员关闭的卡不复活。
+   * v1.1：只认「父 composer 此刻 in flight」（读库），不看文案、不武装 live。
+   * 只有 beforeSubmitPrompt 触发读库；afterAgent* / preToolUse 不复活。
+   * cid 必须是本卡主人；操作员关闭的卡不复活。
    */
   reopenForOwnerGeneration(runId: string, hookEventName: string | null, payload: any, eventCid: unknown): boolean {
     const run = this.get(runId);
@@ -1101,51 +1093,10 @@ export class RunService {
     const cid = typeof eventCid === "string" ? eventCid : null;
     const owner = run.conversation_id ?? null;
     if (!cid || !owner || cid !== owner) return false;
-
-    if (hookEventName === "afterAgentThought" || hookEventName === "afterAgentResponse") {
-      const eventGen = genOf(payload?.generation_id);
-      if (!eventGen) return false;
-      const retired = this.retiredState(run);
-      if (retired.includes(eventGen)) return false;
-      // 必须武装 live：否则随后 stop 会 STOP_UNARMED，卡永久停在 running（r-def80545）。
-      this.setStatus(runId, "running", { ended_at: null, end_reason: null, started_at: Date.now() }, "extension");
-      this.persistGeneration(runId, eventGen, retired.filter((id) => id !== eventGen));
-      this.audit("hub", "GEN_ARMED", runId, { generation_id: eventGen, source: "reopen_activity" });
-      return true;
-    }
-
     if (hookEventName !== "beforeSubmitPrompt") return false;
-    if (isNotificationOnlyPrompt(payload?.prompt)) return false;
-    const prompt = hookSubmitPrompt(payload);
-    if (prompt && isCursorProtocolUser(prompt)) return false;
-    const retired = this.retiredState(run);
-    const live = run.live_generation_id ?? null;
-    const d = decideArm({
-      hookEventName,
-      generationId: payload?.generation_id,
-      eventCid,
-      runConversationId: run.conversation_id,
-      liveGenerationId: live,
-      retired,
-      liveUnseen: this.liveUnseenForArm(runId, live, retired),
-    });
-    if (d.action !== "arm" && d.action !== "rearm") return false;
-    // 同一条用户气泡再报一次 beforeSubmitPrompt 是 composer 把 chatGenerationUUID 换了，不是操作员的下一句。
-    // 新的一句有新的 bubble_id，仍会拉回运行。
-    const bubble = typeof payload?.bubble_id === "string" ? payload.bubble_id.trim() : "";
-    if (bubble && this.bubbleAlreadySubmitted(runId, bubble)) return false;
+    if (!this.composerInFlight(run.machine_id, owner)) return false;
     this.setStatus(runId, "running", { ended_at: null, end_reason: null, started_at: Date.now() }, "extension");
     return true;
-  }
-
-  private bubbleAlreadySubmitted(runId: string, bubbleId: string): boolean {
-    const row = this.db.query(
-      `SELECT 1 AS n FROM run_events
-       WHERE run_id=?1 AND hook_event_name='beforeSubmitPrompt'
-         AND json_extract(payload, '$.bubble_id')=?2
-       LIMIT 1`,
-    ).get(runId, bubbleId) as { n: number } | null;
-    return !!row;
   }
 
   /**
@@ -1184,7 +1135,6 @@ export class RunService {
     const recoverable = this.isFalseBindTimeout(run) || this.isFalseDispatchTimeout(run) || this.isRecoverableResumeStall(run, payload);
     if (!(ACTIVE_STATUSES as readonly string[]).includes(run.status) && !recoverable) return;
     const retired = this.retiredState(run);
-    const live = genOf(run.live_generation_id);
     const d = decideStop({
       stopCid: payload?.conversation_id,
       runConversationId: run.conversation_id,
@@ -1192,22 +1142,26 @@ export class RunService {
       liveGenerationId: run.live_generation_id ?? null,
       hasHubFollowup: this.hasHubFollowup(runId),
       retired,
-      liveTurnSettled: this.liveTurnSettled(runId, live),
       stopStatus: payload?.status,
     });
     if (d.action === "ignore") {
       this.audit("hub", d.audit, runId, { live: run.live_generation_id ?? null, stop: payload?.generation_id ?? null });
       return;
     }
+    // v1.1：非 cid 串台的 gen 不一致只留审计，照常收口。
     if (d.audit === "STOP_NO_GEN_INITIAL") this.audit("hub", "STOP_NO_GEN_INITIAL", runId, {});
-    if (d.audit === "STOP_SESSION_GEN") this.audit("hub", "STOP_SESSION_GEN", runId, { live, stop: payload?.generation_id ?? null });
+    else if (d.audit) this.audit("hub", d.audit, runId, { live: run.live_generation_id ?? null, stop: payload?.generation_id ?? null });
     const s = payload?.status;
     const abortive = s === "aborted" || s === "error" || this.cancelRequested.has(runId);
     if (abortive) {
       this.failUnconsumedOutbound(runId);
       this.clearDeferredStop(runId);
     }
-    if (s === "completed" || s === "success") this.setStatus(runId, "completed", { end_reason: "completed" }, "extension");
+    if (s === "completed" || s === "success") {
+      // 操作员已点取消、Cursor 随后 idle：按取消记，不记 completed。
+      const wasCancel = this.cancelRequested.has(runId);
+      this.setStatus(runId, wasCancel ? "cancelled" : "completed", { end_reason: wasCancel ? "cancelled" : "completed" }, "extension");
+    }
     else if (s === "aborted") {
       const wasCancel = this.cancelRequested.has(runId);
       this.setStatus(runId, wasCancel ? "cancelled" : "aborted", { end_reason: wasCancel ? "cancelled" : "aborted" }, "extension");
@@ -1280,7 +1234,6 @@ export class RunService {
       machines.add(r.machine_id);
     }
     // v1.1：删 QUEUE/BG 时钟重放、静默扫（phantom/orphan/unstarted）。收口只跟 composer idle。
-    this.replayCursorSessionEndStops();
     for (const machineId of machines) this.promoteNextQueued(machineId);
   }
 
@@ -1296,28 +1249,6 @@ export class RunService {
       if (workspacePathIn(row.workspace_root, open)) continue;
       if (this.registry.reloadGap(row.machine_id, row.workspace_root, now) !== "expired") continue;
       this.failHeld(row, "WORKSPACE_NOT_OPEN");
-    }
-  }
-
-  /** Latest Cursor sessionEnd on a live run. `generating` stays busy; teardown maps to stop. */
-  private replayCursorSessionEndStops(): void {
-    const live = this.db.query(
-      `SELECT id FROM runs WHERE status IN (${sqlStatusIn(PROGRESSING_STATUSES)})`,
-    ).all() as { id: string }[];
-    for (const r of live) {
-      const row = this.db.query(
-        `SELECT seq, payload FROM run_events
-         WHERE run_id=?1 AND hook_event_name='sessionEnd'
-         ORDER BY seq DESC LIMIT 1`,
-      ).get(r.id) as { seq: number; payload: string } | null;
-      if (!row) continue;
-      const last = this.sessionEndReplaySeq.get(r.id);
-      if (last != null && row.seq <= last) continue;
-      this.sessionEndReplaySeq.set(r.id, row.seq);
-      let payload: unknown;
-      try { payload = JSON.parse(row.payload); } catch { continue; }
-      const mapped = stopFromCursorSessionEnd(payload);
-      if (mapped) this.onStopEvent(r.id, mapped);
     }
   }
 

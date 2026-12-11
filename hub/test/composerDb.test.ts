@@ -28,7 +28,7 @@ function stoppedAfterFirstTurn() {
 }
 
 function snap(partial: Partial<ComposerView> & { cid: string }): ComposerView {
-  return { status: "aborted", generationId: "gen-1", subagentIds: [], bubbles: [], ...partial };
+  return { status: "generating", generationId: "gen-1", subagentIds: [], bubbles: [], ...partial };
 }
 
 describe("composer table plan", () => {
@@ -52,9 +52,27 @@ describe("composer table plan", () => {
       .toEqual(["gen-old", "gen-open"]);
   });
 
-  test("a live turn keeps chatGenerationUUID and does not stop while status stays aborted", () => {
+  // v1.1: Cursor 视 aborted 为非 running；默认 snap status=aborted 时应收口。
+  test("an aborted turn with lingering uuid stops even if a tool row is still loading", () => {
     const view = snap({
       cid: "cid-1",
+      status: "aborted",
+      bubbles: [
+        bubble({ id: "u", type: 1, text: "do the thing" }),
+        bubble({ id: "t", thinking: "looking" }),
+        bubble({ id: "tool", toolName: "Shell", toolStatus: "loading", toolInput: { command: "sleep 1" } }),
+      ],
+    });
+    const { events, cursor } = planComposerTick(view, [], emptyCursor());
+    expect(events.map((e) => e.hook)).toEqual(["beforeSubmitPrompt", "afterAgentThought", "preToolUse", "stop"]);
+    expect(cursor.generationId).toBe("gen-1");
+    expect(cursor.stopped).toBe(true);
+  });
+
+  test("a generating turn with chatGenerationUUID does not stop while tools load", () => {
+    const view = snap({
+      cid: "cid-1",
+      status: "generating",
       bubbles: [
         bubble({ id: "u", type: 1, text: "do the thing" }),
         bubble({ id: "t", thinking: "looking" }),
@@ -64,7 +82,6 @@ describe("composer table plan", () => {
     const { events, cursor } = planComposerTick(view, [], emptyCursor());
     expect(events.map((e) => e.hook)).toEqual(["beforeSubmitPrompt", "afterAgentThought", "preToolUse"]);
     expect(events.find((e) => e.hook === "stop")).toBeUndefined();
-    expect(cursor.generationId).toBe("gen-1");
     expect(cursor.stopped).toBe(false);
   });
 
@@ -88,7 +105,7 @@ describe("composer table plan", () => {
       expect(first.cursor.stopped).toBe(false);
       const live = planComposerTick(snap({
         cid: "0ed11b82-8b27-4e72-a133-bd388fc5cd2c",
-        status: "aborted",
+        status: "generating",
         generationId: "95556b84-5c23-485b-aab6-8e5d0cc77372",
         bubbles: [
           user,
@@ -156,8 +173,9 @@ describe("composer table plan", () => {
     });
   });
 
-  // r-02f61132: follow-up under aborted chrome must not stop — gen never lived.
-  test("aborted follow-up without lived work does not stop on the new generation", () => {
+
+  // v1.1: aborted = !inFlight；未见 generating 也收口（livedGens 只审计）。
+  test("aborted follow-up without lived work still stops when sidebar is idle", () => {
     const gen = "14ab724d-26de-4413-8dcf-5e08ec454d26";
     const userId = "26b05d4d-bb5e-4c13-b4a1-aa5d540af54e";
     const first = planComposerTick(snap({
@@ -169,20 +187,8 @@ describe("composer table plan", () => {
       ],
     }), [], emptyCursor());
     expect(first.events.some((e) => e.hook === "beforeSubmitPrompt")).toBe(true);
-    expect(first.events.find((e) => e.hook === "stop")).toBeUndefined();
-    expect(first.cursor.stopped).toBe(false);
-
-    // Next tick: same shape, user already known — still no lived work → still no stop.
-    const second = planComposerTick(snap({
-      cid: "8ea65976-2ba5-457d-98b4-00cb9e703ad8",
-      status: "aborted",
-      generationId: gen,
-      bubbles: [
-        bubble({ id: userId, type: 1, text: "你看刚才一派发任务就取消", requestId: gen }),
-      ],
-    }), [], first.cursor);
-    expect(second.events.find((e) => e.hook === "stop")).toBeUndefined();
-    expect(second.cursor.stopped).toBe(false);
+    expect(first.events.find((e) => e.hook === "stop")?.payload).toMatchObject({ status: "aborted", generation_id: gen });
+    expect(first.cursor.stopped).toBe(true);
   });
 
   // Orphan loading after the gen lived as generating: sidebar idle → still close.
@@ -243,7 +249,7 @@ describe("composer table plan", () => {
   test("a reply step with turnDurationMs stops while chatGenerationUUID remains", () => {
     const armed = planComposerTick(snap({
       cid: "cid-1",
-      status: "aborted",
+      status: "generating",
       generationId: "gen-1",
       bubbles: [
         bubble({ id: "u", type: 1, text: "那就测试", requestId: "gen-1" }),
@@ -283,7 +289,7 @@ describe("composer table plan", () => {
       bubble({ id: "s1", type: 2, text: "先看一眼" }),
     ];
     const armed = planComposerTick(snap({
-      cid: "cid-1", status: "aborted", generationId: uuid, bubbles,
+      cid: "cid-1", status: "generating", generationId: uuid, bubbles,
     }), [], emptyCursor());
     expect(armed.events.find((e) => e.hook === "beforeSubmitPrompt")?.payload.generation_id).toBe(requestId);
     expect(armed.cursor.armedGen).toBe(requestId);
@@ -305,7 +311,7 @@ describe("composer table plan", () => {
   test("an in-progress step without turnDurationMs does not stop", () => {
     const { events, cursor } = planComposerTick(snap({
       cid: "cid-1",
-      status: "aborted",
+      status: "generating",
       generationId: "gen-1",
       bubbles: [
         bubble({ id: "u", type: 1, text: "那就测试", requestId: "gen-1" }),
@@ -402,7 +408,7 @@ describe("composer table plan", () => {
       bubble({ id: `${userId}/t:call-1`, type: 2, toolName: "Shell", toolStatus: "completed", toolInput: { command: "echo" } }),
     ];
     const armed = planComposerTick(snap({
-      cid: "cid-1", status: "aborted", generationId: requestId, bubbles: open,
+      cid: "cid-1", status: "generating", generationId: requestId, bubbles: open,
     }), [], emptyCursor()).cursor;
     expect(armed.stopped).toBe(false);
 
@@ -552,7 +558,7 @@ describe("composer table plan", () => {
     const older = "上传已经完成。ZA 0.1.7 安装包在 COS 上的地址是：";
     const view = snap({
       cid: "cid-1",
-      status: "aborted",
+      status: "generating",
       generationId: live,
       bubbles: [
         bubble({ id: "u1", type: 1, text: "upload the package", requestId: prior }),
@@ -566,20 +572,19 @@ describe("composer table plan", () => {
     expect(first.events.find((e) => e.hook === "beforeSubmitPrompt" && e.payload.bubble_id === "u1")?.payload.generation_id).toBe(prior);
     expect(first.events.find((e) => e.hook === "beforeSubmitPrompt" && e.payload.bubble_id === "u2")?.payload.generation_id).toBe(live);
 
-    const idle = { ...view, generationId: null };
-    const hold = planComposerTick(idle, [], first.cursor);
-    const settled = hold.events.some((e) => e.hook === "stop") ? hold : planComposerTick(idle, [], hold.cursor);
-    expect(settled.events.some((e) => e.hook === "stop")).toBe(false);
-    expect(settled.events.some((e) => e.hook === "afterAgentResponse" && e.payload.text === older)).toBe(false);
-    expect(settled.cursor.stopped).toBe(false);
+    // 旧正文可以后补进详情；不得当成 live 的 stop。
+    const hold = planComposerTick(view, [], first.cursor);
+    expect(hold.events.some((e) => e.hook === "stop")).toBe(false);
+    expect(hold.cursor.stopped).toBe(false);
 
     const replied = {
-      ...idle,
-      bubbles: [...view.bubbles, bubble({ id: "a2", type: 2, text: "the new answer" })],
+      ...view,
+      status: "aborted",
+      generationId: null,
+      bubbles: [...view.bubbles, bubble({ id: "a2", type: 2, text: "the new answer", turnDurationMs: 100 })],
     };
-    const withReply = planComposerTick(replied, [], settled.cursor);
-    const finished = withReply.events.some((e) => e.hook === "stop") ? withReply : planComposerTick(replied, [], withReply.cursor);
-    expect(finished.events.find((e) => e.hook === "afterAgentResponse")?.payload).toMatchObject({
+    const finished = planComposerTick(replied, [], hold.cursor);
+    expect(finished.events.find((e) => e.hook === "afterAgentResponse" && e.payload.text === "the new answer")?.payload).toMatchObject({
       text: "the new answer",
       generation_id: live,
     });
@@ -771,7 +776,7 @@ describe("composer table plan", () => {
     ]);
     const { events, cursor: next } = planComposerTick(snap({
       cid: "cid-1",
-      status: "aborted",
+      status: "generating",
       generationId: "gen-3",
       bubbles: [
         bubble({ id: "u1", type: 1, text: "check", requestId: "gen-1" }),
@@ -814,13 +819,17 @@ describe("composer table plan", () => {
     expect(events.some((e) => e.hook === "afterAgentResponse")).toBe(false);
   });
 
-  test("one aborted sample after the uuid clears does not stop; completed on the next sample does", () => {
-    const armed = planComposerTick(snap({ cid: "cid-1", bubbles: [bubble({ id: "u", type: 1, text: "hi" })] }), [], emptyCursor()).cursor;
+  // v1.1: 无 abortHold；uuid 清空且 aborted 当拍即 stop。
+  test("uuid cleared with aborted status stops on the first sample", () => {
+    const armed = planComposerTick(snap({
+      cid: "cid-1",
+      status: "generating",
+      bubbles: [bubble({ id: "u", type: 1, text: "hi" })],
+    }), [], emptyCursor()).cursor;
     const cleared = snap({ cid: "cid-1", status: "aborted", generationId: null, bubbles: [bubble({ id: "u", type: 1, text: "hi" })] });
     const hold = planComposerTick(cleared, [], armed);
-    expect(hold.events.some((e) => e.hook === "stop")).toBe(false);
-    const done = planComposerTick({ ...cleared, status: "completed" }, [], hold.cursor);
-    expect(done.events.find((e) => e.hook === "stop")?.payload.status).toBe("completed");
+    expect(hold.events.find((e) => e.hook === "stop")?.payload.status).toBe("aborted");
+    expect(hold.cursor.stopped).toBe(true);
   });
 
   test("an idle stop carries the armed generation, not an older thought's (r-ac71f2e4)", () => {
@@ -874,7 +883,8 @@ describe("composer table plan", () => {
     expect(events.find((e) => e.payload.type === "turn_ended")?.payload.status).toBe("error");
   });
 
-  test("parent stop waits while the child still has its own uuid", () => {
+  // v1.1: 子代理 uuid 不挡父卡；父 composer idle 即 stop。
+  test("parent stops even while the child still has its own uuid", () => {
     const parent = snap({
       cid: "parent",
       status: "completed",
@@ -890,9 +900,13 @@ describe("composer table plan", () => {
       generationId: "child-gen",
       bubbles: [bubble({ id: "c", type: 2, text: "working" })],
     });
-    const armed = planComposerTick(snap({ cid: "parent", bubbles: [bubble({ id: "u", type: 1, text: "go" })] }), [], emptyCursor()).cursor;
+    const armed = planComposerTick(snap({
+      cid: "parent",
+      status: "generating",
+      bubbles: [bubble({ id: "u", type: 1, text: "go" })],
+    }), [], emptyCursor()).cursor;
     const { events } = planComposerTick(parent, [child], armed);
-    expect(events.some((e) => e.hook === "stop")).toBe(false);
+    expect(events.some((e) => e.hook === "stop")).toBe(true);
     expect(events.some((e) => e.hook === "subagentStart")).toBe(true);
     expect(events.some((e) => e.source === "subagent-transcript" && e.payload.role === "assistant")).toBe(true);
   });
@@ -979,9 +993,10 @@ describe("composer table plan", () => {
   test("a finished Cursor turn closes before the live follow-up that woke the feed", () => {
     const cursor = stoppedAfterFirstTurn();
     const liveGen = "f05540d0-5537-41d7-940f-bc6fabea1809";
+    // v1.1: live 跟随时须 in flight；aborted 会连 live 一起收口。
     const { events } = planComposerTick(snap({
       cid: "cid-1",
-      status: "aborted",
+      status: "generating",
       generationId: liveGen,
       bubbles: [
         bubble({ id: "u1", type: 1, text: "first", requestId: "gen-1" }),
@@ -1015,8 +1030,8 @@ describe("composer table plan", () => {
     ]);
     const opened = planComposerTick(snap({
       cid: "cid-1",
-      status: "completed",
-      generationId: null,
+      status: "generating",
+      generationId: "gen-new",
       bubbles: [
         bubble({ id: "u1", type: 1, text: "first", requestId: "gen-old" }),
         bubble({ id: "a1", type: 2, text: "old reply" }),
@@ -1033,7 +1048,7 @@ describe("composer table plan", () => {
 
     const answered = planComposerTick(snap({
       cid: "cid-1",
-      status: "completed",
+      status: "aborted",
       generationId: null,
       bubbles: [
         bubble({ id: "u1", type: 1, text: "first", requestId: "gen-old" }),
@@ -1077,7 +1092,7 @@ describe("composer table plan", () => {
       id: "8dd0a101-44ec-4506-a44f-3dd4d8fd1321/s:1", type: 2, text: older, turnDurationMs: 4484,
     });
     const opened = planComposerTick(snap({
-      cid: "cid-1", status: "aborted", generationId: null,
+      cid: "cid-1", status: "generating", generationId: gen,
       bubbles: [...base, olderStep],
     }), [], cursor);
     expect(opened.events.find((e) => e.hook === "beforeSubmitPrompt")?.payload).toMatchObject({
@@ -1087,7 +1102,7 @@ describe("composer table plan", () => {
     expect(opened.cursor.stopped).toBe(false);
 
     const tooling = planComposerTick(snap({
-      cid: "cid-1", status: "aborted", generationId: gen,
+      cid: "cid-1", status: "generating", generationId: gen,
       bubbles: [
         ...base,
         bubble({ id: `${userId}/t:call-f3b9`, toolName: "ripgrep_raw_search", toolStatus: "completed" }),
@@ -1211,8 +1226,8 @@ describe("composer table plan", () => {
     const cursor = stoppedAfterFirstTurn();
     const { events, cursor: next } = planComposerTick(snap({
       cid: "cid-1",
-      status: "completed",
-      generationId: null,
+      status: "generating",
+      generationId: "gen-new",
       bubbles: [
         bubble({ id: "u1", type: 1, text: "first", requestId: "gen-1" }),
         bubble({ id: "a1", type: 2, text: "done once" }),
@@ -1220,7 +1235,7 @@ describe("composer table plan", () => {
       ],
     }), [], cursor);
     expect(events.some((e) => e.hook === "beforeSubmitPrompt" && e.payload.prompt === "second")).toBe(true);
-    expect(events.some((e) => e.hook === "stop")).toBe(false);
+    expect(events.some((e) => e.hook === "stop" && e.payload.generation_id === "gen-new")).toBe(false);
     expect(next.stopped).toBe(false);
   });
 
@@ -1228,7 +1243,7 @@ describe("composer table plan", () => {
     const cursor = stoppedAfterFirstTurn();
     const { events } = planComposerTick(snap({
       cid: "cid-1",
-      status: "aborted",
+      status: "generating",
       generationId: CURSOR_GEN,
       bubbles: [
         bubble({ id: "u1", type: 1, text: "first", requestId: "gen-1" }),
@@ -1237,7 +1252,7 @@ describe("composer table plan", () => {
       ],
     }), [], cursor);
     expect(events.find((e) => e.hook === "beforeSubmitPrompt" && e.payload.prompt === "?????????")?.payload.generation_id).toBe(CURSOR_GEN);
-    expect(events.some((e) => e.hook === "stop")).toBe(false);
+    expect(events.some((e) => e.hook === "stop" && e.payload.generation_id === CURSOR_GEN)).toBe(false);
   });
 
   test("a rebuilt cursor keeps the new generation's own stop", () => {
@@ -1315,7 +1330,7 @@ describe("windows composer bind", () => {
     const db = new Database(":memory:");
     db.exec("CREATE TABLE cursorDiskKV (key TEXT PRIMARY KEY, value TEXT)");
     db.query("INSERT INTO cursorDiskKV (key, value) VALUES (?1,?2)").run(`composerData:${cid}`, JSON.stringify({
-      status: "aborted",
+      status: "generating",
       chatGenerationUUID: CURSOR_GEN,
       fullConversationHeadersOnly: [],
       subagentComposerIds: [],
@@ -1328,7 +1343,7 @@ describe("windows composer bind", () => {
       JSON.stringify({ type: 2, text: "tool fragment" }),
     );
     const live = readComposerView(db, cid);
-    expect(live?.status).toBe("aborted");
+    expect(live?.status).toBe("generating");
     expect(live?.generationId).toBe(CURSOR_GEN);
     expect(live?.bubbles.map((b) => b.id)).toEqual([bubbleId]);
     const armed = planComposerTick(live!, [], emptyCursor());
@@ -1351,8 +1366,8 @@ describe("windows composer bind", () => {
   test("empty headers order turns by createdAt, not bubble id (r-ac71f2e4)", () => {
     const db = new Database(":memory:");
     db.exec("CREATE TABLE cursorDiskKV (key TEXT PRIMARY KEY, value TEXT)");
-    const setComposer = (gen: string) => db.query("INSERT OR REPLACE INTO cursorDiskKV (key, value) VALUES (?1,?2)").run(`composerData:${cid}`, JSON.stringify({
-      status: "aborted",
+    const setComposer = (gen: string, status = "generating") => db.query("INSERT OR REPLACE INTO cursorDiskKV (key, value) VALUES (?1,?2)").run(`composerData:${cid}`, JSON.stringify({
+      status,
       chatGenerationUUID: gen,
       fullConversationHeadersOnly: [],
       subagentComposerIds: [],
@@ -1381,7 +1396,7 @@ describe("windows composer bind", () => {
       { source: "db", hook: "stop", payload: { status: "completed", generation_id: mergeGen, conversation_id: cid } },
       { source: "db", hook: "beforeSubmitPrompt", payload: { prompt: "<system_notification>", bubble_id: note, conversation_id: cid } },
     ]);
-    setComposer(noteGen);
+    setComposer(noteGen, "generating");
     const armed = planComposerTick(readComposerView(db, cid)!, [], prior);
     const rearmed = armed.events.filter((e) => e.hook === "beforeSubmitPrompt");
     expect(rearmed.map((e) => e.payload.bubble_id)).not.toContain(merge);
@@ -1389,7 +1404,7 @@ describe("windows composer bind", () => {
 
     put(`${note}/s:1`, { type: 2, text: "HTML 报告已经写好", turnDurationMs: 280000, createdAt: "2026-11-19T06:56:10.000Z" });
     expect(readComposerView(db, cid)!.bubbles.map((b) => b.id)).toEqual([merge, `${merge}/s:1`, note, `${note}/s:1`]);
-    setComposer("");
+    setComposer("", "completed");
     const done = planComposerTick(readComposerView(db, cid)!, [], armed.cursor);
     expect(done.events.find((e) => e.hook === "stop")?.payload).toMatchObject({ status: "completed", generation_id: noteGen });
     db.close();
@@ -1469,6 +1484,7 @@ describe("windows composer bind", () => {
     db.close();
   });
 
+  // v1.1: 无 abortHold；uuid 清空当拍 stop。
   test("a finished aborted composer with a reply stops as completed", () => {
     const armed = planComposerTick(snap({
       cid: "cid-1",
@@ -1483,9 +1499,7 @@ describe("windows composer bind", () => {
         bubble({ id: "a", type: 2, text: "the reply" }),
       ],
     });
-    const hold = planComposerTick(cleared, [], armed);
-    expect(hold.events.some((e) => e.hook === "stop")).toBe(false);
-    const done = planComposerTick(cleared, [], hold.cursor);
+    const done = planComposerTick(cleared, [], armed);
     expect(done.events.find((e) => e.hook === "afterAgentResponse")?.payload.text).toBe("the reply");
     expect(done.events.find((e) => e.hook === "stop")?.payload.status).toBe("completed");
   });
@@ -1501,9 +1515,7 @@ describe("windows composer bind", () => {
       generationId: null,
       bubbles: [bubble({ id: "u", type: 1, text: "hi" })],
     });
-    const hold = planComposerTick(cleared, [], armed);
-    expect(hold.events.some((e) => e.hook === "stop")).toBe(false);
-    const done = planComposerTick(cleared, [], hold.cursor);
+    const done = planComposerTick(cleared, [], armed);
     expect(done.events.find((e) => e.hook === "stop")?.payload.status).toBe("aborted");
   });
 
@@ -1535,7 +1547,7 @@ describe("windows composer bind", () => {
     expect(next.stopped).toBe(true);
   });
 
-  test("an already-cleared aborted composer with no error still stops after one hold", () => {
+  test("an already-cleared aborted composer with no error stops without a hold", () => {
     const cursor = cursorFromEmitted([
       { source: "hook", hook: "beforeSubmitPrompt", payload: { prompt: "hi", bubble_id: "u", generation_id: "gen-live" } },
     ]);
@@ -1545,9 +1557,7 @@ describe("windows composer bind", () => {
       generationId: null,
       bubbles: [bubble({ id: "u", type: 1, text: "hi", requestId: "gen-live" })],
     });
-    const hold = planComposerTick(cleared, [], cursor);
-    expect(hold.events.some((e) => e.hook === "stop")).toBe(false);
-    const done = planComposerTick(cleared, [], hold.cursor);
+    const done = planComposerTick(cleared, [], cursor);
     expect(done.events.find((e) => e.hook === "stop")?.payload).toMatchObject({
       status: "aborted",
       generation_id: "gen-live",

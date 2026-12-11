@@ -559,6 +559,14 @@ export default function RunDetail({
             <span className={`block w-full truncate font-medium ${UI_TYPE}`}>{titleText}</span>
           </button>
         )}
+        {run.status === "running" ? (
+          <span
+            className="size-3 shrink-0 rounded-full border-[1.5px] border-sky-500/30 border-t-sky-400 animate-spin"
+            role="img"
+            aria-label="任务执行中"
+            title="任务执行中"
+          />
+        ) : null}
         <span className={`text-[12px] shrink-0 ${active ? "text-sky-400" : "text-muted-foreground"}`}>{STATUS[run.status] ?? run.status}</span>
         <Button type="button" variant="ghost" size="icon-sm" className="ml-auto" onClick={onClose} aria-label="关闭">✕</Button>
       </div>

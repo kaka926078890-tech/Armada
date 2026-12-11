@@ -2,7 +2,6 @@ import { hasImageMarkers, stripImageMarkers } from "../../extension/src/imageMar
 import { stripLeadingInboxMentions, TRANSCRIPT_BIND_WINDOW_MS } from "../../extension/src/transcriptBind";
 import { workspacePathsEqual } from "../../extension/src/workspacePath";
 import { CHATGPT_LOCAL_MACHINE, sameHost } from "./chatgptAttach";
-import { isNotificationOnlyPrompt, operatorAlertPrompt } from "./outboundClaim";
 
 /** Header createdAt may land a few milliseconds around dispatch. */
 export const HEADER_CREATED_SKEW_MS = 5_000;
@@ -584,10 +583,6 @@ function stepParent(id: string): string | null {
   return split.parent;
 }
 
-function toolStillRunning(b: ComposerBubble): boolean {
-  return !!b.toolName && b.toolStatus !== "completed" && b.toolStatus !== "error";
-}
-
 /**
  * r-4900ac33: the reply step carries `turnDurationMs` while `chatGenerationUUID` stays
  * set, so the uuid-cleared stop never runs and the card keeps spinning. A swap onto
@@ -597,7 +592,7 @@ function settledOpenTurn(snap: ComposerView, gen: string | null): { ok: boolean;
   const owned = turnSlice(snap.bubbles, gen);
   const user = owned.owner >= 0 ? snap.bubbles[owned.owner] : undefined;
   if (gen && user?.requestId && user.requestId !== gen) return { ok: false, owner: owned.owner, slice: owned.slice };
-  if (owned.slice.some(toolStillRunning)) return { ok: false, owner: owned.owner, slice: owned.slice };
+  // v1.1: toolStillRunning 不再否决收口；busy 只认 composerTurnInFlight。
   const userId = user?.id ?? "";
   // r-7a755f88: an older /s:n with turnDurationMs sorts after the new user when
   // the header list is empty. That duration belongs to its own parent.
@@ -767,24 +762,6 @@ function childReleaseStatus(parent: ComposerView, cid: string): "error" | "succe
   return tool.toolStatus === "error" ? "error" : "success";
 }
 
-function childStillBusy(parent: ComposerView, children: ComposerView[], cursor: ComposerCursor): boolean {
-  for (const child of children) {
-    const cur = childOf(cursor, child.cid);
-    const released = childReleaseStatus(parent, child.cid) != null;
-    if (child.generationId && !released) return true;
-    const sawWork = cur.texts.length > 0 || !!child.generationId;
-    const closing = !cur.closed && (
-      released
-      || (!child.generationId && (
-        doneStatus(child.status) || (sawWork && (child.status === "aborted" || child.status === "error"))
-      ))
-    );
-    if (closing) continue;
-    if (!cur.closed && !doneStatus(child.status)) return true;
-  }
-  return false;
-}
-
 /**
  * Events the hub already understands. Busy follows the glass sidebar (generating /
  * Ask / plan), not a lingering chatGenerationUUID.
@@ -803,10 +780,7 @@ export function planComposerTick(
   const events: DbEvent[] = [];
   const emit = (ev: DbEvent) => events.push(ev);
   const flushedNow = new Set<string>();
-  // Shell-finished / protocol bubbles are the same turn. Stopping on them
-  // marks the card completed and the desktop banners while tools are still running.
-  let heldForContinuation = false;
-  // Sidebar was in_progress for this generation — needed when uuid lingers after abort.
+  // livedGens 仅审计（曾见 generating）；收口不再要求 lived。
   if (snap.status === "generating") {
     const live = snap.generationId?.trim();
     if (live && !next.livedGens.includes(live)) next.livedGens.push(live);
@@ -968,35 +942,21 @@ export function planComposerTick(
       if (flushText(b, priorGen) || flushedNow.has(b.id)) flushed = true;
     }
     const stopForNewUser = newUserAt > 0;
-    if ((stopForNewUser || flushed) && !childStillBusy(snap, children, next)) {
+    // v1.1：子代理不挡父收口；文案三分删除。只认 composerTurnInFlight。
+    if ((stopForNewUser || flushed) && !composerTurnInFlight(snap)) {
       const hadText = snap.bubbles.slice(0, cut).some((b) => b.type === 2 && !!b.text.trim() && next.assistants.includes(b.id));
-      const cutting = stopForNewUser ? snap.bubbles[newUserAt] : undefined;
-      const cuttingText = cutting?.text ?? "";
-      const noteOnly = stopForNewUser && isNotificationOnlyPrompt(cuttingText);
-      // 协议句：仅当 Cursor 仍在跑（小豆子亮）时拖住；已 idle 则立刻 stop。
-      // 纯 notification：idle 也要 stop，避免换 uuid 后永远不收口。
-      const continuation = stopForNewUser
-        && !noteOnly
-        && snap.status !== "error"
-        && operatorAlertPrompt(cuttingText) == null;
-      if (continuation && composerTurnInFlight(snap)) heldForContinuation = true;
-      else if (!continuation && noteOnly && composerTurnInFlight(snap)) {
-        /* 仍 generating：通知先忽略，等 idle / 正文路径收口 */
-      } else {
-        next.stopped = true;
-        // armedGen 是用户 requestId。priorGen 常常只是 chatGenerationUUID，对不上中台 live。
-        const closeGen = next.armedGen || priorGen;
-        emit({
-          source: "db",
-          hook: "stop",
-          conversationId: snap.cid,
-          payload: {
-            status: hadText ? "completed" : snap.status === "error" ? "error" : "aborted",
-            conversation_id: snap.cid,
-            ...(closeGen ? { generation_id: closeGen } : {}),
-          },
-        });
-      }
+      next.stopped = true;
+      const closeGen = next.armedGen || priorGen;
+      emit({
+        source: "db",
+        hook: "stop",
+        conversationId: snap.cid,
+        payload: {
+          status: hadText ? "completed" : snap.status === "error" ? "error" : "aborted",
+          conversation_id: snap.cid,
+          ...(closeGen ? { generation_id: closeGen } : {}),
+        },
+      });
     }
   }
 
@@ -1027,7 +987,7 @@ export function planComposerTick(
         next.sawGeneration = true;
       }
       if (live || hold) continue;
-      if (!childStillBusy(snap, children, next)) {
+      {
         const hadText = slice.some((b) => b.type === 2 && !!b.text.trim() && next.assistants.includes(b.id));
         const freshText = slice.some((b) => b.type === 2 && !!b.text.trim() && !b.toolName && !cursor.assistants.includes(b.id));
         // r-5d82dd7b / r-7a755f88: status is still the previous turn's completed
@@ -1038,9 +998,6 @@ export function planComposerTick(
         // Sidebar busy (glass c0n): generating / Ask / plan — not uuid alone.
         if (isLast && cursorHoldsThisTurn(snap, group.gen || "", genChanged)) continue;
         next.stopped = true;
-        // 没有 requestId 的 steer：上一轮 requestId 已经被 hub 续聊退役。
-        // 再带上它，decideStop 记 STOP_GEN_RETIRED，卡片停在运行中。
-        // 有 hub 签发的这一轮 generation 就用它；否则才退回 armedGen，避免 STOP_NO_GEN。
         const closeGen = gen || liveGenerationId || next.armedGen;
         emit({
           source: "db",
@@ -1119,11 +1076,10 @@ export function planComposerTick(
     }
   }
 
-  let childBusy = false;
+  // v1.1：子代理事件仍写入详情；不再用 childBusy 挡住父卡 stop。
   for (const child of children) {
     const cur = childOf(next, child.cid);
     const released = childReleaseStatus(snap, child.cid);
-    if (child.generationId && !released) childBusy = true;
     for (const b of child.bubbles) {
       if (b.type !== 2 || !b.text.trim() || cur.texts.includes(b.text)) continue;
       cur.texts.push(b.text);
@@ -1139,7 +1095,6 @@ export function planComposerTick(
         },
       });
     }
-    // shortcut: a child with no uuid and no text stays open, so the parent stop waits. Upgrade if a child never receives chatGenerationUUID.
     const sawWork = cur.texts.length > 0 || !!child.generationId;
     const selfDone = !child.generationId && (
       doneStatus(child.status) || (sawWork && (child.status === "aborted" || child.status === "error"))
@@ -1157,8 +1112,6 @@ export function planComposerTick(
           status: released ?? (doneStatus(child.status) ? "success" : child.status),
         },
       });
-    } else if (!cur.closed && !doneStatus(child.status)) {
-      childBusy = true;
     }
     next.children[child.cid] = cur;
   }
@@ -1183,12 +1136,10 @@ export function planComposerTick(
   }
   const uuidCleared = !snap.generationId && (next.sawGeneration || doneStatus(snap.status));
   const heldByCursor = cursorHoldsThisTurn(snap, openReq, genChanged);
-  // 普通 aborted 仍等一个采样，避免把「马上变成 completed」收成取消。
-  // 已经带 errorDetails 的空回合是死的，不再空等。
-  const abortHold = uuidCleared && snap.status === "aborted" && !next.abortSeen && !turnError;
-  if (abortHold) next.abortSeen = true;
   if (snap.generationId) next.abortSeen = false;
-  if (uuidCleared && !heldByCursor && !abortHold && !next.stopped && !childBusy && !heldForContinuation) {
+  else if (uuidCleared && snap.status === "aborted") next.abortSeen = true;
+  // v1.1：无 abortHold / childBusy / heldForContinuation。idle 且 Cursor 未握着则收口。
+  if (uuidCleared && !heldByCursor && !next.stopped) {
     const owned = turnSlice(snap.bubbles, next.generationId);
     const earlierHasBody = owned.owner > 0 && snap.bubbles.slice(0, owned.owner).some(bubbleIsBody);
     const freshWork = owned.slice.some((b) => bubbleIsBody(b) && !bodyAlreadyEmitted(b, cursor));
@@ -1197,9 +1148,7 @@ export function planComposerTick(
     // A newer user with no new body has not finished, so that status must not close it.
     // A step that already recorded turnDurationMs is this turn's reply, even if that
     // text was flushed on an earlier tick.
-    if (!freshWork && earlierHasBody && !settled.ok) {
-      return { events, cursor: next };
-    }
+    // v1.1：删除「uuid 空仍提前 return」；下面 idleBeforeStart 仍避免未开轮误收。
     // r-e07d45c5: the user row is stored before chatGenerationUUID. Status is still
     // "", "none", or "completed". That is not a finished turn. A reply, an error,
     // or a uuid this feed already saw still closes.
@@ -1234,7 +1183,7 @@ export function planComposerTick(
       });
     }
   }
-  if (!next.stopped && !childBusy && !heldForContinuation) {
+  if (!next.stopped) {
     const gen = snap.generationId ?? next.generationId;
     let settled = settledOpenTurn(snap, gen);
     const req = lastUser?.requestId.trim() || "";
@@ -1267,40 +1216,34 @@ export function planComposerTick(
       });
     }
   }
-  // r-7d236cbc: mid-turn abort leaves chatGenerationUUID; sidebar is already idle
-  // (c0n → done). Close only if this feed watched the gen as generating — bubble
-  // evidence alone would also match a still-streaming aborted Windows turn.
-  // A follow-up under aborted chrome has not lived yet (r-02f61132).
+  // r-7d236cbc: mid-turn abort 留着 chatGenerationUUID，侧栏已 idle。
+  // v1.1：不再要求 livedGens；!composerTurnInFlight 即收。
   if (
-    !next.stopped && !childBusy && !heldForContinuation && next.sawGeneration
+    !next.stopped && next.sawGeneration
     && !composerTurnInFlight(snap)
     && (snap.status === "aborted" || snap.status === "error")
   ) {
     const gen = snap.generationId ?? next.generationId;
-    const g = gen?.trim() || "";
-    const ran = !!(g && next.livedGens.includes(g));
-    if (ran) {
-      const owned = turnSlice(snap.bubbles, gen);
-      for (const b of owned.slice) flushText(b, gen);
-      const hadText = owned.slice.some((b) => b.type === 2 && !!b.text.trim() && !b.toolName && next.assistants.includes(b.id));
-      const stopStatus = hadText ? "completed"
-        : turnError || snap.status === "error" ? "error"
-        : "aborted";
-      if (!next.armedGen) next.armedGen = openReq || liveGenerationId || snap.lastGenerationId || null;
-      const closeGen = next.armedGen || gen;
-      next.stopped = true;
-      emit({
-        source: "db",
-        hook: "stop",
-        conversationId: snap.cid,
-        payload: {
-          status: stopStatus,
-          conversation_id: snap.cid,
-          ...(closeGen ? { generation_id: closeGen } : {}),
-          ...(stopStatus === "error" ? { error: "COMPOSER_ERROR" } : {}),
-        },
-      });
-    }
+    const owned = turnSlice(snap.bubbles, gen);
+    for (const b of owned.slice) flushText(b, gen);
+    const hadText = owned.slice.some((b) => b.type === 2 && !!b.text.trim() && !b.toolName && next.assistants.includes(b.id));
+    const stopStatus = hadText ? "completed"
+      : turnError || snap.status === "error" ? "error"
+      : "aborted";
+    if (!next.armedGen) next.armedGen = openReq || liveGenerationId || snap.lastGenerationId || null;
+    const closeGen = next.armedGen || gen;
+    next.stopped = true;
+    emit({
+      source: "db",
+      hook: "stop",
+      conversationId: snap.cid,
+      payload: {
+        status: stopStatus,
+        conversation_id: snap.cid,
+        ...(closeGen ? { generation_id: closeGen } : {}),
+        ...(stopStatus === "error" ? { error: "COMPOSER_ERROR" } : {}),
+      },
+    });
   }
   // The follow-up was already closed before its /s:n row existed (r-7a755f88).
   // Emit that step once it arrives. A step of any other parent stays out.

@@ -101,8 +101,6 @@ export type StopInput = {
   liveGenerationId: string | null | undefined;
   hasHubFollowup: boolean;
   retired: string[];
-  /** Live composer already has afterAgentResponse; Cursor may then stop a sidecar gen. */
-  liveTurnSettled?: boolean;
   /** @deprecated v1.1 不再用于挡住 idle stop；保留字段以免调用方立刻炸。 */
   hasOutstandingOutbound?: boolean;
   /** @deprecated v1.1 不再用于挡住 idle stop。 */
@@ -110,67 +108,34 @@ export type StopInput = {
   stopStatus?: unknown;
 };
 
+export type StopAuditCode =
+  | "STOP_GEN_RETIRED"
+  | "STOP_GEN_MISMATCH"
+  | "STOP_UNARMED"
+  | "STOP_NO_GEN"
+  | "STOP_NO_GEN_INITIAL";
+
 export type StopDecision =
-  | { action: "apply"; audit?: "STOP_NO_GEN_INITIAL" | "STOP_SESSION_GEN" }
-  | { action: "ignore"; audit: string };
+  | { action: "apply"; audit?: StopAuditCode }
+  | { action: "ignore"; audit: "STOP_CID_MISMATCH" };
 
 /**
- * v1.1：QUEUE_DRAIN / BG_DRAIN 已删。cid 串台仍 ignore。
- * STOP_UNARMED 等与 live 对齐的否决仍在；下一步把「composer idle 合成 stop」收成必 apply。
+ * v1.1：只有 cid 串台 ignore。其余一律 apply（终态跟 Cursor idle）；
+ * 原 STOP_GEN_RETIRED / STOP_GEN_MISMATCH / STOP_UNARMED / STOP_NO_GEN* 只留审计码，不再挡收口。
  */
 export function decideStop(input: StopInput): StopDecision {
   const owner = input.runConversationId ?? null;
   const stopCid = typeof input.stopCid === "string" && input.stopCid ? input.stopCid : null;
   if (stopCid && owner && stopCid !== owner) return { action: "ignore", audit: "STOP_CID_MISMATCH" };
   const gen = genOf(input.stopGenerationId);
-  if (gen && input.retired.includes(gen)) return { action: "ignore", audit: "STOP_GEN_RETIRED" };
+  if (gen && input.retired.includes(gen)) return { action: "apply", audit: "STOP_GEN_RETIRED" };
   const live = genOf(input.liveGenerationId);
   if (gen && live && gen === live) return { action: "apply" };
-  if (gen && live && gen !== live) {
-    return input.liveTurnSettled
-      ? { action: "apply", audit: "STOP_SESSION_GEN" }
-      : { action: "ignore", audit: "STOP_GEN_MISMATCH" };
-  }
-  if (gen && !live) return { action: "ignore", audit: "STOP_UNARMED" };
-  if (!gen && live) return { action: "ignore", audit: "STOP_NO_GEN" };
-  if (!gen && !live && input.hasHubFollowup) return { action: "ignore", audit: "STOP_NO_GEN" };
+  if (gen && live && gen !== live) return { action: "apply", audit: "STOP_GEN_MISMATCH" };
+  if (gen && !live) return { action: "apply", audit: "STOP_UNARMED" };
+  if (!gen && live) return { action: "apply", audit: "STOP_NO_GEN" };
+  if (!gen && !live && input.hasHubFollowup) return { action: "apply", audit: "STOP_NO_GEN" };
   return { action: "apply", audit: "STOP_NO_GEN_INITIAL" };
-}
-
-/** Cursor `sessionEnd` is session teardown, not turn-complete.
- *  `final_status=generating` means the agent loop is still running (r-a0bc34a5 18:05:27).
- *  Non-generating teardown maps onto the documented `stop` contract so hub idle matches Composer. */
-export function stopFromCursorSessionEnd(payload: unknown): {
-  status: string;
-  generation_id: unknown;
-  conversation_id: unknown;
-  error?: string;
-} | null {
-  if (!payload || typeof payload !== "object") return null;
-  const p = payload as Record<string, unknown>;
-  const finalStatus = typeof p.final_status === "string" ? p.final_status : "";
-  if (!finalStatus || finalStatus === "generating") return null;
-  const reason = typeof p.reason === "string" ? p.reason : "";
-  const cid = p.conversation_id ?? p.session_id;
-  const gen = p.generation_id;
-  if (finalStatus === "error" || reason === "error") {
-    return {
-      status: "error",
-      generation_id: gen,
-      conversation_id: cid,
-      error: typeof p.error_message === "string" ? p.error_message : "error",
-    };
-  }
-  if (reason === "aborted" || (finalStatus === "aborted" && reason !== "user_close" && reason !== "window_close")) {
-    return { status: "aborted", generation_id: gen, conversation_id: cid };
-  }
-  if (finalStatus === "completed" || finalStatus === "success" || reason === "completed") {
-    return { status: "completed", generation_id: gen, conversation_id: cid };
-  }
-  if (reason === "user_close" || reason === "window_close") {
-    return { status: "completed", generation_id: gen, conversation_id: cid };
-  }
-  return null;
 }
 
 /** Cursor 自己续轮空转后停掉当前 turn，随即会在同一条 jsonl 里追问。 */
@@ -180,7 +145,10 @@ export function isResumeStallError(reason: unknown): boolean {
   return reason === RESUME_STALL_ERROR;
 }
 
-/** Owner jsonl `turn_ended` is the durable idle signal. Hooks and synth stop can miss it. */
+/**
+ * jsonl `turn_ended` → stop 形状。hub ingest 不再据此改卡（v1.1 序 5）；
+ * 仅扩展 transcriptBind 仍用它合成 stop hook（Windows 路径，见规格 §12.B 扩展同步项）。
+ */
 export function stopFromJsonlTurnEnded(payload: unknown): { status: string; error?: string } | null {
   if (!payload || typeof payload !== "object") return null;
   const p = payload as Record<string, unknown>;

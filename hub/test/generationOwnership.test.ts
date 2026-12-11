@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { parseRetiredIds, appendRetired, decideArm, decideStop, isWindowsMachineOs, stopFromCursorSessionEnd, stopFromJsonlTurnEnded } from "../src/generationOwnership";
+import { parseRetiredIds, appendRetired, decideArm, decideStop, isWindowsMachineOs } from "../src/generationOwnership";
 
 const CID = "cid-1";
 const G = "gen-new";
@@ -155,100 +155,39 @@ describe("decideStop", () => {
   test("matching gen applies", () => {
     expect(decideStop(base)).toEqual({ action: "apply" });
   });
-  test("child cid ignored; retired; mismatch; unarmed; no-gen after followup; initial gen-less applies", () => {
+  test("v1.1: only a child cid is ignored; retired, mismatch, unarmed, no-gen all apply with an audit code", () => {
     expect(decideStop({ ...base, stopCid: "child" })).toEqual({ action: "ignore", audit: "STOP_CID_MISMATCH" });
-    expect(decideStop({ ...base, retired: [G] })).toEqual({ action: "ignore", audit: "STOP_GEN_RETIRED" });
-    expect(decideStop({ ...base, liveGenerationId: GOLD })).toEqual({ action: "ignore", audit: "STOP_GEN_MISMATCH" });
-    expect(decideStop({ ...base, liveGenerationId: null })).toEqual({ action: "ignore", audit: "STOP_UNARMED" });
-    expect(decideStop({ ...base, stopGenerationId: null, liveGenerationId: G })).toEqual({ action: "ignore", audit: "STOP_NO_GEN" });
+    expect(decideStop({ ...base, retired: [G] })).toEqual({ action: "apply", audit: "STOP_GEN_RETIRED" });
+    expect(decideStop({ ...base, liveGenerationId: GOLD })).toEqual({ action: "apply", audit: "STOP_GEN_MISMATCH" });
+    expect(decideStop({ ...base, liveGenerationId: null })).toEqual({ action: "apply", audit: "STOP_UNARMED" });
+    expect(decideStop({ ...base, stopGenerationId: null, liveGenerationId: G })).toEqual({ action: "apply", audit: "STOP_NO_GEN" });
     expect(decideStop({ ...base, stopGenerationId: null, liveGenerationId: null, hasHubFollowup: true }))
-      .toEqual({ action: "ignore", audit: "STOP_NO_GEN" });
+      .toEqual({ action: "apply", audit: "STOP_NO_GEN" });
     expect(decideStop({ ...base, stopGenerationId: null, liveGenerationId: null, hasHubFollowup: false }))
       .toEqual({ action: "apply", audit: "STOP_NO_GEN_INITIAL" });
   });
   test("missing stop cid still can apply (Windows synth)", () => {
     expect(decideStop({ ...base, stopCid: undefined })).toEqual({ action: "apply" });
   });
-  test("Cursor 3.18 session stop uses a sidecar gen; apply only after live turn settled", () => {
-    // Real 17:43: AAR c65e24cc then stop 6ff69bf9 same cid — composer never emits its own stop.
-    const sidecar = { ...base, stopGenerationId: "6ff69bf9-237c-45c6-a7fb-a77b554fb0cb", liveGenerationId: G };
-    expect(decideStop(sidecar)).toEqual({ action: "ignore", audit: "STOP_GEN_MISMATCH" });
-    expect(decideStop({ ...sidecar, liveTurnSettled: true })).toEqual({ action: "apply", audit: "STOP_SESSION_GEN" });
-    expect(decideStop({ ...sidecar, liveTurnSettled: true, retired: ["6ff69bf9-237c-45c6-a7fb-a77b554fb0cb"] }))
-      .toEqual({ action: "ignore", audit: "STOP_GEN_RETIRED" });
+  test("Cursor 3.18 session stop uses a sidecar gen; it applies without any liveTurnSettled gate", () => {
+    const sidecarGen = "6ff69bf9-237c-45c6-a7fb-a77b554fb0cb";
+    const sidecar = { ...base, stopGenerationId: sidecarGen, liveGenerationId: G };
+    expect(decideStop(sidecar)).toEqual({ action: "apply", audit: "STOP_GEN_MISMATCH" });
+    expect(decideStop({ ...sidecar, retired: [sidecarGen] })).toEqual({ action: "apply", audit: "STOP_GEN_RETIRED" });
   });
   test("v1.1: outstanding outbound/background no longer drain matching completed", () => {
     expect(decideStop({ ...base, hasOutstandingOutbound: true })).toEqual({ action: "apply" });
     expect(decideStop({ ...base, hasOutstandingBackground: true })).toEqual({ action: "apply" });
     const sidecar = { ...base, stopGenerationId: "6ff69bf9-237c-45c6-a7fb-a77b554fb0cb", liveGenerationId: G };
-    expect(decideStop({ ...sidecar, liveTurnSettled: true, hasOutstandingOutbound: true }))
-      .toEqual({ action: "apply", audit: "STOP_SESSION_GEN" });
-    expect(decideStop({ ...sidecar, liveTurnSettled: true, hasOutstandingBackground: true }))
-      .toEqual({ action: "apply", audit: "STOP_SESSION_GEN" });
+    expect(decideStop({ ...sidecar, hasOutstandingOutbound: true }))
+      .toEqual({ action: "apply", audit: "STOP_GEN_MISMATCH" });
+    expect(decideStop({ ...sidecar, hasOutstandingBackground: true }))
+      .toEqual({ action: "apply", audit: "STOP_GEN_MISMATCH" });
   });
-  test("outstanding does not rewrite ignores; missing flag keeps apply", () => {
+  test("outstanding flags do not change the decision", () => {
     expect(decideStop({ ...base, liveGenerationId: GOLD, hasOutstandingOutbound: true }))
-      .toEqual({ action: "ignore", audit: "STOP_GEN_MISMATCH" });
+      .toEqual({ action: "apply", audit: "STOP_GEN_MISMATCH" });
     expect(decideStop({ ...base, hasOutstandingOutbound: false })).toEqual({ action: "apply" });
     expect(decideStop(base)).toEqual({ action: "apply" });
-  });
-});
-
-describe("stopFromJsonlTurnEnded", () => {
-  test("maps owner jsonl turn_ended the same way synth stop does", () => {
-    expect(stopFromJsonlTurnEnded({ type: "turn_ended", status: "success" })).toEqual({ status: "completed" });
-    expect(stopFromJsonlTurnEnded({ type: "turn_ended", status: "aborted" })).toEqual({ status: "aborted" });
-    expect(stopFromJsonlTurnEnded({ type: "turn_ended", status: "error", error: "boom" }))
-      .toEqual({ status: "error", error: "boom" });
-    expect(stopFromJsonlTurnEnded({ role: "assistant" })).toBeNull();
-    expect(stopFromJsonlTurnEnded(null)).toBeNull();
-  });
-});
-
-describe("stopFromCursorSessionEnd", () => {
-  // r-a0bc34a5 18:05:27 / 18:33:10 — real hub.db sessionEnd payloads (Cursor 3.21.9)
-  const CID = "a7b63dc9-1d51-45b7-a9f6-59a10c8bb5d9";
-  const G = "46e45631-22f2-4d0e-aec7-4d9db35db614";
-  const generating = {
-    conversation_id: CID,
-    generation_id: G,
-    reason: "user_close",
-    duration_ms: 545094,
-    is_background_agent: false,
-    final_status: "generating",
-    session_id: CID,
-    hook_event_name: "sessionEnd",
-  };
-  const userCloseAborted = {
-    conversation_id: CID,
-    generation_id: G,
-    reason: "user_close",
-    duration_ms: 0,
-    is_background_agent: false,
-    final_status: "aborted",
-    session_id: CID,
-    hook_event_name: "sessionEnd",
-  };
-
-  test("r-a0bc34a5: final_status=generating is still busy (do not synthesize stop)", () => {
-    expect(stopFromCursorSessionEnd(generating)).toBeNull();
-  });
-
-  test("r-a0bc34a5: user_close + aborted is composer teardown after idle ? completed stop", () => {
-    expect(stopFromCursorSessionEnd(userCloseAborted)).toEqual({
-      status: "completed",
-      generation_id: G,
-      conversation_id: CID,
-    });
-  });
-
-  test("explicit cancel stays aborted; error stays error; missing final_status is fail-closed", () => {
-    expect(stopFromCursorSessionEnd({ ...userCloseAborted, reason: "aborted" }))
-      .toEqual({ status: "aborted", generation_id: G, conversation_id: CID });
-    expect(stopFromCursorSessionEnd({
-      conversation_id: CID, generation_id: G, reason: "error", final_status: "error", error_message: "boom",
-    })).toEqual({ status: "error", generation_id: G, conversation_id: CID, error: "boom" });
-    expect(stopFromCursorSessionEnd({ conversation_id: CID, generation_id: G, reason: "user_close" })).toBeNull();
-    expect(stopFromCursorSessionEnd(null)).toBeNull();
   });
 });

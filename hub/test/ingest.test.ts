@@ -8,6 +8,15 @@ import { clearSubagentCidCache } from "../src/ingest";
 let hub: HubServer | null = null;
 afterEach(() => { hub?.stop(); hub = null; });
 
+/** v1.1：reopen 只认读库 in flight；测试里用探针代替 state.vscdb。 */
+function composerInFlight(value: boolean) {
+  hub!.runs.setComposerInFlightProbe(() => value);
+}
+
+function auditCount(runId: string, action: string): number {
+  return (hub!.db.query("SELECT COUNT(*) AS n FROM audit WHERE target=?1 AND action=?2").get(runId, action) as { n: number }).n;
+}
+
 async function startBoundRun() {
   const home = mkdtempSync(join(tmpdir(), "armada-ing-"));
   hub = createServer({ port: 0, home });
@@ -117,7 +126,7 @@ describe("event ingest", () => {
     ws.close();
   });
 
-  test("r-fc35e97f: IDE beforeSubmitPrompt after completed reopens; its stop completes again", async () => {
+  test("r-fc35e97f: IDE beforeSubmitPrompt after completed reopens when composer is in flight; its stop completes again", async () => {
     // 10:46 stop of f2fd16b2 left the card completed. 10:48 the same cid got a new
     // owner BSP (976677b1, typed in Cursor, not hub followup). Card stayed completed
     // and the later stop was ignored.
@@ -137,6 +146,7 @@ describe("event ingest", () => {
     expect(done.live_generation_id).toBeNull();
     const started = done.started_at as number;
 
+    composerInFlight(true);
     ws.send(JSON.stringify(ev(runId, 3, "beforeSubmitPrompt", {
       conversation_id: "cid-1",
       generation_id: G2,
@@ -253,7 +263,7 @@ describe("event ingest", () => {
     ws.close();
   });
 
-  test("afterAgentThought after completed reopens when Cursor is working again", async () => {
+  test("v1.1: afterAgentThought after completed does not reopen, even when composer is in flight", async () => {
     const G1 = "61192e2d-998b-4139-b37b-8e25f3abf2a2";
     const G2 = "a1b2c3d4-e5f6-7890-abcd-ef1234567892";
     const { ws, api, runId } = await startBoundRun();
@@ -265,19 +275,21 @@ describe("event ingest", () => {
       status: "completed", conversation_id: "cid-1", generation_id: G1,
     })));
     await new Promise((r) => setTimeout(r, 80));
+    composerInFlight(true);
     ws.send(JSON.stringify(ev(runId, 3, "afterAgentThought", {
       conversation_id: "cid-1", generation_id: G2, text: "subagent 回来了，整理一下。",
     })));
     await new Promise((r) => setTimeout(r, 80));
     const mid = await snap();
-    expect(mid.status).toBe("running");
-    expect(mid.live_generation_id).toBe(G2);
+    expect(mid.status).toBe("completed");
+    expect(mid.live_generation_id).toBeNull();
+    const audits = hub!.db.query("SELECT payload FROM audit WHERE target=?1 AND action='GEN_ARMED'").all(runId) as any[];
+    expect(audits.some((a) => String(a.payload).includes("reopen_activity"))).toBe(false);
     ws.close();
   });
 
-  // r-def80545: 真轮 completed 后协议续写只出了回复；reopen 若未武装 live，
-  // stop 变成 STOP_UNARMED，卡永久「进行中」。
-  test("r-def80545: protocol reply after completed arms live so stop can finish", async () => {
+  // r-def80545 / v1.1: 协议 BSP 是否复活只看读库 in flight，不看文案；AAR 不复活。
+  test("v1.1: protocol BSP after completed reopens only when composer is in flight; AAR alone never reopens", async () => {
     const G1 = "61192e2d-998b-4139-b37b-8e25f3abf2a3";
     const G2 = "a1b2c3d4-e5f6-7890-abcd-ef1234567893";
     const { ws, api, runId } = await startBoundRun();
@@ -290,22 +302,25 @@ describe("event ingest", () => {
     })));
     await new Promise((r) => setTimeout(r, 80));
     expect((await snap()).status).toBe("completed");
+    const protocol = "<timestamp>Friday, Dec 11, 2026, 5:31 PM (UTC+8)</timestamp>\n<system_notification>\nsubagent done\n</system_notification>\n<user_query>Briefly inform the user about the task result and perform any follow-up actions (if needed).</user_query>";
+    composerInFlight(false);
     ws.send(JSON.stringify(ev(runId, 3, "beforeSubmitPrompt", {
-      conversation_id: "cid-1",
-      generation_id: G2,
-      bubble_id: "b2",
-      prompt: "<timestamp>Friday, Dec 11, 2026, 5:31 PM (UTC+8)</timestamp>\n<system_notification>\nsubagent done\n</system_notification>\n<user_query>Briefly inform the user about the task result and perform any follow-up actions (if needed).</user_query>",
+      conversation_id: "cid-1", generation_id: G2, bubble_id: "b2", prompt: protocol,
+    })));
+    ws.send(JSON.stringify(ev(runId, 4, "afterAgentResponse", {
+      conversation_id: "cid-1", generation_id: G2, text: "后台健康检查已恢复，结论不变。",
     })));
     await new Promise((r) => setTimeout(r, 80));
     expect((await snap()).status).toBe("completed");
-    ws.send(JSON.stringify(ev(runId, 4, "afterAgentResponse", {
-      conversation_id: "cid-1", generation_id: G2, text: "后台健康检查已恢复，结论不变。",
+    composerInFlight(true);
+    ws.send(JSON.stringify(ev(runId, 5, "beforeSubmitPrompt", {
+      conversation_id: "cid-1", generation_id: G2, bubble_id: "b3", prompt: protocol,
     })));
     await new Promise((r) => setTimeout(r, 80));
     const mid = await snap();
     expect(mid.status).toBe("running");
     expect(mid.live_generation_id).toBe(G2);
-    ws.send(JSON.stringify(ev(runId, 5, "stop", {
+    ws.send(JSON.stringify(ev(runId, 6, "stop", {
       status: "completed", conversation_id: "cid-1", generation_id: G2,
     })));
     await new Promise((r) => setTimeout(r, 80));
@@ -456,11 +471,9 @@ describe("event ingest", () => {
     const G2 = "976677b1-cd08-4819-9c2a-0ef944d4eaae";
     const { ws, api, runId } = await startBoundRun();
     const snap = async () => (await (await api(`/api/runs/${runId}`)).json()) as any;
-    ws.send(JSON.stringify({
-      type: "run.event", runId, source: "transcript", seq: 1, ts: Date.now(),
-      payload: { type: "turn_ended", status: "error", error: "boom" },
-    }));
+    ws.send(JSON.stringify(ev(runId, 1, "stop", { status: "error", error: "boom", conversation_id: "cid-1" })));
     await new Promise((r) => setTimeout(r, 80));
+    composerInFlight(true);
     const closed = await api(`/api/runs/${runId}/close`, { method: "POST" });
     expect(closed.status).toBe(200);
     expect((await snap()).end_reason).toBe("OPERATOR_CLOSED");
@@ -521,7 +534,7 @@ describe("event ingest", () => {
     ws.close();
   });
 
-  test("r-43b92cc0: v1.1 G1 stop completes despite open children; thought reopen then G2 stop", async () => {
+  test("r-43b92cc0: v1.1 G1 stop completes despite open children; in-flight BSP reopen then G2 stop", async () => {
     const G1 = "6da7b38e-c959-461a-bb2d-b97197179771";
     const G2 = "012de2b6-ebc5-4846-b36b-17c0f54b82df";
     const c1 = "3bbb8d10-f709-49c6-9e4d-dcca569d5e75";
@@ -541,9 +554,10 @@ describe("event ingest", () => {
     await new Promise((r) => setTimeout(r, 100));
     expect((await snap()).status).toBe("completed");
 
-    ws.send(JSON.stringify(ev(runId, 10, "afterAgentThought", {
+    composerInFlight(true);
+    ws.send(JSON.stringify(ev(runId, 10, "beforeSubmitPrompt", {
       conversation_id: "cid-1", generation_id: G2,
-      text: "Checking whether any follow-up work is needed.",
+      prompt: "Checking whether any follow-up work is needed.",
     })));
     await new Promise((r) => setTimeout(r, 80));
     expect((await snap()).status).toBe("running");
@@ -629,59 +643,33 @@ describe("event ingest", () => {
     ws.close();
   });
 
-  test("resume-stall error reopens to running when the follow-up user prompt arrives", async () => {
+  test("v1.1: jsonl turn_ended (success / error / resume stall) never changes card status; events stay in detail", async () => {
     const { ws, api, runId } = await startBoundRun();
     const snap = async () => (await (await api(`/api/runs/${runId}`)).json()) as any;
     const stall = "Agent turn stopped after repeated resume attempts made no progress";
-    ws.send(JSON.stringify({
-      type: "run.event", runId, source: "transcript", seq: 1, ts: Date.now(),
-      payload: { type: "turn_ended", status: "error", error: stall },
-    }));
-    await new Promise((r) => setTimeout(r, 80));
-    expect((await snap()).status).toBe("error");
-    expect((await snap()).end_reason).toBe(stall);
-
-    ws.send(JSON.stringify({
-      type: "run.event", runId, source: "transcript", seq: 2, ts: Date.now(),
-      payload: {
-        role: "user",
-        message: { content: [{ type: "text", text: "<timestamp>Wednesday, Sep 23, 2026, 10:37 AM (UTC+8)</timestamp>" }] },
-      },
-    }));
-    await new Promise((r) => setTimeout(r, 80));
-    expect((await snap()).status).toBe("error");
-
-    ws.send(JSON.stringify({
-      type: "run.event", runId, source: "transcript", seq: 3, ts: Date.now(),
-      payload: {
-        role: "user",
-        message: { content: [{ type: "text", text: "<user_query>Briefly inform the user about the task result.</user_query>" }] },
-      },
-    }));
-    await new Promise((r) => setTimeout(r, 120));
-    const reopened = await snap();
-    expect(reopened.status).toBe("running");
-    expect(reopened.end_reason).toBeNull();
-    expect(reopened.ended_at).toBeNull();
+    const lines = [
+      { type: "turn_ended", status: "error", error: stall },
+      { type: "turn_ended", status: "error", error: "boom" },
+      { type: "turn_ended", status: "success" },
+      { type: "turn_ended", status: "aborted" },
+    ];
+    for (const [i, payload] of lines.entries()) {
+      ws.send(JSON.stringify({
+        type: "run.event", runId, source: "transcript", seq: i + 1, ts: Date.now() + i * 120_000, payload,
+      }));
+      await new Promise((r) => setTimeout(r, 80));
+      const now = await snap();
+      expect(now.status).toBe("running");
+      expect(now.end_reason).toBeNull();
+    }
     const events = (await (await api(`/api/runs/${runId}/events`)).json()) as any[];
-    const followup = events.find((e) => e.ext_seq === 3);
-    expect(followup.post_terminal).toBe(0);
-
-    ws.send(JSON.stringify({
-      type: "run.event", runId, source: "transcript", seq: 4, ts: Date.now(),
-      payload: { type: "turn_ended", status: "success" },
-    }));
-    await new Promise((r) => setTimeout(r, 120));
-    expect((await snap()).status).toBe("completed");
+    expect(events.filter((e) => e.source === "transcript" && JSON.parse(e.payload).type === "turn_ended")).toHaveLength(4);
     ws.close();
   });
 
-  test("a different error stays error when a later user prompt arrives", async () => {
+  test("v1.1: a user prompt after a stop error does not reopen the card without composer in flight", async () => {
     const { ws, api, runId } = await startBoundRun();
-    ws.send(JSON.stringify({
-      type: "run.event", runId, source: "transcript", seq: 1, ts: Date.now(),
-      payload: { type: "turn_ended", status: "error", error: "boom" },
-    }));
+    ws.send(JSON.stringify(ev(runId, 1, "stop", { status: "error", error: "boom", conversation_id: "cid-1" })));
     await new Promise((r) => setTimeout(r, 80));
     ws.send(JSON.stringify({
       type: "run.event", runId, source: "transcript", seq: 2, ts: Date.now(),
@@ -764,14 +752,15 @@ describe("event ingest", () => {
     ws.close();
   });
 
-  test("cancel requested → stop aborted → cancelled", async () => {
+  test("cancel requested keeps running until stop aborted → cancelled", async () => {
     const { ws, inbound, api, runId } = await startBoundRun();
     const cr = await api(`/api/runs/${runId}/cancel`, { method: "POST" });
     expect(cr.status).toBe(200);
     await new Promise((r) => setTimeout(r, 100));
     const cancelMsg = inbound.find((m) => m.type === "run.cancel");
     expect(cancelMsg).toMatchObject({ runId, conversationId: "cid-1" });
-    expect(((await (await api(`/api/runs/${runId}`)).json()) as any).status).toBe("cancelled");
+    // v1.1：取消不先改卡，等 Cursor idle/aborted 的 stop。
+    expect(((await (await api(`/api/runs/${runId}`)).json()) as any).status).toBe("running");
     ws.send(JSON.stringify(ev(runId, 1, "stop", { status: "aborted" })));
     await new Promise((r) => setTimeout(r, 100));
     expect(((await (await api(`/api/runs/${runId}`)).json()) as any).status).toBe("cancelled");
@@ -1134,7 +1123,7 @@ describe("event ingest", () => {
     ws.close();
   });
 
-  test("followup then mismatched composer BSP still completes on matching generation stop", async () => {
+  test("v1.1: followup then stop of the retired generation applies (audit STOP_GEN_RETIRED)", async () => {
     const { ws, api, runId } = await startBoundRun();
     ws.send(JSON.stringify(ev(runId, 1, "beforeSubmitPrompt", {
       conversation_id: "cid-1", generation_id: "g-first", prompt: "hi",
@@ -1149,17 +1138,12 @@ describe("event ingest", () => {
     await new Promise((r) => setTimeout(r, 80));
     ws.send(JSON.stringify(ev(runId, 10, "stop", { status: "aborted", conversation_id: "cid-1", generation_id: "g-first" })));
     await new Promise((r) => setTimeout(r, 80));
-    expect(((await (await api(`/api/runs/${runId}`)).json()) as any).status).toBe("running");
-    ws.send(JSON.stringify(ev(runId, 11, "beforeSubmitPrompt", {
-      conversation_id: "cid-1", generation_id: "g-new", prompt: "我合并完了代码，帮我仓内的所有仓库都更新到最新的main",
-    })));
-    ws.send(JSON.stringify(ev(runId, 12, "stop", { status: "completed", conversation_id: "cid-1", generation_id: "g-new" })));
-    await new Promise((r) => setTimeout(r, 120));
-    expect(((await (await api(`/api/runs/${runId}`)).json()) as any).status).toBe("completed");
+    expect(((await (await api(`/api/runs/${runId}`)).json()) as any).status).toBe("aborted");
+    expect(auditCount(runId, "STOP_GEN_RETIRED")).toBe(1);
     ws.close();
   });
 
-  test("followup then gen-less transcript stop stays running even if user text matches", async () => {
+  test("v1.1: followup then gen-less stop applies (audit STOP_NO_GEN); jsonl user text never decides", async () => {
     const { ws, api, runId } = await startBoundRun();
     ws.send(JSON.stringify(ev(runId, 1, "stop", { status: "completed" })));
     await new Promise((r) => setTimeout(r, 100));
@@ -1175,21 +1159,16 @@ describe("event ingest", () => {
       payload: { role: "user", message: { content: [{ type: "text", text: "<user_query>\n上传一下77 服务器\n</user_query>" }] } },
       ts: Date.now(),
     }));
+    await new Promise((r) => setTimeout(r, 80));
+    expect(((await (await api(`/api/runs/${runId}`)).json()) as any).status).toBe("running");
     ws.send(JSON.stringify(ev(runId, 11, "stop", { status: "completed" })));
     await new Promise((r) => setTimeout(r, 120));
-    expect(((await (await api(`/api/runs/${runId}`)).json()) as any).status).toBe("running");
-    ws.send(JSON.stringify({
-      type: "run.event", runId, source: "transcript", seq: 12,
-      payload: { role: "user", message: { content: [{ type: "text", text: "<user_query>\nFindesk，core还有代码没有提交pr\n</user_query>" }] } },
-      ts: Date.now(),
-    }));
-    ws.send(JSON.stringify(ev(runId, 13, "stop", { status: "completed" })));
-    await new Promise((r) => setTimeout(r, 120));
-    expect(((await (await api(`/api/runs/${runId}`)).json()) as any).status).toBe("running");
+    expect(((await (await api(`/api/runs/${runId}`)).json()) as any).status).toBe("completed");
+    expect(auditCount(runId, "STOP_NO_GEN")).toBe(1);
     ws.close();
   });
 
-  test("followup after gen-less complete: late foreign generation abort is UNARMED not complete", async () => {
+  test("v1.1: followup after gen-less complete: late foreign generation abort applies (audit only)", async () => {
     const { ws, api, runId } = await startBoundRun();
     ws.send(JSON.stringify(ev(runId, 1, "stop", { status: "completed" })));
     await new Promise((r) => setTimeout(r, 80));
@@ -1200,14 +1179,15 @@ describe("event ingest", () => {
     await new Promise((r) => setTimeout(r, 80));
     ws.send(JSON.stringify(ev(runId, 10, "stop", { status: "aborted", conversation_id: "cid-1", generation_id: "g-old" })));
     await new Promise((r) => setTimeout(r, 80));
-    expect(((await (await api(`/api/runs/${runId}`)).json()) as any).status).toBe("running");
+    expect(((await (await api(`/api/runs/${runId}`)).json()) as any).status).toBe("aborted");
+    expect(auditCount(runId, "STOP_GEN_MISMATCH") + auditCount(runId, "STOP_UNARMED")).toBe(1);
     ws.close();
   });
 
   // Intel 2026-09-14 r-4510dd36: followup「怎么还有团队的事？」injected while Cursor
   // was in a protocol turn (Perform any necessary follow-up…). Composer never sent
   // BSP. Synth stop stamped retired e1c10295 → STOP_GEN_RETIRED; card stuck 运行中.
-  test("darwin followup after complete arms hub gen so synth stop completes without composer BSP", async () => {
+  test("darwin followup after complete arms hub gen; v1.1 the retired gen stop still completes", async () => {
     const { ws, inbound, api, runId } = await startBoundRun();
     const retired = "e1c10295-b88f-4580-ae6a-320f2b7e70a5";
     ws.send(JSON.stringify(ev(runId, 1, "beforeSubmitPrompt", {
@@ -1226,16 +1206,15 @@ describe("event ingest", () => {
     expect(typeof follow?.generation_id).toBe("string");
     const live = ((await (await api(`/api/runs/${runId}`)).json()) as any).live_generation_id;
     expect(live).toBe(follow.generation_id);
+    // v1.1：退役 gen 的 stop 也收口（只审计 STOP_GEN_RETIRED）。
     ws.send(JSON.stringify(ev(runId, 10, "stop", { status: "completed", conversation_id: "cid-1", generation_id: retired })));
     await new Promise((r) => setTimeout(r, 80));
-    expect(((await (await api(`/api/runs/${runId}`)).json()) as any).status).toBe("running");
-    ws.send(JSON.stringify(ev(runId, 11, "stop", { status: "completed", conversation_id: "cid-1", generation_id: live })));
-    await new Promise((r) => setTimeout(r, 80));
     expect(((await (await api(`/api/runs/${runId}`)).json()) as any).status).toBe("completed");
+    expect(auditCount(runId, "STOP_GEN_RETIRED")).toBe(1);
     ws.close();
   });
 
-  test("retired generation stop after armed followup does not complete", async () => {
+  test("v1.1: retired generation stop after armed followup completes (audit only)", async () => {
     const { ws, api, runId } = await startBoundRun();
     ws.send(JSON.stringify(ev(runId, 1, "beforeSubmitPrompt", {
       conversation_id: "cid-1", generation_id: "g-old", prompt: "hi",
@@ -1249,7 +1228,8 @@ describe("event ingest", () => {
     await new Promise((r) => setTimeout(r, 80));
     ws.send(JSON.stringify(ev(runId, 10, "stop", { status: "completed", conversation_id: "cid-1", generation_id: "g-old" })));
     await new Promise((r) => setTimeout(r, 80));
-    expect(((await (await api(`/api/runs/${runId}`)).json()) as any).status).toBe("running");
+    expect(((await (await api(`/api/runs/${runId}`)).json()) as any).status).toBe("completed");
+    expect(auditCount(runId, "STOP_GEN_RETIRED")).toBe(1);
     ws.close();
   });
 
@@ -1349,14 +1329,13 @@ describe("event ingest", () => {
     ws.close();
   });
 
-  test("dirty session-id generation does not arm or complete; child stop stays running", async () => {
+  test("v1.1: dirty session-id generation does not arm; child stop is ignored; owner stop completes (audit STOP_UNARMED)", async () => {
     const { ws, api, runId } = await startBoundRun();
     ws.send(JSON.stringify(ev(runId, 1, "beforeSubmitPrompt", {
       conversation_id: "cid-1", generation_id: "cid-1", prompt: "hi",
     })));
-    ws.send(JSON.stringify(ev(runId, 2, "stop", { status: "completed", conversation_id: "cid-1", generation_id: "cid-1" })));
-    await new Promise((r) => setTimeout(r, 100));
-    expect(((await (await api(`/api/runs/${runId}`)).json()) as any).status).toBe("running");
+    await new Promise((r) => setTimeout(r, 80));
+    expect(((await (await api(`/api/runs/${runId}`)).json()) as any).live_generation_id).toBeNull();
     ws.send(JSON.stringify(ev(runId, 3, "subagentStart", {
       conversation_id: "cid-child", parent_conversation_id: "cid-1",
     })));
@@ -1365,6 +1344,10 @@ describe("event ingest", () => {
     expect(((await (await api(`/api/runs/${runId}`)).json()) as any).status).toBe("running");
     const events = (await (await api(`/api/runs/${runId}/events`)).json()) as any[];
     expect(events.some((e) => e.hook_event_name === "stop" && JSON.parse(e.payload).conversation_id === "cid-child")).toBe(true);
+    ws.send(JSON.stringify(ev(runId, 5, "stop", { status: "completed", conversation_id: "cid-1", generation_id: "cid-1" })));
+    await new Promise((r) => setTimeout(r, 100));
+    expect(((await (await api(`/api/runs/${runId}`)).json()) as any).status).toBe("completed");
+    expect(auditCount(runId, "STOP_UNARMED")).toBe(1);
     ws.close();
   });
 
@@ -1375,6 +1358,11 @@ describe("event ingest", () => {
     })));
     expect((await api(`/api/runs/${runId}/cancel`, { method: "POST" })).status).toBe(200);
     await new Promise((r) => setTimeout(r, 80));
+    // v1.1：取消不先改卡；Cursor idle 的 aborted stop 才收成 cancelled。
+    expect(((await (await api(`/api/runs/${runId}`)).json()) as any).status).toBe("running");
+    ws.send(JSON.stringify(ev(runId, 2, "stop", { status: "aborted", conversation_id: "cid-1", generation_id: "g-1" })));
+    await new Promise((r) => setTimeout(r, 80));
+    expect(((await (await api(`/api/runs/${runId}`)).json()) as any).status).toBe("cancelled");
     const f = await api(`/api/runs/${runId}/followup`, { method: "POST", body: JSON.stringify({ prompt: "下一轮" }) });
     expect(f.status).toBe(200);
     ws.send(JSON.stringify({ type: "run.ack", runId, status: "accepted" }));
@@ -1506,7 +1494,7 @@ describe("event ingest", () => {
     ws.close();
   });
 
-  test("sidecar stop before live afterAgentResponse stays running", async () => {
+  test("v1.1: sidecar stop before live afterAgentResponse applies (audit STOP_GEN_MISMATCH)", async () => {
     const { ws, api, runId } = await startBoundRun();
     const live = "c65e24cc-3c30-4b57-8dc1-45b2b78b9a4d";
     ws.send(JSON.stringify(ev(runId, 1, "beforeSubmitPrompt", {
@@ -1516,7 +1504,8 @@ describe("event ingest", () => {
       conversation_id: "cid-1", generation_id: "6ff69bf9-237c-45c6-a7fb-a77b554fb0cb", status: "completed",
     })));
     await new Promise((r) => setTimeout(r, 120));
-    expect(((await (await api(`/api/runs/${runId}`)).json()) as any).status).toBe("running");
+    expect(((await (await api(`/api/runs/${runId}`)).json()) as any).status).toBe("completed");
+    expect(auditCount(runId, "STOP_GEN_MISMATCH")).toBe(1);
     ws.close();
   });
 
@@ -1659,60 +1648,37 @@ describe("event ingest", () => {
     ws.close();
   });
 
-  test("r-a0bc34a5: sessionEnd generating stays running; later user_close+aborted completes", async () => {
+  test("v1.1: sessionEnd (generating / user_close+aborted / window close) never changes card status", async () => {
     const CID = "a7b63dc9-1d51-45b7-a9f6-59a10c8bb5d9";
     const G = "46e45631-22f2-4d0e-aec7-4d9db35db614";
-    const home = mkdtempSync(join(tmpdir(), "armada-ing-"));
-    hub = createServer({ port: 0, home });
-    const ws: WebSocket = await new Promise((res, rej) => {
-      const w = new WebSocket(`ws://127.0.0.1:${hub!.port}/ws?token=${hub!.token}`);
-      w.onopen = () => res(w); w.onerror = rej;
-    });
-    ws.send(JSON.stringify({ type: "register", machineId: "m-1", windowId: "w-1", name: "A", os: "darwin", openWorkspaces: ["/ws/a"], cdpReady: true }));
-    await new Promise((r) => setTimeout(r, 80));
-    const api = (p: string, init?: RequestInit) => fetch(`http://127.0.0.1:${hub!.port}${p}`, {
-      ...init, headers: { "content-type": "application/json", authorization: `Bearer ${hub!.token}` },
-    });
-    const created = await api("/api/runs", { method: "POST", body: JSON.stringify({ machineId: "m-1", workspaceRoot: "/ws/a", prompt: "hi" }) });
-    const { run } = await created.json() as any;
-    const runId = run.id as string;
-    ws.send(JSON.stringify({ type: "run.ack", runId, status: "accepted" }));
-    ws.send(JSON.stringify({ type: "run.bound", runId, conversationId: CID, transcriptPath: "/tmp/t.jsonl", promptMatch: true }));
-    await new Promise((r) => setTimeout(r, 80));
+    const { ws, api, runId } = await startBoundRun();
+    const snap = async () => (await (await api(`/api/runs/${runId}`)).json()) as any;
     ws.send(JSON.stringify(ev(runId, 1, "beforeSubmitPrompt", {
-      conversation_id: CID, generation_id: G, prompt: "hi",
+      conversation_id: "cid-1", generation_id: G, prompt: "hi",
     })));
-    ws.send(JSON.stringify(ev(runId, 2, "sessionEnd", {
-      conversation_id: CID,
-      generation_id: G,
-      reason: "user_close",
-      duration_ms: 545094,
-      is_background_agent: false,
-      final_status: "generating",
-      session_id: CID,
-      hook_event_name: "sessionEnd",
-    })));
-    await new Promise((r) => setTimeout(r, 120));
-    expect(((await (await api(`/api/runs/${runId}`)).json()) as any).status).toBe("running");
-    ws.send(JSON.stringify(ev(runId, 3, "sessionEnd", {
-      conversation_id: CID,
-      generation_id: G,
-      reason: "user_close",
-      duration_ms: 0,
-      is_background_agent: false,
-      final_status: "aborted",
-      session_id: CID,
-      hook_event_name: "sessionEnd",
-      cursor_version: "3.21.9",
-    })));
-    await new Promise((r) => setTimeout(r, 120));
-    const after = (await (await api(`/api/runs/${runId}`)).json()) as any;
-    expect(after.status).toBe("completed");
-    expect(after.end_reason).toBe("completed");
+    const ends = [
+      { reason: "user_close", duration_ms: 545094, final_status: "generating" },
+      { reason: "user_close", duration_ms: 0, final_status: "aborted" },
+      { reason: "window_close", duration_ms: 0, final_status: "completed" },
+      { reason: "completed", duration_ms: 0, final_status: "success" },
+    ];
+    for (const [i, end] of ends.entries()) {
+      ws.send(JSON.stringify(ev(runId, 2 + i, "sessionEnd", {
+        conversation_id: "cid-1", generation_id: G, is_background_agent: false,
+        session_id: "cid-1", hook_event_name: "sessionEnd", ...end,
+      })));
+      await new Promise((r) => setTimeout(r, 80));
+      const now = await snap();
+      expect(now.status).toBe("running");
+      expect(now.live_generation_id).toBe(G);
+    }
+    expect(CID).toBeTruthy();
+    const events = (await (await api(`/api/runs/${runId}/events`)).json()) as any[];
+    expect(events.filter((e) => e.hook_event_name === "sessionEnd")).toHaveLength(4);
     ws.close();
   });
 
-  test("r-a0bc34a5: already-stored user_close+aborted sessionEnd completes on sweep (old hub replay)", async () => {
+  test("v1.1: already-stored sessionEnd is not replayed into a stop on sweep", async () => {
     const G = "46e45631-22f2-4d0e-aec7-4d9db35db614";
     const { ws, api, runId } = await startBoundRun();
     ws.send(JSON.stringify(ev(runId, 1, "beforeSubmitPrompt", {
@@ -1732,16 +1698,15 @@ describe("event ingest", () => {
       session_id: "cid-1",
       hook_event_name: "sessionEnd",
     }), Date.now());
-    expect(((await (await api(`/api/runs/${runId}`)).json()) as any).status).toBe("running");
     hub!.runs.sweepTimeouts();
     const after = (await (await api(`/api/runs/${runId}`)).json()) as any;
-    expect(after.status).toBe("completed");
+    expect(after.status).toBe("running");
     ws.close();
   });
 
   // r-3d1f1169 11:51 jsonl turn_ended success, no BSP, no live gen. Extension
   // synthesizedStopPayload returns ok:false without lastGenerationId, so no hook stop.
-  test("r-3d1f1169: owner jsonl turn_ended without BSP completes", async () => {
+  test("v1.1 (was r-3d1f1169): owner jsonl turn_ended without BSP does not complete; the event stays in detail", async () => {
     const { ws, api, runId } = await startBoundRun();
     ws.send(JSON.stringify({
       type: "run.event", runId, source: "transcript", seq: 23, ts: Date.now(),
@@ -1749,8 +1714,10 @@ describe("event ingest", () => {
     }));
     await new Promise((r) => setTimeout(r, 120));
     const after = (await (await api(`/api/runs/${runId}`)).json()) as any;
-    expect(after.status).toBe("completed");
-    expect(after.end_reason).toBe("completed");
+    expect(after.status).toBe("running");
+    expect(after.end_reason).toBeNull();
+    const events = (await (await api(`/api/runs/${runId}/events`)).json()) as any[];
+    expect(events.filter((e) => e.source === "transcript" && JSON.parse(e.payload).type === "turn_ended")).toHaveLength(1);
     ws.close();
   });
 
@@ -1772,7 +1739,7 @@ describe("event ingest", () => {
     ws.close();
   });
 
-  test("idle followup user jsonl then turn_ended completes without hook stop (Reload dropped synth)", async () => {
+  test("v1.1: idle followup user jsonl then turn_ended stays running (only composer idle / stop hook completes)", async () => {
     const { ws, api, runId } = await startBoundRun();
     ws.send(JSON.stringify(ev(runId, 1, "stop", { status: "completed" })));
     await new Promise((r) => setTimeout(r, 80));
@@ -1791,8 +1758,8 @@ describe("event ingest", () => {
     }));
     await new Promise((r) => setTimeout(r, 120));
     const after = (await (await api(`/api/runs/${runId}`)).json()) as any;
-    expect(after.status).toBe("completed");
-    expect(after.end_reason).toBe("completed");
+    expect(after.status).toBe("running");
+    expect(after.end_reason).toBeNull();
     ws.close();
   });
 
@@ -1805,7 +1772,7 @@ describe("event ingest", () => {
     return { type: "run.event", runId, source: "transcript", seq, ts: Date.now(), payload };
   }
 
-  test("r-6aa7207c: internal catalog does not reopen, and the same gen turn_ended success completes", async () => {
+  test("r-6aa7207c: internal catalog does not reopen; jsonl turn_ended success does not complete a stalled card", async () => {
     const { ws, api, runId } = await startBoundRun();
     const snap = async () => (await (await api(`/api/runs/${runId}`)).json()) as any;
     ws.send(JSON.stringify(ev(runId, 1, "beforeSubmitPrompt", {
@@ -1837,11 +1804,10 @@ describe("event ingest", () => {
 
     ws.send(JSON.stringify(transcriptEv(runId, 5, { type: "turn_ended", status: "success" })));
     await new Promise((r) => setTimeout(r, 120));
-    const done = await snap();
-    expect(done.status).toBe("completed");
-    expect(done.end_reason).toBe("completed");
-    expect(done.live_generation_id).toBeNull();
-    expect(JSON.parse(done.retired_generation_ids || "[]")).toContain(STALL_GEN);
+    const after = await snap();
+    expect(after.status).toBe("error");
+    expect(after.end_reason).toBe(STALL);
+    expect(after.live_generation_id).toBe(STALL_GEN);
     ws.close();
   });
 
@@ -1869,7 +1835,7 @@ describe("event ingest", () => {
     ws.close();
   });
 
-  test("resume stall does not retire live; a later BSP still ignores the old generation stop", async () => {
+  test("v1.1: resume stall keeps live; in-flight BSP reopens and rearms; the old generation stop still applies (audit only)", async () => {
     const next = "836ee87e-798d-45db-a766-c6dac22b0382";
     const { ws, api, runId } = await startBoundRun();
     const snap = async () => (await (await api(`/api/runs/${runId}`)).json()) as any;
@@ -1877,24 +1843,30 @@ describe("event ingest", () => {
       conversation_id: "cid-1", generation_id: STALL_GEN, prompt: "打完包了再通知我",
     })));
     await new Promise((r) => setTimeout(r, 80));
-    ws.send(JSON.stringify(transcriptEv(runId, 2, {
-      type: "turn_ended", status: "error", error: STALL,
+    ws.send(JSON.stringify(ev(runId, 2, "stop", {
+      status: "error", error: STALL, generation_id: STALL_GEN, conversation_id: "cid-1",
     })));
     await new Promise((r) => setTimeout(r, 80));
+    const stalled = await snap();
+    expect(stalled.status).toBe("error");
+    expect(stalled.live_generation_id).toBe(STALL_GEN);
+
+    // 读库没有 in flight：用户句 / BSP 都不复活。
+    composerInFlight(false);
     ws.send(JSON.stringify(transcriptEv(runId, 3, {
       role: "user",
       message: { content: [{ type: "text", text: "<user_query>\n打完包了再通知我\n</user_query>" }] },
     })));
     await new Promise((r) => setTimeout(r, 80));
-    const reopened = await snap();
-    expect(reopened.status).toBe("running");
-    expect(reopened.live_generation_id).toBe(STALL_GEN);
+    expect((await snap()).status).toBe("error");
 
+    composerInFlight(true);
     ws.send(JSON.stringify(ev(runId, 4, "beforeSubmitPrompt", {
       conversation_id: "cid-1", generation_id: next, prompt: "下一轮",
     })));
     await new Promise((r) => setTimeout(r, 80));
     const armed = await snap();
+    expect(armed.status).toBe("running");
     expect(armed.live_generation_id).toBe(next);
     expect(JSON.parse(armed.retired_generation_ids || "[]")).toContain(STALL_GEN);
 
@@ -1902,12 +1874,8 @@ describe("event ingest", () => {
       status: "completed", generation_id: STALL_GEN, conversation_id: "cid-1",
     })));
     await new Promise((r) => setTimeout(r, 80));
-    expect((await snap()).status).toBe("running");
-    ws.send(JSON.stringify(ev(runId, 6, "stop", {
-      status: "completed", generation_id: next, conversation_id: "cid-1",
-    })));
-    await new Promise((r) => setTimeout(r, 120));
     expect((await snap()).status).toBe("completed");
+    expect(auditCount(runId, "STOP_GEN_RETIRED")).toBe(1);
     ws.close();
   });
 

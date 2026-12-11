@@ -5,7 +5,7 @@ import { join } from "path";
 import { parseAttachmentIds } from "./blobs";
 import {
   composerBindAnchor, composerFeedWatches, cursorFromEmitted, HEADER_CREATED_SKEW_MS, matchComposer, pickLocalMachineId, planComposerTick,
-  readComposerHead, readComposerView, readHeaderCandidates, seedCursor,
+  readComposerHead, readComposerTurnInFlight, readComposerView, readHeaderCandidates, seedCursor,
   type ComposerCursor, type ComposerView,
 } from "./composerDb";
 import { ingestEvent } from "./ingest";
@@ -60,6 +60,18 @@ export function startComposerFeed(opts: {
       return null;
     }
   };
+
+  // reopen 只认读库 in flight：把本机 state.vscdb 的读法借给 RunService。
+  opts.runs.setComposerInFlightProbe((machineId, cid) => {
+    const localId = pickLocalMachineId(
+      opts.registry.listMachines(),
+      hostname(),
+      (id) => opts.registry.isMachineConnected(id),
+    );
+    if (!localId || localId !== machineId) return false;
+    const db = open();
+    return db ? readComposerTurnInFlight(db, cid) : false;
+  });
 
   const tick = () => {
     try {
@@ -174,6 +186,7 @@ export function startComposerFeed(opts: {
   return {
     stop() {
       clearInterval(timer);
+      opts.runs.setComposerInFlightProbe(null);
       try { cursor?.close(); } catch { /* already closed */ }
       cursor = null;
     },
