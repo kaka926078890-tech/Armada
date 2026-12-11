@@ -112,7 +112,8 @@ export type ColumnKey = "waiting" | "running" | "completed" | "cancelled" | "err
 const COLUMN_MAP: Record<string, ColumnKey> = {
   created: "waiting", queued: "waiting", dispatched: "waiting", binding: "waiting",
   running: "running", completed: "completed",
-  cancelled: "cancelled", aborted: "cancelled",
+  // aborted = Cursor 轮次收口形态，不是操作员点取消；进「已完成」以免续聊误显示「已取消」。
+  cancelled: "cancelled", aborted: "completed",
   error: "error", unknown: "error",
 };
 
@@ -372,7 +373,8 @@ export function runActivityTs(run: RunRow): number {
 
 /** 有未读消息（进行中/完成/异常，且上次打开早于最近活动） */
 export function isUnreadMessage(run: RunRow, readAt: number | undefined): boolean {
-  if (["cancelled", "aborted"].includes(run.status)) return false;
+  // 操作员取消不进未读；aborted 跟 completed 一样可提醒（列在「已完成」）。
+  if (run.status === "cancelled") return false;
   return readAt == null || runActivityTs(run) > readAt;
 }
 
@@ -399,8 +401,11 @@ export function cardChromeOf(
   readAt?: number,
 ): CardChrome {
   if (run.pending_ask) return "need";
-  if (run.status === "completed" && (readAt == null || runActivityTs(run as RunRow) > readAt)) return "done";
-  if (["error", "unknown", "aborted"].includes(run.status) && (readAt == null || runActivityTs(run as RunRow) > readAt)) {
+  if (
+    (run.status === "completed" || run.status === "aborted")
+    && (readAt == null || runActivityTs(run as RunRow) > readAt)
+  ) return "done";
+  if (["error", "unknown"].includes(run.status) && (readAt == null || runActivityTs(run as RunRow) > readAt)) {
     return "fail";
   }
   return "none";

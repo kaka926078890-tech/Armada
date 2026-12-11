@@ -33,8 +33,8 @@ describe("groupRuns", () => {
     const g = groupRuns(runs);
     expect(g.waiting.map((r) => r.id)).toEqual(["1", "2"]);
     expect(g.running.map((r) => r.id)).toEqual(["3"]);
-    expect(g.completed.map((r) => r.id)).toEqual(["4"]);
-    expect(g.cancelled.map((r) => r.id)).toEqual(["5", "6"]);
+    expect(g.completed.map((r) => r.id)).toEqual(["4", "6"]);
+    expect(g.cancelled.map((r) => r.id)).toEqual(["5"]);
     expect(g.error.map((r) => r.id)).toEqual(["7", "8"]);
   });
 });
@@ -277,7 +277,7 @@ describe("unread dots", () => {
     expect(cardChromeOf({ ...base, status: "completed", ended_at: 9 }, 9000)).toBe("none");
     expect(cardChromeOf({ ...base, status: "error", ended_at: 9 })).toBe("fail");
     expect(cardChromeOf({ ...base, status: "unknown", ended_at: 9 })).toBe("fail");
-    expect(cardChromeOf({ ...base, status: "aborted", ended_at: 9 })).toBe("fail");
+    expect(cardChromeOf({ ...base, status: "aborted", ended_at: 9 })).toBe("done");
     expect(cardChromeOf({ ...base, status: "error", ended_at: 9 }, 9000)).toBe("none");
     expect(cardChromeOf(base)).toBe("none");
     expect(cardChromeClass("need", false)).toContain("border-l-red-400");
@@ -300,8 +300,10 @@ describe("unread dots", () => {
     expect(columnHasAlert([fail], "error", { e1: 9000 })).toBe(false);
     expect(columnHasAlert([need], "running", { "r-1": 9000 })).toBe(true);
     const aborted = { ...base, id: "a1", status: "aborted", ended_at: 9 };
-    expect(columnHasAlert([aborted], "cancelled", {})).toBe(true);
-    expect(columnHasAlert([aborted], "cancelled", { a1: 9000 })).toBe(false);
+    // aborted 进「已完成」列；绿条未读不算列上红点。
+    expect(columnHasAlert([aborted], "completed", {})).toBe(false);
+    expect(columnHasAlert([aborted], "cancelled", {})).toBe(false);
+    expect(groupRuns([aborted]).completed.map((r) => r.id)).toEqual(["a1"]);
   });
 
   test("mark all read stamps unread terminal and ask rows, and leaves the map when nothing is unread", () => {

@@ -943,20 +943,26 @@ export function planComposerTick(
     }
     const stopForNewUser = newUserAt > 0;
     // v1.1：子代理不挡父收口；文案三分删除。只认 composerTurnInFlight。
+    // 新用户切轮时 closeGen 若已是未 lived 的 open uuid，会把续聊当场收成 aborted。
     if ((stopForNewUser || flushed) && !composerTurnInFlight(snap)) {
-      const hadText = snap.bubbles.slice(0, cut).some((b) => b.type === 2 && !!b.text.trim() && next.assistants.includes(b.id));
-      next.stopped = true;
       const closeGen = next.armedGen || priorGen;
-      emit({
-        source: "db",
-        hook: "stop",
-        conversationId: snap.cid,
-        payload: {
-          status: hadText ? "completed" : snap.status === "error" ? "error" : "aborted",
-          conversation_id: snap.cid,
-          ...(closeGen ? { generation_id: closeGen } : {}),
-        },
-      });
+      const openGen = (snap.generationId || "").trim();
+      const freshOpen = !!(openGen && closeGen === openGen && !next.livedGens.includes(openGen)
+        && (snap.status === "aborted" || snap.status === "error"));
+      if (!freshOpen) {
+        const hadText = snap.bubbles.slice(0, cut).some((b) => b.type === 2 && !!b.text.trim() && next.assistants.includes(b.id));
+        next.stopped = true;
+        emit({
+          source: "db",
+          hook: "stop",
+          conversationId: snap.cid,
+          payload: {
+            status: hadText ? "completed" : snap.status === "error" ? "error" : "aborted",
+            conversation_id: snap.cid,
+            ...(closeGen ? { generation_id: closeGen } : {}),
+          },
+        });
+      }
     }
   }
 
@@ -1216,34 +1222,41 @@ export function planComposerTick(
       });
     }
   }
-  // r-7d236cbc: mid-turn abort 留着 chatGenerationUUID，侧栏已 idle。
-  // v1.1：不再要求 livedGens；!composerTurnInFlight 即收。
+  // r-7d236cbc: mid-turn abort 留着 chatGenerationUUID，侧栏字段已是 aborted。
+  // 续聊刚写入的新 gen 常仍是 aborted 壳、尚未 generating：不得当拍 stop，
+  // 否则卡进「已取消」而 Cursor 还在开轮（r-02f61132）。
+  // livedGens = 本 feed 见过该 gen 为 generating；uuid 已空则不靠 lived。
   if (
     !next.stopped && next.sawGeneration
     && !composerTurnInFlight(snap)
     && (snap.status === "aborted" || snap.status === "error")
   ) {
     const gen = snap.generationId ?? next.generationId;
-    const owned = turnSlice(snap.bubbles, gen);
-    for (const b of owned.slice) flushText(b, gen);
-    const hadText = owned.slice.some((b) => b.type === 2 && !!b.text.trim() && !b.toolName && next.assistants.includes(b.id));
-    const stopStatus = hadText ? "completed"
-      : turnError || snap.status === "error" ? "error"
-      : "aborted";
-    if (!next.armedGen) next.armedGen = openReq || liveGenerationId || snap.lastGenerationId || null;
-    const closeGen = next.armedGen || gen;
-    next.stopped = true;
-    emit({
-      source: "db",
-      hook: "stop",
-      conversationId: snap.cid,
-      payload: {
-        status: stopStatus,
-        conversation_id: snap.cid,
-        ...(closeGen ? { generation_id: closeGen } : {}),
-        ...(stopStatus === "error" ? { error: "COMPOSER_ERROR" } : {}),
-      },
-    });
+    const g = gen?.trim() || "";
+    const uuidGone = !snap.generationId;
+    const lived = !!(g && next.livedGens.includes(g));
+    if (uuidGone || lived) {
+      const owned = turnSlice(snap.bubbles, gen);
+      for (const b of owned.slice) flushText(b, gen);
+      const hadText = owned.slice.some((b) => b.type === 2 && !!b.text.trim() && !b.toolName && next.assistants.includes(b.id));
+      const stopStatus = hadText ? "completed"
+        : turnError || snap.status === "error" ? "error"
+        : "aborted";
+      if (!next.armedGen) next.armedGen = openReq || liveGenerationId || snap.lastGenerationId || null;
+      const closeGen = next.armedGen || gen;
+      next.stopped = true;
+      emit({
+        source: "db",
+        hook: "stop",
+        conversationId: snap.cid,
+        payload: {
+          status: stopStatus,
+          conversation_id: snap.cid,
+          ...(closeGen ? { generation_id: closeGen } : {}),
+          ...(stopStatus === "error" ? { error: "COMPOSER_ERROR" } : {}),
+        },
+      });
+    }
   }
   // The follow-up was already closed before its /s:n row existed (r-7a755f88).
   // Emit that step once it arrives. A step of any other parent stays out.

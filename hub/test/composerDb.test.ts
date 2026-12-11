@@ -52,8 +52,8 @@ describe("composer table plan", () => {
       .toEqual(["gen-old", "gen-open"]);
   });
 
-  // v1.1: Cursor 视 aborted 为非 running；默认 snap status=aborted 时应收口。
-  test("an aborted turn with lingering uuid stops even if a tool row is still loading", () => {
+  // aborted 壳 + 未 lived 的 uuid：续聊刚开轮，不得当拍 stop（否则进「已取消」）。
+  test("an aborted turn with lingering uuid does not stop before the gen lived as generating", () => {
     const view = snap({
       cid: "cid-1",
       status: "aborted",
@@ -64,9 +64,10 @@ describe("composer table plan", () => {
       ],
     });
     const { events, cursor } = planComposerTick(view, [], emptyCursor());
-    expect(events.map((e) => e.hook)).toEqual(["beforeSubmitPrompt", "afterAgentThought", "preToolUse", "stop"]);
+    expect(events.map((e) => e.hook)).toEqual(["beforeSubmitPrompt", "afterAgentThought", "preToolUse"]);
+    expect(events.find((e) => e.hook === "stop")).toBeUndefined();
     expect(cursor.generationId).toBe("gen-1");
-    expect(cursor.stopped).toBe(true);
+    expect(cursor.stopped).toBe(false);
   });
 
   test("a generating turn with chatGenerationUUID does not stop while tools load", () => {
@@ -174,8 +175,8 @@ describe("composer table plan", () => {
   });
 
 
-  // v1.1: aborted = !inFlight；未见 generating 也收口（livedGens 只审计）。
-  test("aborted follow-up without lived work still stops when sidebar is idle", () => {
+  // 续聊 aborted 壳、未见 generating：不 stop（避免奇怪「已取消」）。
+  test("aborted follow-up without lived work does not stop on the new generation", () => {
     const gen = "14ab724d-26de-4413-8dcf-5e08ec454d26";
     const userId = "26b05d4d-bb5e-4c13-b4a1-aa5d540af54e";
     const first = planComposerTick(snap({
@@ -187,8 +188,8 @@ describe("composer table plan", () => {
       ],
     }), [], emptyCursor());
     expect(first.events.some((e) => e.hook === "beforeSubmitPrompt")).toBe(true);
-    expect(first.events.find((e) => e.hook === "stop")?.payload).toMatchObject({ status: "aborted", generation_id: gen });
-    expect(first.cursor.stopped).toBe(true);
+    expect(first.events.find((e) => e.hook === "stop")).toBeUndefined();
+    expect(first.cursor.stopped).toBe(false);
   });
 
   // Orphan loading after the gen lived as generating: sidebar idle → still close.

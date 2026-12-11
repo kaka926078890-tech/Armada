@@ -55,6 +55,7 @@ Armada 按 **面** 发版：扩展、桌面、iOS、Android 可以不同号。RE
 - 卡片执行态对齐 Cursor 小豆子：Cursor idle 时协议续写不再拖收口；纯通知 idle 可 stop；协议 Briefly inform BSP / 纯 notification / 单独 preToolUse 不 reopen，真写作（思考/回复）或操作员 BSP 才拉回。删除 `NO_ACTIVITY` 结卡与中台/手机看板「已无活动」。同操作员轮次 reopen 再完成不重复弹「任务完成」/APNs。详情保留协议句、折叠纯通知。见 `docs/superpowers/specs/2026-12-11-armada-cursor-status-parity-design.md`。
 - 思考/回复 reopen 终态卡时同步武装 live generation，避免随后 stop 变 `STOP_UNARMED`、卡永久「进行中」（`r-def80545`）。
 - v1.1 拆除旁路（见设计文档 §12）：删除 phantom/orphan/unstarted 静默扫；`QUEUE_DRAIN` / `BG_DRAIN` 不再挡住已匹配的 completed stop。
+- 续聊在 Cursor 仍为 aborted 壳、本 gen 未见 generating 时不再当拍 stop，避免误进「已取消」。看板 `aborted` 归「已完成」列（操作员取消仍是「已取消」）。
 - v1.1 拆除 3：父卡收口不再看 `childBusy` / `childStillBusy`；删除 `heldForContinuation` 文案三分、`abortHold`、以及 `toolStillRunning` / `livedGens` 对收口的否决。busy 只认 `composerTurnInFlight`；`aborted` 且非 in flight 当拍收口。
 - v1.1 拆除 4–6：终态卡在 composer feed **每拍**读到父 composer in flight 时回到 running（不单靠 BSP 时序）；删除 `reopen_activity` 武装、afterAgent* 复活、`reopenAfterResumeStall` 与文案白名单（上一条「思考/回复 reopen」作废）。`decideStop`：匹配 live / UNARMED / 无 live 初轮 apply；`STOP_GEN_RETIRED` / `STOP_GEN_MISMATCH` / `STOP_NO_GEN` 仍 ignore，避免迟到旧 gen 砍续聊；删 `STOP_SESSION_GEN`。
 - jsonl `turn_ended` 与 `sessionEnd`（含关窗）不再改卡、不再重放成 stop，详情时间线照常保留。
