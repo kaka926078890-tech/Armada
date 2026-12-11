@@ -1,14 +1,14 @@
 # Armada：卡片执行态与详情对齐 Cursor
 
 - 日期：2026-12-11
-- 状态：**v1 已落地（待 Grok 4.7 对照验收）** — 决策已锁定并合入 `origin/master`。
-- 权威对照：本机 `/Applications/Grok Build.app` workbench（`isComposerRunning` / `isComposerLive` / agent list `done|in_progress|needs_attention|error`）。
+- 状态：**实施基准 v1.1（拆除旁路）** — 产品决策锁定；代码按 §12 拆除清单落地，未拆完不得标完成。
+- 权威对照：本机 `/Applications/Grok Build.app` workbench（`isComposerRunning` / `isComposerLive` / agent list）。
 - 相关：
-  - `hub/src/composerDb.ts`（`composerTurnInFlight`、收口、`heldForContinuation`）
-  - `hub/src/runs.ts`（`tryArmLiveGeneration`、`reopenForOwnerGeneration`、`sweepSilentRunning`）
-  - `hub/web/src/boardState.ts`（「已无活动」）
-  - `hub/web/src/completionNotify.ts`、`desktop-core` / relay 完成通知
-  - [2026-09-04-armada-generation-ownership-design.md](../../../../docs/superpowers/specs/2026-09-04-armada-generation-ownership-design.md)
+  - `hub/src/composerDb.ts`（`composerTurnInFlight`、收口）
+  - `hub/src/runs.ts`、`hub/src/generationOwnership.ts`、`hub/src/ingest.ts`
+  - `hub/web/src/{boardState,completionNotify,chatView}.ts`
+  - `relay/src/notifyEdge.ts`
+  - [2026-09-04-armada-generation-ownership-design.md](../../../../docs/superpowers/specs/2026-09-04-armada-generation-ownership-design.md)（**将被本基准覆盖执行态部分**；ownership 降为审计）
 
 ---
 
@@ -16,18 +16,29 @@
 
 | 项 | 内容 |
 | --- | --- |
-| 问题 | 看板「运行中」跟 hub live/stop 与协议续写托底，不跟 Cursor 侧栏小豆子；Cursor 已 idle 时卡仍转十几秒到几十秒。另有 `NO_ACTIVITY` /「已无活动」等中台自造态。 |
-| 核心方案 | **卡片 busy/收口 = Cursor `isComposerRunning` / `isComposerLive` 等价条件。** idle 立即收口；Cursor 因 subagent/协议再 `generating` 时同卡 reopen。完成通知按「操作员这一轮第一次收口」；详情完整对照 Cursor，纯通知折叠。删除 `NO_ACTIVITY` 及「已无活动」展示。 |
-| 关键约束 | ① 不另造状态机与文案。② 一卡一条 `conversation_id`，彼此独立。③ 收口 p95 ≤ 读库 2 个周期（默认 ≤2s）；>3s 无协议托底算回归。④ Armada 取消 = 代停 Cursor，失败不先改卡。⑤ Windows 库内 `aborted` 按 Cursor UI：idle + 有结论 → `completed`。 |
-| 明确不做 | 用进程/侧栏 DOM 猜状态；保留 5 分钟 `NO_ACTIVITY` 结卡；为协议句故意拖延收口（`heldForContinuation` 在 Cursor 已 idle 时）；**idle 时用协议 Briefly inform BSP 把终态拉回 running**；每次 reopen 再灭都弹完成横幅 / APNs；把子 agent 摊成主卡假正文；推公司仓（除非点名）。 |
+| 问题 | 看板 busy/idle 仍被 generation 武装、`decideStop` 闸门、静默扫、协议/队列/子代理旁路左右；不是 Cursor 小豆子的薄映射。操作员要求：**完整按 Cursor，冗余/兜底/特殊逻辑都不应存在。** |
+| 核心方案 | **`runs.status` busy = 父 composer `composerTurnInFlight`（Cursor `isComposerRunning`∪blocking∪plan；applying 能读到则纳入）。idle → 立刻终态。** 详情原样映射对话。完成通知按操作员轮次去重。按 §12 **拆除**静默扫、QUEUE/BG_DRAIN、文案三分收口、为过闸而武装等旁路。 |
+| 关键约束 | ① 不另造状态机与文案。② 一卡一 `conversation_id`。③ 收口 p95 ≤ 读库 2 周期（默认 ≤2s）；>3s 无协议托底算回归。④ 取消 = 代停 Cursor，**失败不先改卡**。⑤ Windows 库内 `aborted`+正文 → `completed`（跟 UI done）。⑥ generation / `STOP_*` **只审计，不否决已读到的 idle**。 |
+| 明确不做 | 进程/DOM 猜状态；任何静默时长结卡（含 `NO_ACTIVITY`、phantom/orphan/unstarted）；为协议句拖延收口；idle 时用协议 BSP 拉回 running；为 `STOP_UNARMED` 再叠「reopen 武装」补丁；子代理挡住父卡收口；关窗映射成 completed；推公司仓（除非点名）。 |
 
 **备选（不选）：**
 
 | 方案 | 为什么不选 |
 | --- | --- |
-| 继续 `heldForContinuation` 拖到协议句写完 | 与「跟随小豆子」冲突；已实测 Cursor idle 而卡仍转 ~46s |
-| idle 也武装纯/`Briefly inform` 协议 gen 并等其 stop | 同上；应 idle 收口，真又 generating 再 reopen |
-| 保留 `NO_ACTIVITY` 作极端兜底 | 操作员明确要求删掉；正常路径只信读库 |
+| 在 ownership / STOP_UNARMED 上继续打补丁（如 reopen 再武装） | 伺候旧闸门，不是跟小豆子；会再堆特殊路径 |
+| 保留 QUEUE_DRAIN / BG_DRAIN「等队列/子代理」 | 玻璃侧栏不因 queue/后台 shell 钉 busy；父卡只看父 composer |
+| 保留 5 分钟静默扫作兜底 | 操作员明确禁止；读库挂了就暴露健康问题 |
+
+**目标形态：**
+
+```mermaid
+flowchart LR
+  A[读库父 composer] --> B{composerTurnInFlight?}
+  B -->|是| C["runs.status = running"]
+  B -->|否| D[按有无结论写 completed / aborted / error]
+  E[详情] --> F[事件原样：思考/工具/回复]
+  G["generation / STOP_*"] --> H[只审计 不否决]
+```
 
 ---
 
@@ -35,30 +46,32 @@
 
 | # | 原始诉求 | 设计映射 |
 | --- | --- | --- |
-| R1 | 卡片运行结束跟随 Cursor 执行状态 | busy = `composerTurnInFlight` / Cursor `isComposerRunning`∪blocking∪plan；灭则 stop |
-| R2 | Cursor 停了又因 subagent 等再跑，卡也跟随 | 终态仅在**真写作活动**（`afterAgentThought` / `afterAgentResponse`）或**操作员 BSP** 时 → `reopenForOwnerGeneration`；**协议 Briefly inform BSP / 纯 notification / 单独 preToolUse 不 reopen**（避免 shell-notify 与退役 gen 二次完成） |
-| R3 | 详情完整对照 Cursor | 主对话+思考+工具；纯 `system_notification` 折叠；协议句进时间线；subagent 可展开 |
-| R4 | 完成要通知；reopen 与弹窗不冲突 | 操作员轮次首次收口通知一次；同轮 reopen 再灭不重复 |
-| R5 | 不另造状态机/文案 | 去掉「已无活动」、`NO_ACTIVITY` 结卡文案；薄映射 Cursor |
-| R6 | 多任务独立 | 一卡一 cid；他窗 generating 不拖本卡 |
-| R7 | Windows `aborted` 按 Cursor 逻辑 | 见 §5；有结论的 idle → `completed` |
+| R1 | 卡片运行结束跟随 Cursor | busy = `composerTurnInFlight`；灭则 stop |
+| R2 | Cursor 停了又跑，卡也跟随 | **仅当本拍读到父 composer 又 in flight** 才 `running`；不靠协议/通知文案白名单，不为过闸而武装 |
+| R3 | 详情完整对照 Cursor | 主对话+思考+工具；纯 notification 折叠；协议句进时间线；subagent 可展开 |
+| R4 | 完成要通知；reopen 不重复吵 | 操作员轮次首次 completed 通知一次 |
+| R5 | 不另造状态机/文案 | 删静默文案与全部静默结卡；薄映射 |
+| R6 | 多任务独立 | 一卡一 cid |
+| R7 | Windows `aborted` 按 Cursor | idle + 有结论 → `completed` |
+| R8 | **完整按 Cursor；拆冗余/兜底/特殊逻辑** | 见 §12 拆除清单；ownership 不否决 idle |
 
-决策记录（grill 锁定）：
+决策记录（grill + 后续锁定）：
 
 | 题 | 结论 |
 | --- | --- |
 | Q1 执行态 | 跟随小豆子 |
-| Q2 弹窗 | 完成应通知；reopen 不重复吵 |
+| Q2 弹窗 | 完成应通知；同轮不重复 |
 | Q3 详情 | 通知折叠；协议句进线；subagent 子线程 |
-| Q4 状态文案 | 完全跟随 Cursor，不另造 |
-| Q5 多卡 | 彼此独立（与 Cursor 多任务一致） |
-| Q6 通知次数 | 操作员轮次首次收口一次（建议 B） |
-| Q7 看板列 | 薄映射；删「已无活动」 |
-| Q8 取消 | 代停 Cursor（建议 A）；本 v1 若代停未就绪则保持现状并在风险登记，不扩大「先改卡」 |
-| Q9 延迟 | ≤2s 目标；>3s bug |
-| Q10 Windows aborted | 查 Cursor 源码：UI done ≠ 库字段 aborted |
+| Q4 状态文案 | 完全跟随 Cursor |
+| Q5 多卡 | 彼此独立 |
+| Q6 通知次数 | 操作员轮次首次一次 |
+| Q7 看板列 | 薄映射；无「已无活动」 |
+| Q8 取消 | 代停 Cursor；失败不先改卡 |
+| Q9 延迟 | ≤2s；>3s bug |
+| Q10 Windows aborted | UI done ≠ 库字段 aborted |
 | Q11 详情密度 | 按建议 |
-| Q12 兜底清扫 | **删掉** `NO_ACTIVITY` |
+| Q12 兜底清扫 | **全部删掉**（含 NO_ACTIVITY 亲戚） |
+| Q13 旁路 | **不保留**「为旧闸门服务」的特殊逻辑；拆到只剩薄映射 |
 
 ---
 
@@ -66,31 +79,22 @@
 
 | 类别 | 内容 |
 | --- | --- |
-| 可复用 | `composerTurnInFlight`（已对齐 glass：`generating` / Ask / plan）；`reopenForOwnerGeneration`；`isNotificationOnlyPrompt`（纯通知不武装）；`completionNotify` / relay edge；详情气泡管线 |
-| 需改 | `heldForContinuation` 在 Cursor idle 时仍挡 stop；带 `user_query` 的协议 BSP 在 idle 前 rearm 拖 live；`sweepSilentRunning` → `NO_ACTIVITY`；`boardState`「已无活动」；完成通知对 reopen 再 completed 的去重；详情对纯 notification 的折叠 |
-| 有害 / 删除 | `SWEEP_NO_ACTIVITY` 及依赖它的「找回 liveUnseen」测试叙事中的结卡路径；看板 `CARD_IDLE_AFTER_MS` 文案 |
-
-代码锚点：
-
-| 位置 | 今天 | 目标 |
-| --- | --- | --- |
-| `hub/src/composerDb.ts` `heldForContinuation` | 协议续写不 stop | Cursor **idle** 时必须可 stop；仅当 `composerTurnInFlight` 仍真时才继续等 |
-| `hub/src/runs.ts` `tryArmLiveGeneration` | 纯通知已 skip；`NOTIF+user_query` 仍 rearm | 不改变「Cursor 真 generating 时武装」；收口以 idle 为准，不靠拖 live |
-| `hub/src/runs.ts` `sweepSilentRunning` | 5min → `unknown`/`NO_ACTIVITY` | **删除**该结卡路径 |
-| `hub/web/src/boardState.ts` | running + 1min 无事件 →「已无活动」 | 删除该展示；running 只显示计时 |
-| `hub/web/src/completionNotify.ts` | 每次 completed 可通知 | 同卡同「操作员轮次」只通知一次；reopen 再完成跳过 |
-| `hub/web/src/chatView.ts` 等 | 纯通知可能进主线 | 折叠；协议句保留 |
+| 可复用 | `composerTurnInFlight`（generating / Ask / plan）；读库 feed；详情/通知去重管线 |
+| 已删（v1） | `sweepSilentRunning` / `NO_ACTIVITY` 写入；看板「已无活动」；手机时钟「已无活动」 |
+| **仍有害（v1.1 拆）** | 见 §12：phantom/orphan/unstarted 静默扫；`QUEUE_DRAIN`/`BG_DRAIN`；`childBusy`；`heldForContinuation` 文案三分；`decideStop` 否决 idle；reopen 文案白名单与 reopen 武装；jsonl/`sessionEnd` 改卡；取消先改卡 等 |
+| 规格冲突 | 2026-09-04 ownership 把忙闲定义成「live gen 对得上才收口」；**本基准覆盖执行态**：idle 直达终态，gen 表只审计 |
 
 ---
 
 ## 3. 设计原则
 
-1. **单一真相**：执行态只信 Cursor composer（读库字段与 `composerTurnInFlight`），不信中台事件静默时长。
-2. **idle 优先于协议礼貌**：小豆子灭了就收口；协议/subagent 再亮再 reopen。
-3. **通知跟轮次不跟每一次 stop**：避免「完成→再跑→再完成」双横幅。
-4. **详情保真**：能在 Cursor 对话里看到的操作员相关内容，详情要能对上；系统纯通知不抢主线。
-5. **可验证**：每个必须做都有测试或对照验收项（见 §8、§10）。
-6. **指标**：读库默认 1s 一轮；收口相对 Cursor idle 的延迟 p95 ≤ 2s，回归阈值 >3s。
+1. **单一真相**：执行态只信父 composer `composerTurnInFlight`（及可读到的 applying）。
+2. **idle 立刻收口**：小豆子灭了就终态；禁止静默时长、队列、子代理、文案分支拖延。
+3. **再亮再跟**：只有读到又 in flight 才回到 `running`；不靠 hook 文案猜。
+4. **闸门降级为审计**：`decideArm` / `decideStop` / live / retired **不得**把已确认的 idle stop 丢掉。
+5. **详情保真**：Cursor 对话里能看见的，详情能对上；纯系统通知不抢主线。
+6. **通知跟轮次**：同操作员轮次完成横幅 / APNs 一次。
+7. **可验证**：§12 每项拆除都有测试或「代码不存在」验收。
 
 ---
 
@@ -100,50 +104,53 @@
 
 | Cursor 侧 | Armada `runs.status` | 看板 |
 | --- | --- | --- |
-| `generating` / codeblock applying / blocking Ask / pending plan | `running`（Ask/计划时可带 `pending_ask`） | 运行中（可附待处理） |
-| idle 且本轮有助手结论（含 Windows 库内 `aborted`+正文） | `completed` | 完成 |
-| idle 且用户中止、无结论 | `aborted` | 中止 |
-| idle 且 error | `error` | 错误 |
-| 操作员代停成功后 Cursor aborted | `aborted`（或现网 `cancelled` 仅当代停契约已如此；v1 不新造文案） | 跟 stop 载荷 |
+| `generating` / applying / blocking Ask / pending plan | `running`（可带 `pending_ask`） | 运行中 |
+| idle + 有助手结论（含 Windows `aborted`+正文） | `completed` | 完成 |
+| idle + 用户中止、无结论 | `aborted` | 中止（列展示可并入「已取消」五列，不另造 end_reason） |
+| idle + error | `error` | 错误 |
+| 代停成功且 Cursor 已 aborted | 跟 stop 载荷 | 跟 stop |
 
-**删除**：`end_reason = NO_ACTIVITY` 的写入；看板「已无活动」字符串。
+**禁止写入：** `NO_ACTIVITY`、`FOLLOWUP_NOT_STARTED`（静默猜）、`STOP_PHANTOM_REARM` / `STOP_ORPHAN_RUNNING` 结卡路径。
 
 ### 4.2 完成通知去重
 
-| 字段/手段 | 约定 |
+| 约定 | 说明 |
 | --- | --- |
-| 触发 | `run.completed`（或现网等价 completed 边）且本操作员轮次尚未通知 |
-| 操作员轮次 | 自最近一次 **操作员** 派发/续聊（`operatorAlertPrompt` 非空的 followup/start）起，到第一次完成通知 |
-| reopen 后再 completed | **不**再发完成横幅 / APNs「任务完成」 |
-| 新操作员续聊 | 新轮次，允许再通知 |
+| 触发 | 本操作员轮次第一次 `completed` |
+| 轮次键 | `alert_prompt + prompt`（操作员句） |
+| reopen→running→再 completed | 同键不二次横幅 / APNs |
+| 新操作员续聊 | 键变 → 允许再通知 |
 
-实现落点（v1 已定）：
-
-- 桌面：`completionNotify` 用 `alert_prompt+prompt` 闩住同轮 `completed`；reopen→`running` **不清**闩。
-- 手机 APNs：`relay/notifyEdges` 镜像同一闩（`notified_status` + `notified_prompt_key`）；reopen→`running` 保留 `completed` 闩；仅操作员键变化才允许再推。
+落点：桌面 `completionNotify`；relay `notified_status` + `notified_prompt_key`。
 
 ### 4.3 详情
 
 | 内容 | 契约 |
 | --- | --- |
-| 用户 / 助手 / 思考 / 工具 | 必须出现，与 Cursor 同序同义 |
-| 纯 `<system_notification>` 无 `<user_query>` | 折叠或不进主气泡流（与现 `chatView` 空串策略对齐并统一） |
+| 用户 / 助手 / 思考 / 工具 | 与 Cursor 同序同义 |
+| 纯 `<system_notification>` 无 `<user_query>` | 折叠 |
 | 通知 + 协议 `<user_query>` | 进时间线 |
-| subagent | 子线程可展开；不把子正文伪造成主卡唯一回复 |
+| subagent | 可展开；不伪造成主回复 |
+| 卡仍 busy | 详情须可见「仍在执行」（转圈 / 生成中一行），与小豆子同灭 |
 
-### 4.4 兼容
+### 4.4 generation 字段（降级）
+
+| 字段 | v1.1 角色 |
+| --- | --- |
+| `live_generation_id` / `retired_generation_ids` | 可选审计与派发相关；**不决定**能否从 idle 收口 |
+| `STOP_*` 审计码 | 可保留日志；`onStopEvent` 在 composer idle 证据下必须能落终态 |
+
+### 4.5 兼容
 
 | 项 | 策略 |
 | --- | --- |
-| 已 `NO_ACTIVITY` 的历史卡 | 只读展示保留旧 `end_reason` 字符串映射可删文案；新写入不再产生 |
-| 扩展版本 | 本变中台为主；`REQUIRED_EXTENSION_VERSION` 不升除非扩展必改 |
-| 公司仓 | 默认不推；点名再推 |
+| 历史 `NO_ACTIVITY` | 中台不展示；手机旧映射文案删除 |
+| 扩展号 | 中台为主；能不升则不升 |
+| 公司仓 | 默认不推 |
 
 ---
 
-## 5. Cursor 源码对照（Q10）
-
-摘自本机 Grok Build `workbench.desktop.main.js` / `workbench.glass.main.js`：
+## 5. Cursor 源码对照
 
 ```text
 isComposerRunning(e):
@@ -153,17 +160,15 @@ isComposerRunning(e):
 isComposerLive(e,t):
   isComposerRunning(t) OR t.data.hasBlockingPendingActions === true
 
-status === "aborted" → 若干「是否在跑」辅助函数直接 false
-
-agent list: blocking/plan → needs_attention；否则偏 done
+status === "aborted" → 若干「是否在跑」辅助直接 false
 后台纯 shell 默认不把列表钉在 in_progress
 ```
 
-**推论（实施必须遵守）：**
+**推论：**
 
-1. 卡 busy 条件 = Armada 已有 `composerTurnInFlight`（generating / blocking / plan），并确认 applying 若读库能拿到则纳入；拿不到则 v1 以 status+blocking+plan 为准，在风险登记。
-2. Windows 正常结束常见 `status=aborted` + 有正文：侧栏 idle → 卡应 `completed`（现网 composerDb「有正文则 completed」与 Cursor UI done 一致，保留）。
-3. 不得把「库内 aborted」单独展示成失败，除非无结论或明确 error。
+1. Armada busy = `composerTurnInFlight`；applying 读得到则纳入，否则登记风险，**禁止**另加启发式。
+2. Windows `aborted`+正文 → `completed`。
+3. 父卡不因开着的子代理 / queueItems 保持 running。
 
 ---
 
@@ -176,34 +181,30 @@ sequenceDiagram
   participant H as hub runs
   participant B as 看板/通知
 
-  C->>F: tick status=generating
-  F->>H: BSP / tools / text
+  C->>F: tick in flight
+  F->>H: 事件入库
   H->>B: running
 
-  C->>F: tick idle (非 generating, 无 blocking/plan)
+  C->>F: tick idle
   F->>H: stop(completed|aborted|error)
-  H->>B: 终态；若本轮首次 completed → 通知一次
+  Note over H: 不经 QUEUE/BG/文案闸否决
+  H->>B: 终态；同轮首次 completed → 通知
 
-  Note over C,H: 协议/subagent 再次 generating
-  C->>F: 新 BSP / generating
-  F->>H: reopen + arm
-  H->>B: 再 running（不二次完成横幅直到…本轮规则）
-  C->>F: 再 idle
-  F->>H: stop
-  H->>B: 终态；跳过重复完成通知
+  C->>F: 再次 in flight
+  F->>H: 本拍读到 in flight → running
+  H->>B: 再 running（不清完成闩）
 ```
 
 **失败路径：**
 
 | 失败 | 行为 |
 | --- | --- |
-| 读库锁/半帧 | 下周期重试；不写 `NO_ACTIVITY` |
-| stop 带错 gen | 现网 `decideStop`；不得为对齐而放宽 `STOP_GEN_RETIRED` 乱收口 |
-| 代停 Cursor 失败 | 卡保持原状；审计失败原因（v1 范围见风险） |
+| 读库锁/半帧 | 下周期重试；不静默结卡 |
+| 代停失败 | 卡保持原状 |
+| 读库长期不可用 | 可一直 running；靠机器/扩展健康暴露 |
 
-**降级：** 无。删除 `NO_ACTIVITY` 后，读库长期不可用则卡可一直 running — 接受并靠扩展/机器健康暴露，不靠静默猜停。
-
-**回滚：** `git revert` 本变；overlay 回上一包。
+**降级：** 无静默猜停。  
+**回滚：** `git revert`；overlay 回上一包。
 
 ---
 
@@ -211,44 +212,47 @@ sequenceDiagram
 
 | 威胁 | 缓解 |
 | --- | --- |
-| 过早 completed 导致操作员以为结束、Cursor 仍在改文件 | idle 条件含 Ask/plan/blocking；generating 中不收口 |
-| 重复完成推送骚扰 | 轮次去重 |
-| 误把他人窗 composer 算进本卡 | 严格 cid 绑定 |
-| 边界外：Cursor 改 glass 语义 | 验收对照本机 workbench；升级 Cursor 后重跑对照测试 |
-
-审计：保留 `GEN_ARMED` / `GEN_ARMED_SKIP` / stop 相关；新增或复用 `NOTIFY_COMPLETED`（若走 hub）。
+| 过早 completed | busy 含 Ask/plan/blocking（及 applying） |
+| 重复完成推送 | 轮次去重 |
+| 串窗 | cid 绑定 |
+| 边界：Cursor 改 glass | 对照本机 workbench 重验 |
 
 ---
 
 ## 8. 实施路线图
 
-### Phase v1（本变，必须）
+### Phase v1（已合入，部分旁路仍在）
 
-| 项 | 验收 |
-| --- | --- |
-| Cursor idle → 合成 stop，去掉 idle 下的 `heldForContinuation` 硬挡 | 单测：结论已出 + 协议气泡已在 + status 非 generating → 出 stop；侧栏等价 idle |
-| 再 generating → reopen | 单测：completed 后 BSP/generating → running |
-| 删除 `sweepSilentRunning` 的 `NO_ACTIVITY` 结卡 | 单测删除或改为「不再结卡」；代码无 `NO_ACTIVITY` 写入 |
-| 删除看板「已无活动」 | `boardState` 测试更新 |
-| 完成通知去重 | `completionNotify` / hub 测：reopen 再 completed 不二次 |
-| 详情纯通知折叠 | `chatView` 测 |
-| CHANGELOG Unreleased | 有修复说明 |
-| 测试绿 + push `origin/master` + overlay | 包装 bun 含改动 |
+idle 收口初版、删 `NO_ACTIVITY`/「已无活动」、通知去重、详情协议句。**未完成「完整按 Cursor」。**
 
-### Phase v1.5（触发：代停未对齐或 applying 读不到）
+### Phase v1.1（本拆除变，必须）
 
-| 触发 | 做 |
-| --- | --- |
-| 操作员取消仍先改卡 | 扩展代停 Cursor 后再跟 stop |
-| 读库无 codeBlock applying | 若回归发现 applying 期间小豆子亮而卡灭，补字段 |
+按 §12 顺序拆除。每步验收：相关单测改绿或改为「路径不存在」；手工/Grok 对照无 Critical 自造态回归。
 
-### Phase v2（触发：产品要列表态 `needs_attention` 独立列）
+| 序 | 步骤 | 验收 |
+| --- | --- | --- |
+| 1 | 删三条静默扫（phantom / orphan / unstarted） | 代码无 `STOP_PHANTOM_REARM` / `STOP_ORPHAN_RUNNING` / 静默 `FOLLOWUP_NOT_STARTED`；单测更新 |
+| 2 | composer idle 合成 stop **直达终态**（`decideStop` 不再因 QUEUE/BG/UNARMED 等丢掉 idle 收口） | idle 后卡必终态；单测覆盖原 QUEUE/BG 场景改为「立刻 completed」 |
+| 3 | 拆 `childBusy`、`heldForContinuation` 文案三分；收口只认 `composerTurnInFlight` | 协议/通知/操作员气泡不再单独决定能不能 stop |
+| 4 | reopen **只认 in flight**；去掉 reopen 武装与协议文案白名单 | 无 `reopen_activity` 武装；终态→running 仅当读库 in flight |
+| 5 | jsonl `turn_ended` / `sessionEnd` **不改卡**（详情可留） | 关窗≠ completed；无第二条收口通道 |
+| 6 | 取消不先改卡；详情 busy 可见（转圈/生成中） | 代停失败卡仍原状；running 详情可见执行中 |
+| 7 | CHANGELOG + 测绿 + `origin/master` + overlay | 7380 为包装 bun |
+
+### Phase v1.5
 
 | 触发 | 做 |
 | --- | --- |
-| 看板要显式「待 Ask/计划」列 | 与 Cursor agent list 四态对齐，仍不另造文案 |
+| applying 读不到导致亮豆灭卡 | 补读库字段 |
+| 代停链路未齐 | 扩展代停后再跟 stop |
 
-**上线 gate（v1）：** 单测绿；设计验收清单勾完；Grok 4.7 subagent 对照本文无 Critical 偏离；overlay 后 7380 为包装 bun。
+### Phase v2
+
+| 触发 | 做 |
+| --- | --- |
+| 产品要独立「待 Ask/计划」列 | 对齐 agent list，仍不另造文案 |
+
+**上线 gate（v1.1）：** §12 A/B 项清零或标注「仅审计」；单测绿；Grok 对照无 Critical 旁路；overlay 验证。
 
 ---
 
@@ -256,30 +260,32 @@ sequenceDiagram
 
 | 风险 | 影响 | 应对 | 状态 |
 | --- | --- | --- | --- |
-| idle 收口后桌面弹完成，协议又立刻 reopen | 横幅与再亮并存感 | 通知去重 + reopen 合法 | 开放-实施中 |
-| 删除 `NO_ACTIVITY` 后卡永转（扩展挂死） | 操作员无自动收口 | 机器/扩展健康；不恢复静默猜停 | 接受 |
-| 代停未做完 | Q8 部分未满 | v1.5；风险登记 | 未决-v1.5 |
-| applying 未进读库 | 短暂状态偏离 | v1.5 | 未决 |
+| 拆 QUEUE_DRAIN 后续发未注入就 completed | 操作员以为结束 | 出站失败走 outbound 状态/回填，**不**挡父卡 idle | 拆除时验收 |
+| 拆 BG_DRAIN 后父卡先完成、子代理仍跑 | 详情仍可见子线程 | 接受；与 Cursor 列表一致 | 接受 |
+| 删静默扫后扩展挂死永转 | 无自动收口 | 机器/扩展健康；不恢复静默扫 | 接受 |
+| applying 未进读库 | 短暂偏离 | v1.5 | 未决 |
+| 2026-09-04 ownership 文档仍写 gen 闸门 | 两套规格 | 本基准覆盖执行态；ownership 文档标注降级 | 拆除时改注 |
 | 阻塞项 | 无 | — | 无 |
 
 ---
 
 ## 10. 评审检查清单
 
-- [x] 固定章节骨架覆盖
-- [x] MVP/v1/v1.5+ 切分
-- [x] 非目标、风险、阻塞、验收
-- [x] 跨面：中台为主；扩展不升号则同号 overlay；公司仓不默认推
+- [x] 固定章节骨架
+- [x] v1 / v1.1 / v1.5+ 切分
+- [x] 非目标、风险、拆除清单、验收
+- [x] 跨面：中台为主；公司仓不默认推
 - [x] 修订记录
+- [ ] §12 A/B 代码清零（落地后勾）
 
-**落地验收（Grok 4.7 对照）：**
+**验收（Grok / 人工）：**
 
-1. 规范条文 ↔ 代码/测试一一有据  
-2. 无残留 `NO_ACTIVITY` 写入与「已无活动」展示  
-3. idle + 协议气泡不得再挡 stop  
-4. reopen 与通知去重符合 §4.2  
-5. 详情折叠策略符合 §4.3  
-6. 指出任何「自造状态机」回归  
+1. 条文 ↔ 代码有据  
+2. 无静默结卡、无「已无活动」  
+3. idle 不被 QUEUE/BG/文案/STOP_UNARMED 留住  
+4. reopen 不靠武装补丁  
+5. 详情保真 + busy 可见  
+6. 指出任何自造状态机回归  
 
 ---
 
@@ -287,6 +293,71 @@ sequenceDiagram
 
 | 日期 | 变更 |
 | --- | --- |
-| 2026-12-11 | 初稿：grill 锁定 R1–R7 / Q1–Q12；标为实施基准 v1 |
-| 2026-12-11 | v1 落地：idle 收口、协议可 reopen、删 NO_ACTIVITY/已无活动、完成通知去重、详情协议句可见 |
-| 2026-12-11 | Critical 修订：协议 BSP 不 reopen（真活动才拉回）；纯通知 idle 可 stop；relay APNs 同轮去重；iOS/Android 删「已无活动」 |
+| 2026-12-11 | 初稿；v1 落地；Critical 修订（协议 BSP / 通知 / APNs / 手机文案） |
+| 2026-12-11 | **v1.1 拆除基准**：锁定「完整按 Cursor、拆冗余兜底特殊逻辑」；新增 §12 拆除清单与实施序；R2/R8 与 ownership 降级；明确不做 reopen 武装补丁 |
+
+---
+
+## 12. 拆除基准（v1.1）
+
+原则：下列各项凡改 `runs.status` 或挡住 idle 收口的，按表处理。路径以拆除当日代码为准。
+
+### 12.A 必须拆除
+
+| 项 | 位置（约） | 问题 | 动作 |
+| --- | --- | --- | --- |
+| `sweepPhantomRearm` / `STOP_PHANTOM_REARM` / `SILENT_RUNNING_MS` | `runs.ts` | 5min 无事件猜 completed | **删除** |
+| `hasOpenToolUse` | `runs.ts` | 静默扫配套死代码 | **删除** |
+| `sweepOrphanRunning` / `STOP_ORPHAN_RUNNING` | `runs.ts` | live 空 + jsonl 形状直接 completed | **删除** |
+| `sweepUnstartedFollowups` 静默 → `FOLLOWUP_NOT_STARTED` | `runs.ts` | 30s 无事件猜没开轮 | **删除**该改执行态路径（注入失败走派发回执，不静默改 status） |
+| `QUEUE_DRAIN` + 120s 重放 | `decideStop` / `outboundClaim` / `writeDeferredStop` | 队列挡住已 idle 的 stop | **删除**忽略与时钟兜底 |
+| `BG_DRAIN` + 120s | `decideStop` / 子 jsonl latch | 子代理挡住父卡 stop | **删除** |
+| `childStillBusy` / `childBusy` | `composerDb.ts` | 父收口绑子 composer | **删除**闸 |
+| `heldForContinuation` + 协议/通知/操作员三分 | `composerDb.ts` | 文案决定能不能 stop | **收窄**为：`composerTurnInFlight` 为真则不 stop；删 continuation/noteOnly 分支 |
+| `abortHold` | `composerDb.ts` | idle 后故意晚一拍 | **删除** |
+| `livedGens` 挡 aborted 收口 | `composerDb.ts` | 未见 generating 永不收 | **收窄**：`!inFlight` 即收；lived 只审计 |
+| `toolStillRunning` 挡 settled | `composerDb.ts` | 工具未完成挡收口 | **删除**对收口的否决 |
+| uuid 空仍提前 return | `composerDb.ts` | idle 不发 stop | **删除** |
+| `reopenForOwnerGeneration` 文案白名单 | `runs.ts` | 不读 in flight | **收窄**：仅本拍 `composerTurnInFlight` |
+| `reopen_activity` 武装 | `runs.ts` | 为避免 STOP_UNARMED 而武装 | **删除**；根因在拆 decideStop 否决 |
+| `reopenAfterResumeStall` | `runs.ts` | 空转后用户句复活 | **删除** |
+| 取消先改卡 | `runs.ts` `onCancelRequested` | 豆还亮卡已终态 | **收窄**：只发代停；等 Cursor idle/aborted |
+| plan `askQuestion` 直接 `running` | `runs.ts` | 不读 pending plan 字段 | **收窄**：pending_ask 只展示；busy 跟 in flight |
+
+### 12.B 应简化（ownership → 审计）
+
+| 项 | 位置 | 动作 |
+| --- | --- | --- |
+| `decideStop` 对 idle 的 ignore（`STOP_UNARMED` / `STOP_GEN_*` / `STOP_NO_GEN*` 等） | `generationOwnership.ts` | **收窄**：composer idle 合成 stop **必 apply**；cid 串台可 ignore；其余码可审计 |
+| `STOP_SESSION_GEN` / `liveTurnSettled` | 同上 | **删除**「有过正文就放行别 gen」 |
+| `liveUnseen` 夺回 | `decideArm` / `runs.ts` | **删除** |
+| `notification_only` / preToolUse 武装 | `tryArmLiveGeneration` | 武装机降级后删除或不再影响 status |
+| hub `randomUUID` 当 Mac live | `attachHubGeneration` | Mac 执行态不依赖 |
+| 合成 stop 改写 gen 喂闸门 | `composerDb.ts` | 不再为过闸挑 id |
+| jsonl `turn_ended` 改卡 | `ingest.ts` | **不改卡**；详情可留 |
+| `sessionEnd` → completed（含关窗） | `stopFromCursorSessionEnd` / replay | **收窄**：不把关窗当任务完成；不二次收口通道 |
+| 扩展 `generationStamp` 同表 | `extension/` | 与 hub 同步收成 idle 即停 |
+| `composerTurnInFlight` 缺 applying | `composerDb.ts` | **保留函数**；补字段前写风险，不加平行启发式 |
+
+### 12.C 可暂留（与 busy 无关）
+
+`DISPATCH_TIMEOUT` / `BIND_TIMEOUT`、读库轮询、cid 归属、SSE、机器离线、出站认领文案、ChatGPT 产品线、窗口选闲给派发。  
+**约束：** 不得再推断「running 该不该结束」。
+
+### 12.D 详情 / 通知
+
+| 保留 | 收窄 / 删 |
+| --- | --- |
+| 纯通知折叠、协议进线、同轮通知去重、协议不切操作员轮 | `applyCursorGenerations` 少改中间代结构；手机历史 `NO_ACTIVITY` 文案删除 |
+| 详情 busy 可见（v1.1 序 6） | 与小豆子同灭 |
+
+### 12.E 已对齐、不必再拆
+
+- 无 `sweepSilentRunning` / 无新 `NO_ACTIVITY` 写入  
+- 中台看板无「已无活动」  
+- 完成横幅 / APNs 同轮去重（不写 status）  
+
+### 12.F 拆除顺序（绑定 §8）
+
+1 → 2 → 3 → 4 → 5 → 6 → 7（测绿 push overlay）。  
+禁止在拆除完成前再增加「为旧闸门服务」的特殊补丁。
