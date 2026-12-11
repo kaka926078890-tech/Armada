@@ -104,6 +104,7 @@ function followupRejectText(reason: string): string {
   if (reason.startsWith("MENTION_CLICK")) return "续聊没有发出去。文件没有挂上，这一轮没有提交。";
   if (reason === "CDP_CALL_TIMEOUT" || reason === "CDP_NOT_READY") return "续聊没有发出去。注入没有完成，这一轮没有提交。";
   if (reason === "FOLLOWUP_NOT_STARTED") return "续聊没有发出去。Cursor 没有开始这一轮，没有提交。";
+  if (reason === "FOLLOWUP_COMPOSER_UNCONFIRMED") return "续聊没有发出去。没有确认已经打开绑定会话，所以没有发出按键。";
   if (reason === "WORKSPACE_NOT_OPEN") return "续聊没有发出去。工作区窗口不在，这一轮没有提交。";
   return `续聊没有发出去。这一轮没有提交（${reason}）。`;
 }
