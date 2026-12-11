@@ -47,6 +47,14 @@ Armada 按 **面** 发版：扩展、桌面、iOS、Android 可以不同号。RE
 
 ## Unreleased
 
+### 修复
+
+- Cursor 中途 aborted 却留下 `chatGenerationUUID`、并打了 `unfinishedRunAt` 时，中台仍收口，不再把卡永远闩在 loading、也不再漏完成通知（`r-7d236cbc`）。
+
+### 操作员注意
+
+扩展号仍是 **0.4.105**，桌面仍是 **0.1.0**。这一轮只 overlay 中台；同号 vsix 不会覆盖，不必空闲 Reload。
+
 ---
 
 ## 2026-12-08 — 扩展 0.4.105 · iOS TF 59 · Android 0.1.36 · 桌面 0.1.0
