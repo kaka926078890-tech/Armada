@@ -155,39 +155,68 @@ describe("decideStop", () => {
   test("matching gen applies", () => {
     expect(decideStop(base)).toEqual({ action: "apply" });
   });
-  test("v1.1: only a child cid is ignored; retired, mismatch, unarmed, no-gen all apply with an audit code", () => {
+  test("v1.1: cid mismatch / retired / mismatch / no-gen ignore; unarmed and match apply", () => {
+    const base = {
+      stopCid: CID,
+      runConversationId: CID,
+      stopGenerationId: G,
+      liveGenerationId: null as string | null,
+      hasHubFollowup: false,
+      retired: [] as string[],
+    };
     expect(decideStop({ ...base, stopCid: "child" })).toEqual({ action: "ignore", audit: "STOP_CID_MISMATCH" });
-    expect(decideStop({ ...base, retired: [G] })).toEqual({ action: "apply", audit: "STOP_GEN_RETIRED" });
-    expect(decideStop({ ...base, liveGenerationId: GOLD })).toEqual({ action: "apply", audit: "STOP_GEN_MISMATCH" });
+    expect(decideStop({ ...base, retired: [G] })).toEqual({ action: "ignore", audit: "STOP_GEN_RETIRED" });
+    expect(decideStop({ ...base, liveGenerationId: GOLD })).toEqual({ action: "ignore", audit: "STOP_GEN_MISMATCH" });
     expect(decideStop({ ...base, liveGenerationId: null })).toEqual({ action: "apply", audit: "STOP_UNARMED" });
-    expect(decideStop({ ...base, stopGenerationId: null, liveGenerationId: G })).toEqual({ action: "apply", audit: "STOP_NO_GEN" });
+    expect(decideStop({ ...base, stopGenerationId: null, liveGenerationId: G })).toEqual({ action: "ignore", audit: "STOP_NO_GEN" });
     expect(decideStop({ ...base, stopGenerationId: null, liveGenerationId: null, hasHubFollowup: true }))
-      .toEqual({ action: "apply", audit: "STOP_NO_GEN" });
+      .toEqual({ action: "ignore", audit: "STOP_NO_GEN" });
     expect(decideStop({ ...base, stopGenerationId: null, liveGenerationId: null, hasHubFollowup: false }))
       .toEqual({ action: "apply", audit: "STOP_NO_GEN_INITIAL" });
+    expect(decideStop({ ...base, liveGenerationId: G })).toEqual({ action: "apply" });
   });
   test("missing stop cid still can apply (Windows synth)", () => {
     expect(decideStop({ ...base, stopCid: undefined })).toEqual({ action: "apply" });
   });
-  test("Cursor 3.18 session stop uses a sidecar gen; it applies without any liveTurnSettled gate", () => {
-    const sidecarGen = "6ff69bf9-237c-45c6-a7fb-a77b554fb0cb";
-    const sidecar = { ...base, stopGenerationId: sidecarGen, liveGenerationId: G };
-    expect(decideStop(sidecar)).toEqual({ action: "apply", audit: "STOP_GEN_MISMATCH" });
-    expect(decideStop({ ...sidecar, retired: [sidecarGen] })).toEqual({ action: "apply", audit: "STOP_GEN_RETIRED" });
+  test("Cursor 3.18 session stop uses a sidecar gen; mismatch/retired still ignore", () => {
+    const sidecarGen = "sidecar-gen";
+    const sidecar = {
+      stopCid: CID,
+      runConversationId: CID,
+      stopGenerationId: sidecarGen,
+      liveGenerationId: G,
+      hasHubFollowup: true,
+      retired: [] as string[],
+    };
+    expect(decideStop(sidecar)).toEqual({ action: "ignore", audit: "STOP_GEN_MISMATCH" });
+    expect(decideStop({ ...sidecar, retired: [sidecarGen] })).toEqual({ action: "ignore", audit: "STOP_GEN_RETIRED" });
   });
   test("v1.1: outstanding outbound/background no longer drain matching completed", () => {
-    expect(decideStop({ ...base, hasOutstandingOutbound: true })).toEqual({ action: "apply" });
-    expect(decideStop({ ...base, hasOutstandingBackground: true })).toEqual({ action: "apply" });
-    const sidecar = { ...base, stopGenerationId: "6ff69bf9-237c-45c6-a7fb-a77b554fb0cb", liveGenerationId: G };
-    expect(decideStop({ ...sidecar, hasOutstandingOutbound: true }))
-      .toEqual({ action: "apply", audit: "STOP_GEN_MISMATCH" });
-    expect(decideStop({ ...sidecar, hasOutstandingBackground: true }))
-      .toEqual({ action: "apply", audit: "STOP_GEN_MISMATCH" });
+    const base = {
+      stopCid: CID,
+      runConversationId: CID,
+      stopGenerationId: G,
+      liveGenerationId: G,
+      hasHubFollowup: true,
+      retired: [] as string[],
+      hasOutstandingOutbound: true,
+      hasOutstandingBackground: true,
+    };
+    expect(decideStop(base)).toEqual({ action: "apply" });
+    expect(decideStop({ ...base, stopGenerationId: GOLD })).toEqual({ action: "ignore", audit: "STOP_GEN_MISMATCH" });
   });
   test("outstanding flags do not change the decision", () => {
-    expect(decideStop({ ...base, liveGenerationId: GOLD, hasOutstandingOutbound: true }))
-      .toEqual({ action: "apply", audit: "STOP_GEN_MISMATCH" });
-    expect(decideStop({ ...base, hasOutstandingOutbound: false })).toEqual({ action: "apply" });
-    expect(decideStop(base)).toEqual({ action: "apply" });
+    const base = {
+      stopCid: CID,
+      runConversationId: CID,
+      stopGenerationId: GOLD,
+      liveGenerationId: G,
+      hasHubFollowup: true,
+      retired: [] as string[],
+    };
+    expect(decideStop({ ...base, hasOutstandingOutbound: true }))
+      .toEqual({ action: "ignore", audit: "STOP_GEN_MISMATCH" });
+    expect(decideStop({ ...base, hasOutstandingBackground: true }))
+      .toEqual({ action: "ignore", audit: "STOP_GEN_MISMATCH" });
   });
 });

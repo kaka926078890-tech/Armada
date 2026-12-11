@@ -131,6 +131,10 @@ export function startComposerFeed(opts: {
     for (const run of runs) {
       const cid = run.conversation_id;
       if (!cid) continue;
+      // v1.1 R2：每拍读库；终态且父 composer in flight 立刻拉回 running（不靠 BSP 时序）。
+      if (opts.runs.reopenWhenComposerInFlight(run.id)) {
+        run.status = "running";
+      }
       const head = readComposerHead(db, cid);
       if (!head) continue;
       let cur = cursors.get(run.id);

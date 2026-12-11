@@ -1083,20 +1083,27 @@ export class RunService {
   /**
    * 终态之后再拉回 running，否则后续 stop 会在 onStopEvent 入口被丢掉。
    * v1.1：只认「父 composer 此刻 in flight」（读库），不看文案、不武装 live。
-   * 只有 beforeSubmitPrompt 触发读库；afterAgent* / preToolUse 不复活。
+   * composer feed 每拍调用；ingest 里 beforeSubmitPrompt 也可触发（探针同源）。
    * cid 必须是本卡主人；操作员关闭的卡不复活。
    */
-  reopenForOwnerGeneration(runId: string, hookEventName: string | null, payload: any, eventCid: unknown): boolean {
+  reopenWhenComposerInFlight(runId: string, eventCid?: unknown): boolean {
     const run = this.get(runId);
     if (!run || run.end_reason === "OPERATOR_CLOSED") return false;
     if (!isStatus(run.status, TERMINAL_STATUSES)) return false;
-    const cid = typeof eventCid === "string" ? eventCid : null;
     const owner = run.conversation_id ?? null;
-    if (!cid || !owner || cid !== owner) return false;
-    if (hookEventName !== "beforeSubmitPrompt") return false;
+    if (!owner) return false;
+    if (eventCid != null) {
+      const cid = typeof eventCid === "string" ? eventCid : null;
+      if (!cid || cid !== owner) return false;
+    }
     if (!this.composerInFlight(run.machine_id, owner)) return false;
     this.setStatus(runId, "running", { ended_at: null, end_reason: null, started_at: Date.now() }, "extension");
     return true;
+  }
+
+  reopenForOwnerGeneration(runId: string, hookEventName: string | null, payload: any, eventCid: unknown): boolean {
+    if (hookEventName !== "beforeSubmitPrompt") return false;
+    return this.reopenWhenComposerInFlight(runId, eventCid);
   }
 
   /**

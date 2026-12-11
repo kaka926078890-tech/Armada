@@ -1123,7 +1123,7 @@ describe("event ingest", () => {
     ws.close();
   });
 
-  test("v1.1: followup then stop of the retired generation applies (audit STOP_GEN_RETIRED)", async () => {
+  test("v1.1: followup then stop of the retired generation is ignored (audit STOP_GEN_RETIRED)", async () => {
     const { ws, api, runId } = await startBoundRun();
     ws.send(JSON.stringify(ev(runId, 1, "beforeSubmitPrompt", {
       conversation_id: "cid-1", generation_id: "g-first", prompt: "hi",
@@ -1138,12 +1138,12 @@ describe("event ingest", () => {
     await new Promise((r) => setTimeout(r, 80));
     ws.send(JSON.stringify(ev(runId, 10, "stop", { status: "aborted", conversation_id: "cid-1", generation_id: "g-first" })));
     await new Promise((r) => setTimeout(r, 80));
-    expect(((await (await api(`/api/runs/${runId}`)).json()) as any).status).toBe("aborted");
+    expect(((await (await api(`/api/runs/${runId}`)).json()) as any).status).toBe("running");
     expect(auditCount(runId, "STOP_GEN_RETIRED")).toBe(1);
     ws.close();
   });
 
-  test("v1.1: followup then gen-less stop applies (audit STOP_NO_GEN); jsonl user text never decides", async () => {
+  test("v1.1: followup then gen-less stop is ignored (audit STOP_NO_GEN); jsonl user text never decides", async () => {
     const { ws, api, runId } = await startBoundRun();
     ws.send(JSON.stringify(ev(runId, 1, "stop", { status: "completed" })));
     await new Promise((r) => setTimeout(r, 100));
@@ -1163,12 +1163,12 @@ describe("event ingest", () => {
     expect(((await (await api(`/api/runs/${runId}`)).json()) as any).status).toBe("running");
     ws.send(JSON.stringify(ev(runId, 11, "stop", { status: "completed" })));
     await new Promise((r) => setTimeout(r, 120));
-    expect(((await (await api(`/api/runs/${runId}`)).json()) as any).status).toBe("completed");
+    expect(((await (await api(`/api/runs/${runId}`)).json()) as any).status).toBe("running");
     expect(auditCount(runId, "STOP_NO_GEN")).toBe(1);
     ws.close();
   });
 
-  test("v1.1: followup after gen-less complete: late foreign generation abort applies (audit only)", async () => {
+  test("v1.1: followup after gen-less complete: late foreign generation abort is ignored (audit only)", async () => {
     const { ws, api, runId } = await startBoundRun();
     ws.send(JSON.stringify(ev(runId, 1, "stop", { status: "completed" })));
     await new Promise((r) => setTimeout(r, 80));
@@ -1179,7 +1179,7 @@ describe("event ingest", () => {
     await new Promise((r) => setTimeout(r, 80));
     ws.send(JSON.stringify(ev(runId, 10, "stop", { status: "aborted", conversation_id: "cid-1", generation_id: "g-old" })));
     await new Promise((r) => setTimeout(r, 80));
-    expect(((await (await api(`/api/runs/${runId}`)).json()) as any).status).toBe("aborted");
+    expect(((await (await api(`/api/runs/${runId}`)).json()) as any).status).toBe("running");
     expect(auditCount(runId, "STOP_GEN_MISMATCH") + auditCount(runId, "STOP_UNARMED")).toBe(1);
     ws.close();
   });
@@ -1187,7 +1187,7 @@ describe("event ingest", () => {
   // Intel 2026-09-14 r-4510dd36: followup「怎么还有团队的事？」injected while Cursor
   // was in a protocol turn (Perform any necessary follow-up…). Composer never sent
   // BSP. Synth stop stamped retired e1c10295 → STOP_GEN_RETIRED; card stuck 运行中.
-  test("darwin followup after complete arms hub gen; v1.1 the retired gen stop still completes", async () => {
+  test("darwin followup after complete arms hub gen; retired gen stop does not complete the new turn", async () => {
     const { ws, inbound, api, runId } = await startBoundRun();
     const retired = "e1c10295-b88f-4580-ae6a-320f2b7e70a5";
     ws.send(JSON.stringify(ev(runId, 1, "beforeSubmitPrompt", {
@@ -1206,15 +1206,15 @@ describe("event ingest", () => {
     expect(typeof follow?.generation_id).toBe("string");
     const live = ((await (await api(`/api/runs/${runId}`)).json()) as any).live_generation_id;
     expect(live).toBe(follow.generation_id);
-    // v1.1：退役 gen 的 stop 也收口（只审计 STOP_GEN_RETIRED）。
+    // 退役 gen 的迟到 stop 不得砍掉新一轮。
     ws.send(JSON.stringify(ev(runId, 10, "stop", { status: "completed", conversation_id: "cid-1", generation_id: retired })));
     await new Promise((r) => setTimeout(r, 80));
-    expect(((await (await api(`/api/runs/${runId}`)).json()) as any).status).toBe("completed");
+    expect(((await (await api(`/api/runs/${runId}`)).json()) as any).status).toBe("running");
     expect(auditCount(runId, "STOP_GEN_RETIRED")).toBe(1);
     ws.close();
   });
 
-  test("v1.1: retired generation stop after armed followup completes (audit only)", async () => {
+  test("v1.1: retired generation stop after armed followup is ignored (audit only)", async () => {
     const { ws, api, runId } = await startBoundRun();
     ws.send(JSON.stringify(ev(runId, 1, "beforeSubmitPrompt", {
       conversation_id: "cid-1", generation_id: "g-old", prompt: "hi",
@@ -1228,7 +1228,7 @@ describe("event ingest", () => {
     await new Promise((r) => setTimeout(r, 80));
     ws.send(JSON.stringify(ev(runId, 10, "stop", { status: "completed", conversation_id: "cid-1", generation_id: "g-old" })));
     await new Promise((r) => setTimeout(r, 80));
-    expect(((await (await api(`/api/runs/${runId}`)).json()) as any).status).toBe("completed");
+    expect(((await (await api(`/api/runs/${runId}`)).json()) as any).status).toBe("running");
     expect(auditCount(runId, "STOP_GEN_RETIRED")).toBe(1);
     ws.close();
   });
@@ -1476,7 +1476,7 @@ describe("event ingest", () => {
     ws.close();
   });
 
-  test("sidecar stop after live afterAgentResponse completes (Cursor 3.18 background gen)", async () => {
+  test("sidecar stop after live afterAgentResponse is ignored (Cursor 3.18 background gen)", async () => {
     const { ws, api, runId } = await startBoundRun();
     const live = "c65e24cc-3c30-4b57-8dc1-45b2b78b9a4d";
     const sidecar = "6ff69bf9-237c-45c6-a7fb-a77b554fb0cb";
@@ -1490,11 +1490,12 @@ describe("event ingest", () => {
       conversation_id: "cid-1", generation_id: sidecar, status: "completed", model: "default",
     })));
     await new Promise((r) => setTimeout(r, 120));
-    expect(((await (await api(`/api/runs/${runId}`)).json()) as any).status).toBe("completed");
+    expect(((await (await api(`/api/runs/${runId}`)).json()) as any).status).toBe("running");
+    expect(auditCount(runId, "STOP_GEN_MISMATCH")).toBe(1);
     ws.close();
   });
 
-  test("v1.1: sidecar stop before live afterAgentResponse applies (audit STOP_GEN_MISMATCH)", async () => {
+  test("v1.1: sidecar stop before live afterAgentResponse is ignored (audit STOP_GEN_MISMATCH)", async () => {
     const { ws, api, runId } = await startBoundRun();
     const live = "c65e24cc-3c30-4b57-8dc1-45b2b78b9a4d";
     ws.send(JSON.stringify(ev(runId, 1, "beforeSubmitPrompt", {
@@ -1504,7 +1505,7 @@ describe("event ingest", () => {
       conversation_id: "cid-1", generation_id: "6ff69bf9-237c-45c6-a7fb-a77b554fb0cb", status: "completed",
     })));
     await new Promise((r) => setTimeout(r, 120));
-    expect(((await (await api(`/api/runs/${runId}`)).json()) as any).status).toBe("completed");
+    expect(((await (await api(`/api/runs/${runId}`)).json()) as any).status).toBe("running");
     expect(auditCount(runId, "STOP_GEN_MISMATCH")).toBe(1);
     ws.close();
   });
@@ -1874,7 +1875,7 @@ describe("event ingest", () => {
       status: "completed", generation_id: STALL_GEN, conversation_id: "cid-1",
     })));
     await new Promise((r) => setTimeout(r, 80));
-    expect((await snap()).status).toBe("completed");
+    expect((await snap()).status).toBe("running");
     expect(auditCount(runId, "STOP_GEN_RETIRED")).toBe(1);
     ws.close();
   });

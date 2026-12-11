@@ -117,24 +117,25 @@ export type StopAuditCode =
 
 export type StopDecision =
   | { action: "apply"; audit?: StopAuditCode }
-  | { action: "ignore"; audit: "STOP_CID_MISMATCH" };
+  | { action: "ignore"; audit: "STOP_CID_MISMATCH" | StopAuditCode };
 
 /**
- * v1.1：只有 cid 串台 ignore。其余一律 apply（终态跟 Cursor idle）；
- * 原 STOP_GEN_RETIRED / STOP_GEN_MISMATCH / STOP_UNARMED / STOP_NO_GEN* 只留审计码，不再挡收口。
+ * v1.1：composer idle 合成 stop（对得上 live / 无 live）必 apply。
+ * 迟到的旧 gen（retired / 与 live 不符）仍 ignore，避免砍掉正在跑的续聊。
+ * 无 gen 但还有 live：ignore（STOP_NO_GEN），等带 gen 的 idle stop。
  */
 export function decideStop(input: StopInput): StopDecision {
   const owner = input.runConversationId ?? null;
   const stopCid = typeof input.stopCid === "string" && input.stopCid ? input.stopCid : null;
   if (stopCid && owner && stopCid !== owner) return { action: "ignore", audit: "STOP_CID_MISMATCH" };
   const gen = genOf(input.stopGenerationId);
-  if (gen && input.retired.includes(gen)) return { action: "apply", audit: "STOP_GEN_RETIRED" };
+  if (gen && input.retired.includes(gen)) return { action: "ignore", audit: "STOP_GEN_RETIRED" };
   const live = genOf(input.liveGenerationId);
   if (gen && live && gen === live) return { action: "apply" };
-  if (gen && live && gen !== live) return { action: "apply", audit: "STOP_GEN_MISMATCH" };
+  if (gen && live && gen !== live) return { action: "ignore", audit: "STOP_GEN_MISMATCH" };
   if (gen && !live) return { action: "apply", audit: "STOP_UNARMED" };
-  if (!gen && live) return { action: "apply", audit: "STOP_NO_GEN" };
-  if (!gen && !live && input.hasHubFollowup) return { action: "apply", audit: "STOP_NO_GEN" };
+  if (!gen && live) return { action: "ignore", audit: "STOP_NO_GEN" };
+  if (!gen && !live && input.hasHubFollowup) return { action: "ignore", audit: "STOP_NO_GEN" };
   return { action: "apply", audit: "STOP_NO_GEN_INITIAL" };
 }
 
