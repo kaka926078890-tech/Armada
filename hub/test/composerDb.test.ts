@@ -156,6 +156,41 @@ describe("composer table plan", () => {
     expect(stop?.payload).toMatchObject({ status: "completed", generation_id: "gen-1" });
   });
 
+  // r-7d236cbc: packing finished, follow-up「上传77」mid-turn aborted. Cursor left
+  // status=aborted, chatGenerationUUID still set, unfinishedRunAt stamped, no loading
+  // tools. Waiting for uuid clear never ends → card stays running, no completion notify.
+  test("an aborted composer with unfinishedRunAt stops even when chatGenerationUUID remains", () => {
+    const gen = "6c5caa7b-13cf-4c88-8d17-04d272702129";
+    const userId = "e1ffe550-1b81-4266-93c0-e60bebac066d";
+    const open = [
+      bubble({ id: "u-pack", type: 1, text: "forcebuild打一个安装包给我", requestId: "6754adb7-e3d6-4bce-96f8-d8c3f9e5547c" }),
+      bubble({ id: "a-pack", type: 2, text: "中国联通 0.1.7 已打完", turnDurationMs: 800000 }),
+      bubble({ id: userId, type: 1, text: "代码推送并上传到77服务器", requestId: gen }),
+      bubble({ id: `${userId}/t:call-1`, toolName: "Shell", toolStatus: "completed", toolInput: { command: "git status" } }),
+      bubble({ id: `${userId}/s:14`, type: 2, thinking: "将使用 scp 上传到 77 服务器", text: "" }),
+    ];
+    const armed = planComposerTick(snap({
+      cid: "f5560b93-d435-4a33-8bd6-8e9f03e2690e",
+      status: "generating",
+      generationId: gen,
+      bubbles: open.slice(0, 4),
+    }), [], emptyCursor()).cursor;
+    expect(armed.stopped).toBe(false);
+
+    const { events, cursor } = planComposerTick(snap({
+      cid: "f5560b93-d435-4a33-8bd6-8e9f03e2690e",
+      status: "aborted",
+      generationId: gen,
+      unfinishedRunAt: 1796962942067,
+      bubbles: open,
+    }), [], armed);
+    expect(cursor.stopped).toBe(true);
+    expect(events.find((e) => e.hook === "stop")?.payload).toMatchObject({
+      status: "aborted",
+      generation_id: gen,
+    });
+  });
+
   test("clearing the uuid with status completed emits the assistant text and stop for that generation", () => {
     const live = snap({
       cid: "cid-1",

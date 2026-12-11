@@ -45,6 +45,11 @@ export type ComposerView = {
   queueCount?: number;
   /** `latestChatGenerationUUID` after the live uuid is gone. Not a busy signal. */
   lastGenerationId?: string | null;
+  /**
+   * Cursor stamped `unfinishedRunAt` when it aborted without clearing the uuid
+   * (r-7d236cbc). Not a busy signal — the opposite: the run was abandoned.
+   */
+  unfinishedRunAt?: number | null;
   /** Composer-level `errorDetails`. A bubble may carry its own `errorText`. */
   errorText?: string;
   subagentIds: string[];
@@ -252,12 +257,17 @@ export function parseComposer(cid: string, raw: unknown, bubbles: ComposerBubble
     ? o.subagentComposerIds.filter((x): x is string => typeof x === "string" && !!x)
     : [];
   const gen = generationField(o, "chatGenerationUUID");
+  const unfinishedRaw = o.unfinishedRunAt;
+  const unfinishedRunAt = typeof unfinishedRaw === "number" && Number.isFinite(unfinishedRaw)
+    ? unfinishedRaw
+    : null;
   return {
     cid,
     status: typeof o.status === "string" ? o.status : "",
     generationId: gen,
     queueCount: Array.isArray(o.queueItems) ? o.queueItems.length : 0,
     lastGenerationId: generationField(o, "latestChatGenerationUUID"),
+    unfinishedRunAt,
     errorText: composerErrorText(o.errorDetails),
     subagentIds: ids,
     bubbles,
@@ -467,14 +477,40 @@ function doneStatus(status: string): boolean {
 }
 
 /**
+ * Cursor stamped unfinishedRunAt and left status aborted/error. The uuid may
+ * linger forever (r-7d236cbc); that is not "still holding the turn".
+ */
+export function composerAbandoned(snap: {
+  status: string;
+  unfinishedRunAt?: number | null;
+  queueCount?: number;
+  bubbles?: readonly ComposerBubble[];
+}): boolean {
+  if (snap.status !== "aborted" && snap.status !== "error") return false;
+  if (!snap.unfinishedRunAt) return false;
+  if ((snap.queueCount ?? 0) > 0) return false;
+  if ((snap.bubbles ?? []).some(toolStillRunning)) return false;
+  return true;
+}
+
+/**
  * Cursor 自己的在途判断（SDu）：generating、chatGenerationUUID 还在、或队列没空。
  * 崩溃重启时 Cursor 会把 generating 改写成 aborted，生成号留着由它自己清。
  * 生成号已经换到另一轮时，这一轮不再算它握着的那轮。
+ * unfinishedRunAt + aborted/error：Cursor 已放弃，uuid 可能永远不清（r-7d236cbc）。
  */
-export function composerTurnInFlight(snap: { status: string; generationId: string | null; queueCount?: number }): boolean {
+export function composerTurnInFlight(snap: {
+  status: string;
+  generationId: string | null;
+  queueCount?: number;
+  unfinishedRunAt?: number | null;
+  bubbles?: readonly ComposerBubble[];
+}): boolean {
   if (snap.status === "generating") return true;
+  if ((snap.queueCount ?? 0) > 0) return true;
+  if (composerAbandoned(snap)) return false;
   if (snap.generationId && snap.generationId.trim()) return true;
-  return (snap.queueCount ?? 0) > 0;
+  return false;
 }
 
 function cursorHoldsThisTurn(snap: ComposerView, openReq: string, genChanged: boolean): boolean {
@@ -1237,6 +1273,31 @@ export function planComposerTick(
         },
       });
     }
+  }
+  // r-7d236cbc: mid-turn abort left chatGenerationUUID and unfinishedRunAt. No
+  // settled /s:n, so the uuid-cleared path never runs. Close as aborted.
+  if (!next.stopped && !childBusy && !heldForContinuation && composerAbandoned(snap) && next.sawGeneration) {
+    const gen = snap.generationId ?? next.generationId;
+    const owned = turnSlice(snap.bubbles, gen);
+    for (const b of owned.slice) flushText(b, gen);
+    const hadText = owned.slice.some((b) => b.type === 2 && !!b.text.trim() && !b.toolName && next.assistants.includes(b.id));
+    const stopStatus = hadText ? "completed"
+      : turnError || snap.status === "error" ? "error"
+      : "aborted";
+    if (!next.armedGen) next.armedGen = openReq || liveGenerationId || snap.lastGenerationId || null;
+    const closeGen = next.armedGen || gen;
+    next.stopped = true;
+    emit({
+      source: "db",
+      hook: "stop",
+      conversationId: snap.cid,
+      payload: {
+        status: stopStatus,
+        conversation_id: snap.cid,
+        ...(closeGen ? { generation_id: closeGen } : {}),
+        ...(stopStatus === "error" ? { error: "COMPOSER_ERROR" } : {}),
+      },
+    });
   }
   // The follow-up was already closed before its /s:n row existed (r-7a755f88).
   // Emit that step once it arrives. A step of any other parent stays out.
