@@ -26,7 +26,7 @@ import { BlobStore, parseAttachmentIds, type BlobMeta } from "./blobs";
 import { appendRetired, decideArm, decideStop, parseRetiredIds, retiredAfterRearm, isWindowsMachineOs, genOf, stopFromCursorSessionEnd, isResumeStallError } from "./generationOwnership";
 import { parsePendingAsk, continueAllowed, optionInAsk, isPlanAsk, mergePendingAskRecord, ASK_TEXT_MAX, ASK_SUBMIT_TIMEOUT_MS } from "./pendingAsk";
 import {
-  OUTBOUND_LIMIT, QUEUE_DRAIN_MS, hookSubmitPrompt, isCursorProtocolUser, isNotificationOnlyPrompt,
+  OUTBOUND_LIMIT, hookSubmitPrompt, isCursorProtocolUser, isNotificationOnlyPrompt,
   operatorAlertPrompt, queueModeOf, statusUserPrompt,
 } from "./outboundClaim";
 
@@ -47,46 +47,6 @@ function paramsFromColumn(raw: string | null | undefined): CursorModelParamValue
 import { matchRolloutTurn, parseChatgptRoot, readRollout, rolloutCardText, type RolloutTurn } from "./chatgptDesktop";
 
 const DISPATCH_TIMEOUT_MS = 30_000;
-/**
- * 已经看到提交，但没有思考、工具、记录或回复。
- * 跟 30 秒「续聊根本没开始」分开：那条路把 beforeSubmitPrompt 当成活动。
- */
-export const SILENT_RUNNING_MS = 5 * 60 * 1000;
-
-export type ToolUseEvent = {
-  hook_event_name?: string | null;
-  payload?: string | object | null;
-};
-
-/**
- * 还有未完成的工具调用：preToolUse 没有对应的 postToolUse / postToolUseFailure。
- * sweepPhantomRearm 等仍用：进行中的工具不算「幽灵安静」。
- */
-export function hasOpenToolUse(events: ToolUseEvent[]): boolean {
-  const open = new Set<string>();
-  let anonymous = 0;
-  for (const ev of events) {
-    const hook = ev.hook_event_name ?? "";
-    if (hook !== "preToolUse" && hook !== "postToolUse" && hook !== "postToolUseFailure") continue;
-    let payload: any = ev.payload;
-    if (typeof payload === "string") {
-      try { payload = JSON.parse(payload); } catch { payload = null; }
-    }
-    const id = typeof payload?.bubble_id === "string" && payload.bubble_id.trim()
-      ? payload.bubble_id.trim()
-      : null;
-    if (hook === "preToolUse") {
-      if (id) open.add(id);
-      else anonymous += 1;
-    } else if (id) {
-      open.delete(id);
-    } else if (anonymous > 0) {
-      anonymous -= 1;
-    }
-  }
-  return open.size > 0 || anonymous > 0;
-}
-
 /**
  * 带附件的派发静默上限。大图写剪贴板会堵住扩展宿主，这段时间发不出 run.progress。
  * 芯片等待期间进度仍会把 started_at 续上，所以这不是贴图总时长。
@@ -1233,13 +1193,9 @@ export class RunService {
       hasHubFollowup: this.hasHubFollowup(runId),
       retired,
       liveTurnSettled: this.liveTurnSettled(runId, live),
-      hasOutstandingOutbound: this.hasOutstandingOutbound(runId),
-      hasOutstandingBackground: opts?.replayDeferred ? false : this.hasOutstandingBackground(runId, live),
       stopStatus: payload?.status,
     });
     if (d.action === "ignore") {
-      if (d.audit === "QUEUE_DRAIN") this.writeDeferredStop(runId, payload, live);
-      if (d.audit === "BG_DRAIN") this.writeDeferredStop(runId, payload, live, "BG_DRAIN");
       this.audit("hub", d.audit, runId, { live: run.live_generation_id ?? null, stop: payload?.generation_id ?? null });
       return;
     }
@@ -1323,21 +1279,8 @@ export class RunService {
       this.setOutboundState(r.id, "failed");
       machines.add(r.machine_id);
     }
-    const drained = this.db.query(
-      `SELECT id, deferred_stop FROM runs WHERE deferred_stop IS NOT NULL`,
-    ).all() as { id: string; deferred_stop: string }[];
-    for (const r of drained) {
-      let snap: { drained_at?: number; reason?: string };
-      try { snap = JSON.parse(r.deferred_stop); } catch { continue; }
-      if (typeof snap.drained_at !== "number" || now - snap.drained_at < QUEUE_DRAIN_MS) continue;
-      this.failQueuedOutbound(r.id);
-      this.maybeReplayDeferredStop(r.id, { ignoreOpenChildren: snap.reason === "BG_DRAIN" });
-    }
+    // v1.1：删 QUEUE/BG 时钟重放、静默扫（phantom/orphan/unstarted）。收口只跟 composer idle。
     this.replayCursorSessionEndStops();
-    this.sweepUnstartedFollowups(now);
-    // NO_ACTIVITY / sweepSilentRunning 已删：收口只跟 Cursor composer idle，不用中台静默猜停。
-    for (const machineId of this.sweepPhantomRearm(now)) machines.add(machineId);
-    for (const machineId of this.sweepOrphanRunning()) machines.add(machineId);
     for (const machineId of machines) this.promoteNextQueued(machineId);
   }
 
@@ -1354,155 +1297,6 @@ export class RunService {
       if (this.registry.reloadGap(row.machine_id, row.workspace_root, now) !== "expired") continue;
       this.failHeld(row, "WORKSPACE_NOT_OPEN");
     }
-  }
-
-  /**
-   * 续聊的 run.bound 先于真实提交把卡片打成 running，ack 随后被挡住。
-   * 30 秒内没有新的提交或生成事件，说明 Cursor 没开始这一轮，收回上一轮。
-   */
-  private sweepUnstartedFollowups(now: number): void {
-    const rows = this.db.query(
-      `SELECT id, prompt, alert_prompt, started_at, live_generation_id, retired_generation_ids
-       FROM runs WHERE status='running'`,
-    ).all() as {
-      id: string; prompt: string; alert_prompt: string | null; started_at: number | null;
-      live_generation_id: string | null; retired_generation_ids: string | null;
-    }[];
-    for (const row of rows) {
-      const started = row.started_at ?? 0;
-      if (!started || now - started < DISPATCH_TIMEOUT_MS) continue;
-      const since = started - 2_000;
-      const activity = this.db.query(
-        `SELECT 1 AS n FROM run_events
-         WHERE run_id=?1 AND ts>=?2
-           AND (hook_event_name IN ('beforeSubmitPrompt','afterAgentThought','afterAgentResponse','preToolUse','postToolUse')
-                OR source='transcript')
-         LIMIT 1`,
-      ).get(row.id, since) as { n: number } | null;
-      if (activity) {
-        this.followupRestore.delete(row.id);
-        this.pendingFollowupPrompt.delete(row.id);
-        continue;
-      }
-      const prior = this.followupRestore.get(row.id);
-      const pending = this.pendingFollowupPrompt.get(row.id);
-      this.followupRestore.delete(row.id);
-      this.pendingFollowupPrompt.delete(row.id);
-      if (prior) {
-        this.restoreFollowupAttempt(row.id, prior, "FOLLOWUP_NOT_STARTED", pending?.prompt ?? row.alert_prompt ?? undefined);
-        continue;
-      }
-      const attemptGen = genOf(row.live_generation_id);
-      if (attemptGen) {
-        const retired = appendRetired(parseRetiredIds(row.retired_generation_ids).ids, attemptGen);
-        this.db.query(
-          `UPDATE runs SET live_generation_id=NULL, retired_generation_ids=?1 WHERE id=?2`,
-        ).run(JSON.stringify(retired), row.id);
-      }
-      this.recordFollowupRejection(row.id, "FOLLOWUP_NOT_STARTED", row.alert_prompt ?? undefined);
-      this.setStatus(row.id, "error", { end_reason: "FOLLOWUP_NOT_STARTED" });
-    }
-  }
-
-  /**
-   * 已经 stop 过的用户气泡，又被一个新的 chatGenerationUUID 拉回 running。
-   * 这个生成号只有那一次提交，工具和正文仍挂在原来的 requestId 上，不会再来匹配的 stop。
-   * Windows 的 preToolUse 没有 postToolUse，安静扫描会被未完成工具挡住。
-   * 这条生成号安静下来之后，把卡片收回已完成。新事件还在来就继续转。
-   */
-  private sweepPhantomRearm(now: number): string[] {
-    const rows = this.db.query(
-      `SELECT id, machine_id, live_generation_id, retired_generation_ids, last_event_at
-       FROM runs
-       WHERE status='running' AND live_generation_id IS NOT NULL AND trim(live_generation_id)!=''`,
-    ).all() as {
-      id: string; machine_id: string; live_generation_id: string;
-      retired_generation_ids: string | null; last_event_at: number | null;
-    }[];
-    const machines: string[] = [];
-    for (const row of rows) {
-      if (typeof row.last_event_at !== "number" || now - row.last_event_at < SILENT_RUNNING_MS) continue;
-      const live = row.live_generation_id;
-      const bsp = this.db.query(
-        `SELECT ts, json_extract(payload, '$.bubble_id') AS bubble
-         FROM run_events
-         WHERE run_id=?1 AND hook_event_name='beforeSubmitPrompt'
-           AND json_extract(payload, '$.generation_id')=?2
-         ORDER BY ts ASC LIMIT 1`,
-      ).get(row.id, live) as { ts: number; bubble: string | null } | null;
-      const bubble = typeof bsp?.bubble === "string" ? bsp.bubble.trim() : "";
-      if (!bubble) continue;
-      const prior = this.db.query(
-        `SELECT json_extract(payload, '$.generation_id') AS gen
-         FROM run_events
-         WHERE run_id=?1 AND hook_event_name='beforeSubmitPrompt'
-           AND json_extract(payload, '$.bubble_id')=?2
-           AND json_extract(payload, '$.generation_id')!=?3
-           AND ts<?4
-         ORDER BY ts DESC LIMIT 1`,
-      ).get(row.id, bubble, live, bsp!.ts) as { gen: string | null } | null;
-      const priorGen = typeof prior?.gen === "string" ? prior.gen : "";
-      if (!priorGen) continue;
-      const stopped = this.db.query(
-        `SELECT 1 AS n FROM run_events
-         WHERE run_id=?1 AND hook_event_name='stop'
-           AND json_extract(payload, '$.generation_id')=?2
-           AND json_extract(payload, '$.status')='completed'
-         LIMIT 1`,
-      ).get(row.id, priorGen) as { n: number } | null;
-      if (!stopped) continue;
-      const body = this.db.query(
-        `SELECT 1 AS n FROM run_events
-         WHERE run_id=?1 AND json_extract(payload, '$.generation_id')=?2
-           AND COALESCE(hook_event_name, '')!='beforeSubmitPrompt'
-         LIMIT 1`,
-      ).get(row.id, live) as { n: number } | null;
-      if (body) continue;
-      const retired = appendRetired(parseRetiredIds(row.retired_generation_ids).ids, live);
-      this.db.query(
-        `UPDATE runs SET live_generation_id=NULL, retired_generation_ids=?1 WHERE id=?2`,
-      ).run(JSON.stringify(retired), row.id);
-      this.setStatus(row.id, "completed", { end_reason: "completed" }, "hub");
-      this.audit("hub", "STOP_PHANTOM_REARM", row.id, { live, prior: priorGen, bubble_id: bubble });
-      machines.push(row.machine_id);
-    }
-    return machines;
-  }
-
-  /**
-   * live 已被空转退役、卡又被内部用户句拉回 running 时，decideStop 会 STOP_NO_GEN。
-   * 这里直接收口，不进 onStopEvent。
-   */
-  private sweepOrphanRunning(): string[] {
-    const rows = this.db.query(
-      `SELECT id, machine_id FROM runs
-       WHERE status='running' AND (live_generation_id IS NULL OR trim(live_generation_id)='')`,
-    ).all() as { id: string; machine_id: string }[];
-    const machines: string[] = [];
-    for (const r of rows) {
-      if (this.unconsumedOutboundCount(r.id) > 0) continue;
-      const ended = this.db.query(
-        `SELECT seq, payload FROM run_events
-         WHERE run_id=?1 AND source='transcript' AND json_extract(payload, '$.type')='turn_ended'
-         ORDER BY seq DESC LIMIT 1`,
-      ).get(r.id) as { seq: number; payload: string } | null;
-      if (!ended) continue;
-      let body: { status?: unknown };
-      try { body = JSON.parse(ended.payload); } catch { continue; }
-      if (body.status !== "success") continue;
-      const later = this.db.query(
-        `SELECT 1 AS n FROM run_events
-         WHERE run_id=?1 AND source='transcript' AND seq>?2
-           AND json_extract(payload, '$.role')='user'
-           AND instr(payload, '<user_query>') > 0
-         LIMIT 1`,
-      ).get(r.id, ended.seq) as { n: number } | null;
-      if (later) continue;
-      this.setStatus(r.id, "completed", { end_reason: "completed" }, "hub");
-      this.audit("hub", "STOP_ORPHAN_RUNNING", r.id);
-      machines.push(r.machine_id);
-    }
-    return machines;
   }
 
   /** Latest Cursor sessionEnd on a live run. `generating` stays busy; teardown maps to stop. */

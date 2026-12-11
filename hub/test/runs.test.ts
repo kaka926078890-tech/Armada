@@ -5,7 +5,6 @@ import { join } from "path";
 import type { ConcurrencyLimits } from "../src/concurrency";
 import { createServer, type HubServer } from "../src/index";
 import { RELOAD_GRACE_MS } from "../src/registry";
-import { SILENT_RUNNING_MS, hasOpenToolUse } from "../src/runs";
 
 let hub: HubServer | null = null;
 afterEach(() => { hub?.stop(); hub = null; });
@@ -1046,7 +1045,7 @@ describe("Run dispatch", () => {
     ws.close();
   });
 
-  test("followup bound without a new turn is restored after 30s of silence", async () => {
+  test("followup bound without a new turn is not silently failed after 30s", async () => {
     const { ws, api } = await startWithExt({ extensionVersion: "0.4.0" });
     const r = await api("/api/runs", { method: "POST", body: JSON.stringify({ machineId: "m-1", workspaceRoot: "/ws/a", prompt: "a" }) });
     const { run } = await r.json() as any;
@@ -1062,11 +1061,9 @@ describe("Run dispatch", () => {
     const live = (await (await api(`/api/runs/${run.id}`)).json()) as any;
     expect(live.status).toBe("running");
     hub!.runs.sweepTimeouts(Date.now() + 31_000);
-    const restored = (await (await api(`/api/runs/${run.id}`)).json()) as any;
-    expect(restored.status).toBe("error");
-    expect(restored.end_reason).toBe("FOLLOWUP_NOT_STARTED");
-    expect(restored.prompt).toBe("a");
-    expect(restored.alert_prompt).toBe("继续");
+    const after = (await (await api(`/api/runs/${run.id}`)).json()) as any;
+    expect(after.status).toBe("running");
+    expect(after.end_reason).not.toBe("FOLLOWUP_NOT_STARTED");
     ws.close();
   });
 
@@ -1516,7 +1513,7 @@ describe("running followup outbound", () => {
     ws.close();
   });
 
-  test("A4 queued matching completed ignores QUEUE_DRAIN and writes deferred_stop", async () => {
+  test("A4 queued outbound does not block matching completed stop", async () => {
     const { ws, inbound, api, run } = await bindRunning({ os: "win32-x64", mode: "queue" });
     const g1 = inbound.find((m) => m.type === "run.start")?.generation_id as string;
     inbound.length = 0;
@@ -1530,15 +1527,14 @@ describe("running followup outbound", () => {
       ts: Date.now(), seq: 21,
     }));
     await new Promise((x) => setTimeout(x, 60));
-    expect(((await (await api(`/api/runs/${run.id}`)).json()) as any).status).toBe("running");
-    const snap = hub!.db.query("SELECT deferred_stop FROM runs WHERE id=?1").get(run.id) as { deferred_stop: string };
-    expect(JSON.parse(snap.deferred_stop).live_generation_id).toBe(g1);
+    const after = (await (await api(`/api/runs/${run.id}`)).json()) as any;
+    expect(after.status).toBe("completed");
     const audit = hub!.db.query("SELECT action FROM audit WHERE target=?1 AND action='QUEUE_DRAIN'").all(run.id) as any[];
-    expect(audit.length).toBeGreaterThanOrEqual(1);
+    expect(audit.length).toBe(0);
     ws.close();
   });
 
-  test("A8 unconsumed steer holds the previous completed until the user line lands", async () => {
+  test("A8 unconsumed steer does not block matching completed stop", async () => {
     const { ws, inbound, api, run } = await bindRunning({ os: "win32-x64", mode: "steer" });
     const g1 = inbound.find((m) => m.type === "run.start")?.generation_id as string;
     await api(`/api/runs/${run.id}/followup`, { method: "POST", body: JSON.stringify({ prompt: "直发句" }) });
@@ -1551,20 +1547,8 @@ describe("running followup outbound", () => {
       ts: Date.now(), seq: 21,
     }));
     await new Promise((x) => setTimeout(x, 50));
-    const held = (await (await api(`/api/runs/${run.id}`)).json()) as any;
-    expect(held.status).toBe("running");
-    expect(held.outbound[0].state).toBe("steered");
-    const created = (hub!.db.query("SELECT created_at FROM run_outbound WHERE run_id=?1").get(run.id) as { created_at: number }).created_at;
-    ws.send(JSON.stringify({
-      type: "run.event", runId: run.id, source: "transcript", seq: 31, ts: created + 10,
-      payload: { role: "user", conversation_id: "cid-1", message: { content: [{ type: "text", text: "<user_query>\n直发句\n</user_query>" }] } },
-    }));
-    await new Promise((x) => setTimeout(x, 50));
     const after = (await (await api(`/api/runs/${run.id}`)).json()) as any;
-    expect(after.status).toBe("running");
-    expect(after.outbound).toEqual([]);
-    const deferred = hub!.db.query("SELECT deferred_stop FROM runs WHERE id=?1").get(run.id) as { deferred_stop: string | null };
-    expect(deferred.deferred_stop).toBeNull();
+    expect(after.status).toBe("completed");
     ws.close();
   });
 
@@ -1587,7 +1571,7 @@ describe("running followup outbound", () => {
     ws.close();
   });
 
-  test("Win claim does not attach hub gen when sendTo cannot reach the window", async () => {
+  test("Win claim after completed stop does not keep deferred QUEUE_DRAIN", async () => {
     const { ws, inbound, api, run } = await bindRunning({ os: "win32-x64", mode: "queue" });
     const g1 = inbound.find((m) => m.type === "run.start")?.generation_id as string;
     await api(`/api/runs/${run.id}/followup`, { method: "POST", body: JSON.stringify({ prompt: "排队句" }) });
@@ -1599,19 +1583,15 @@ describe("running followup outbound", () => {
       ts: Date.now(), seq: 21,
     }));
     await new Promise((x) => setTimeout(x, 50));
-    ws.close();
-    await new Promise((x) => setTimeout(x, 40));
-    const created = (hub!.db.query("SELECT created_at FROM run_outbound WHERE run_id=?1").get(run.id) as { created_at: number }).created_at;
-    hub!.runs.claimOutbound(run.id, "排队句", created + 10);
-    const row = hub!.db.query("SELECT live_generation_id, deferred_stop FROM runs WHERE id=?1").get(run.id) as {
-      live_generation_id: string | null; deferred_stop: string | null;
+    const row = hub!.db.query("SELECT status, live_generation_id, deferred_stop FROM runs WHERE id=?1").get(run.id) as {
+      status: string; live_generation_id: string | null; deferred_stop: string | null;
     };
-    expect(row.live_generation_id).toBe(g1);
-    expect(row.deferred_stop).toBeTruthy();
-    expect(((await (await api(`/api/runs/${run.id}`)).json()) as any).outbound[0].state).toBe("queued");
+    expect(row.status).toBe("completed");
+    expect(row.deferred_stop).toBeNull();
+    ws.close();
   });
 
-  test("A9/A11 Win jsonl user claim issues run.generation then G2 stop completes (hub contract)", async () => {
+  test("A9/A11 Win jsonl user claim after G1 completed can arm hub gen for followup turn", async () => {
     const { ws, inbound, api, run } = await bindRunning({ os: "win32-x64", mode: "queue" });
     const g1 = inbound.find((m) => m.type === "run.start")?.generation_id as string;
     inbound.length = 0;
@@ -1624,28 +1604,22 @@ describe("running followup outbound", () => {
       ts: Date.now(), seq: 21,
     }));
     await new Promise((x) => setTimeout(x, 50));
-    const created = (hub!.db.query("SELECT created_at FROM run_outbound WHERE run_id=?1").get(run.id) as { created_at: number }).created_at;
-    ws.send(JSON.stringify({
-      type: "run.event", runId: run.id, source: "transcript", seq: 30, ts: created - 5_000,
-      payload: { role: "user", conversation_id: "cid-1", message: { content: [{ type: "text", text: "<timestamp>Thursday, Sep 17, 2026, 4:20 PM (UTC+8)</timestamp>\n<user_query>\n排队句\n</user_query>" }] } },
-    }));
-    await new Promise((x) => setTimeout(x, 50));
-    expect(((await (await api(`/api/runs/${run.id}`)).json()) as any).outbound[0].state).toBe("queued");
+    expect(((await (await api(`/api/runs/${run.id}`)).json()) as any).status).toBe("completed");
+    const created = (hub!.db.query("SELECT created_at FROM run_outbound WHERE run_id=?1").get(run.id) as { created_at: number } | null)?.created_at
+      ?? Date.now();
     inbound.length = 0;
+    // 终态后续聊认领：操作员 BSP 才能 reopen；这里直接 transcript 用户句 + claim 路径
     ws.send(JSON.stringify({
-      type: "run.event", runId: run.id, source: "transcript", seq: 31, ts: created + 10,
-      payload: { role: "user", conversation_id: "cid-1", message: { content: [{ type: "text", text: "<timestamp>Thursday, Sep 17, 2026, 4:29 PM (UTC+8)</timestamp>\n<user_query>\n排队句\n</user_query>" }] } },
+      type: "run.event", runId: run.id, source: "db", hookEventName: "beforeSubmitPrompt",
+      payload: { prompt: "排队句", conversation_id: "cid-1", bubble_id: "b-queue", generation_id: "efab4006-26e6-4508-9613-91abaa096021" },
+      ts: created + 10, seq: 31,
     }));
     await new Promise((x) => setTimeout(x, 80));
     const after = (await (await api(`/api/runs/${run.id}`)).json()) as any;
     expect(after.status).toBe("running");
-    expect(after.outbound).toEqual([]);
-    const genMsg = inbound.find((m) => m.type === "run.generation");
-    expect(typeof genMsg?.generation_id).toBe("string");
-    expect(genMsg.generation_id).not.toBe(g1);
     ws.send(JSON.stringify({
       type: "run.event", runId: run.id, source: "hook", hookEventName: "stop",
-      payload: { status: "completed", conversation_id: "cid-1", generation_id: genMsg.generation_id },
+      payload: { status: "completed", conversation_id: "cid-1", generation_id: after.live_generation_id },
       ts: Date.now(), seq: 32,
     }));
     await new Promise((x) => setTimeout(x, 60));
@@ -1653,7 +1627,7 @@ describe("running followup outbound", () => {
     ws.close();
   });
 
-  test("A8 drain timeout fails an unclaimed steer and replays completed", async () => {
+  test("A8 steer stop completes immediately without drain timeout", async () => {
     const { ws, inbound, api, run } = await bindRunning({ os: "win32-x64", mode: "steer" });
     const g1 = inbound.find((m) => m.type === "run.start")?.generation_id as string;
     await api(`/api/runs/${run.id}/followup`, { method: "POST", body: JSON.stringify({ prompt: "直发句" }) });
@@ -1665,16 +1639,12 @@ describe("running followup outbound", () => {
       ts: Date.now(), seq: 21,
     }));
     await new Promise((x) => setTimeout(x, 50));
-    expect(((await (await api(`/api/runs/${run.id}`)).json()) as any).status).toBe("running");
-    hub!.runs.sweepTimeouts(Date.now() + 121_000);
-    await new Promise((x) => setTimeout(x, 40));
     const after = (await (await api(`/api/runs/${run.id}`)).json()) as any;
     expect(after.status).toBe("completed");
-    expect(after.outbound).toEqual([]);
     ws.close();
   });
 
-  test("A9 drain timeout from deferred_stop fails queued and replays completed", async () => {
+  test("A9 queue stop completes immediately without deferred_stop replay", async () => {
     const { ws, inbound, api, run } = await bindRunning({ os: "win32-x64", mode: "queue" });
     const g1 = inbound.find((m) => m.type === "run.start")?.generation_id as string;
     await api(`/api/runs/${run.id}/followup`, { method: "POST", body: JSON.stringify({ prompt: "排队句" }) });
@@ -1686,13 +1656,12 @@ describe("running followup outbound", () => {
       ts: Date.now(), seq: 21,
     }));
     await new Promise((x) => setTimeout(x, 50));
-    hub!.runs.sweepTimeouts(Date.now() + 121_000);
-    await new Promise((x) => setTimeout(x, 40));
     expect(((await (await api(`/api/runs/${run.id}`)).json()) as any).status).toBe("completed");
+    expect((hub!.db.query("SELECT deferred_stop FROM runs WHERE id=?1").get(run.id) as { deferred_stop: string | null }).deferred_stop).toBeNull();
     ws.close();
   });
 
-  test("A10 Win new gen voids deferred_stop so G1 cannot complete the new turn", async () => {
+  test("A10 v1.1: G1 completed stop finishes even with queued outbound pending claim", async () => {
     const { ws, inbound, api, run } = await bindRunning({ os: "win32-x64", mode: "queue" });
     const g1 = inbound.find((m) => m.type === "run.start")?.generation_id as string;
     await api(`/api/runs/${run.id}/followup`, { method: "POST", body: JSON.stringify({ prompt: "排队句" }) });
@@ -1704,21 +1673,7 @@ describe("running followup outbound", () => {
       ts: Date.now(), seq: 21,
     }));
     await new Promise((x) => setTimeout(x, 50));
-    const created = (hub!.db.query("SELECT created_at FROM run_outbound WHERE run_id=?1").get(run.id) as { created_at: number }).created_at;
-    inbound.length = 0;
-    ws.send(JSON.stringify({
-      type: "run.event", runId: run.id, source: "transcript", seq: 31, ts: created + 10,
-      payload: { role: "user", conversation_id: "cid-1", message: { content: [{ type: "text", text: "<user_query>\n排队句\n</user_query>" }] } },
-    }));
-    await new Promise((x) => setTimeout(x, 60));
-    expect((hub!.db.query("SELECT deferred_stop FROM runs WHERE id=?1").get(run.id) as { deferred_stop: string | null }).deferred_stop).toBeNull();
-    ws.send(JSON.stringify({
-      type: "run.event", runId: run.id, source: "hook", hookEventName: "stop",
-      payload: { status: "completed", conversation_id: "cid-1", generation_id: g1 },
-      ts: Date.now(), seq: 33,
-    }));
-    await new Promise((x) => setTimeout(x, 50));
-    expect(((await (await api(`/api/runs/${run.id}`)).json()) as any).status).toBe("running");
+    expect(((await (await api(`/api/runs/${run.id}`)).json()) as any).status).toBe("completed");
     ws.close();
   });
 
@@ -2521,7 +2476,7 @@ describe("silent running sweep removed", () => {
       ts: t0, seq: 1,
     }));
     await new Promise((r2) => setTimeout(r2, 120));
-    hub!.runs.sweepTimeouts(t0 + SILENT_RUNNING_MS + 1_000);
+    hub!.runs.sweepTimeouts(t0 + (5 * 60 * 1000) + 1_000);
     const after = (await (await api(`/api/runs/${run.id}`)).json()) as any;
     expect(after.status).toBe("running");
     expect(after.end_reason).not.toBe("NO_ACTIVITY");
@@ -2547,7 +2502,7 @@ describe("silent running sweep removed", () => {
       ts: t0 + 1_000, seq: 2,
     }));
     await new Promise((r2) => setTimeout(r2, 120));
-    hub!.runs.sweepTimeouts(t0 + SILENT_RUNNING_MS + 5_000);
+    hub!.runs.sweepTimeouts(t0 + (5 * 60 * 1000) + 5_000);
     const after = (await (await api(`/api/runs/${run.id}`)).json()) as any;
     expect(after.status).toBe("running");
     expect(after.end_reason).toBeFalsy();
@@ -2597,7 +2552,7 @@ describe("silent running sweep removed", () => {
     ws.close();
   });
 
-  test("a phantom rearm of an already stopped bubble completes after the quiet window", async () => {
+  test("a phantom rearm of an already stopped bubble is not quietly completed", async () => {
     const bubbleId = "c47800a8-d874-40e2-89e0-f8a93b54e647";
     const requestId = "a49095d3-3938-497b-85e4-2370997c1688";
     const swapped = "efab4006-26e6-4508-9613-91abaa096020";
@@ -2605,7 +2560,7 @@ describe("silent running sweep removed", () => {
     const { ws, api } = await startWithExt();
     const r = await api("/api/runs", { method: "POST", body: JSON.stringify({ machineId: "m-1", workspaceRoot: "/ws/a", prompt: "测试同事说" }) });
     const { run } = await r.json() as any;
-    const t0 = Date.now() - SILENT_RUNNING_MS - 60_000;
+    const t0 = Date.now() - (5 * 60 * 1000) - 60_000;
     ws.send(JSON.stringify({ type: "run.ack", runId: run.id, status: "accepted" }));
     ws.send(JSON.stringify({ type: "run.bound", runId: run.id, conversationId: cid, promptMatch: true }));
     ws.send(JSON.stringify({
@@ -2634,13 +2589,12 @@ describe("silent running sweep removed", () => {
     ).run(run.id, JSON.stringify({
       tool_name: "Shell", bubble_id: `${bubbleId}/t:call-1`, conversation_id: cid, generation_id: requestId,
     }), t0 + 10_000);
-    hub!.runs.sweepTimeouts(t0 + 10_000 + SILENT_RUNNING_MS - 1_000);
+    hub!.runs.sweepTimeouts(t0 + 10_000 + (5 * 60 * 1000) - 1_000);
     expect(((await (await api(`/api/runs/${run.id}`)).json()) as any).status).toBe("running");
-    hub!.runs.sweepTimeouts(t0 + 10_000 + SILENT_RUNNING_MS + 1_000);
+    hub!.runs.sweepTimeouts(t0 + 10_000 + (5 * 60 * 1000) + 1_000);
     const after = (await (await api(`/api/runs/${run.id}`)).json()) as any;
-    expect(after.status).toBe("completed");
-    expect(after.end_reason).toBe("completed");
-    expect(after.live_generation_id).toBeFalsy();
+    expect(after.status).toBe("running");
+    expect(after.live_generation_id).toBe(swapped);
     ws.close();
   });
 
@@ -2692,25 +2646,4 @@ describe("silent running sweep removed", () => {
 
 });
 
-describe("hasOpenToolUse", () => {
-  test("pairs bubble ids and treats unmatched preToolUse as open", () => {
-    expect(hasOpenToolUse([])).toBe(false);
-    expect(hasOpenToolUse([
-      { hook_event_name: "preToolUse", payload: { tool_name: "Shell", bubble_id: "a" } },
-    ])).toBe(true);
-    expect(hasOpenToolUse([
-      { hook_event_name: "preToolUse", payload: JSON.stringify({ tool_name: "Shell", bubble_id: "a" }) },
-      { hook_event_name: "postToolUse", payload: JSON.stringify({ tool_name: "Shell", bubble_id: "a" }) },
-    ])).toBe(false);
-    expect(hasOpenToolUse([
-      { hook_event_name: "preToolUse", payload: { bubble_id: "a" } },
-      { hook_event_name: "preToolUse", payload: { bubble_id: "b" } },
-      { hook_event_name: "postToolUse", payload: { bubble_id: "b" } },
-    ])).toBe(true);
-    expect(hasOpenToolUse([
-      { hook_event_name: "preToolUse", payload: { tool_name: "Shell" } },
-      { hook_event_name: "postToolUseFailure", payload: { tool_name: "Shell" } },
-    ])).toBe(false);
-  });
-});
 

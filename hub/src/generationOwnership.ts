@@ -103,11 +103,10 @@ export type StopInput = {
   retired: string[];
   /** Live composer already has afterAgentResponse; Cursor may then stop a sidecar gen. */
   liveTurnSettled?: boolean;
-  /** Unconsumed follow-up (`run_outbound.state` queued or steered) has not become a user turn. */
+  /** @deprecated v1.1 不再用于挡住 idle stop；保留字段以免调用方立刻炸。 */
   hasOutstandingOutbound?: boolean;
-  /** Child jsonl still open (`subagent-transcript` without `turn_ended`). */
+  /** @deprecated v1.1 不再用于挡住 idle stop。 */
   hasOutstandingBackground?: boolean;
-  /** `completed`/`success` may drain; abort/error still apply. */
   stopStatus?: unknown;
 };
 
@@ -115,6 +114,10 @@ export type StopDecision =
   | { action: "apply"; audit?: "STOP_NO_GEN_INITIAL" | "STOP_SESSION_GEN" }
   | { action: "ignore"; audit: string };
 
+/**
+ * v1.1：QUEUE_DRAIN / BG_DRAIN 已删。cid 串台仍 ignore。
+ * STOP_UNARMED 等与 live 对齐的否决仍在；下一步把「composer idle 合成 stop」收成必 apply。
+ */
 export function decideStop(input: StopInput): StopDecision {
   const owner = input.runConversationId ?? null;
   const stopCid = typeof input.stopCid === "string" && input.stopCid ? input.stopCid : null;
@@ -122,27 +125,16 @@ export function decideStop(input: StopInput): StopDecision {
   const gen = genOf(input.stopGenerationId);
   if (gen && input.retired.includes(gen)) return { action: "ignore", audit: "STOP_GEN_RETIRED" };
   const live = genOf(input.liveGenerationId);
-  let next: StopDecision;
-  if (gen && live && gen === live) next = { action: "apply" };
-  else if (gen && live && gen !== live) {
-    next = input.liveTurnSettled
+  if (gen && live && gen === live) return { action: "apply" };
+  if (gen && live && gen !== live) {
+    return input.liveTurnSettled
       ? { action: "apply", audit: "STOP_SESSION_GEN" }
       : { action: "ignore", audit: "STOP_GEN_MISMATCH" };
-  } else if (gen && !live) next = { action: "ignore", audit: "STOP_UNARMED" };
-  else if (!gen && live) next = { action: "ignore", audit: "STOP_NO_GEN" };
-  else if (!gen && !live && input.hasHubFollowup) next = { action: "ignore", audit: "STOP_NO_GEN" };
-  else next = { action: "apply", audit: "STOP_NO_GEN_INITIAL" };
-  if (next.action === "apply" && input.hasOutstandingOutbound) {
-    const s = input.stopStatus;
-    if (s === "aborted" || s === "error") return next;
-    return { action: "ignore", audit: "QUEUE_DRAIN" };
   }
-  if (next.action === "apply" && input.hasOutstandingBackground) {
-    const s = input.stopStatus;
-    if (s === "aborted" || s === "error") return next;
-    return { action: "ignore", audit: "BG_DRAIN" };
-  }
-  return next;
+  if (gen && !live) return { action: "ignore", audit: "STOP_UNARMED" };
+  if (!gen && live) return { action: "ignore", audit: "STOP_NO_GEN" };
+  if (!gen && !live && input.hasHubFollowup) return { action: "ignore", audit: "STOP_NO_GEN" };
+  return { action: "apply", audit: "STOP_NO_GEN_INITIAL" };
 }
 
 /** Cursor `sessionEnd` is session teardown, not turn-complete.

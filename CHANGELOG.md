@@ -54,6 +54,7 @@ Armada 按 **面** 发版：扩展、桌面、iOS、Android 可以不同号。RE
 - running 时纯 `system_notification`（无 `user_query`）不再武装/退役 generation；真轮 composer stop 不会变成 `STOP_GEN_RETIRED`（同卡 shell 通知竞态）。带协议 `user_query` 的续跑仍正常 rearm。中台即可，扩展不用升。
 - 卡片执行态对齐 Cursor 小豆子：Cursor idle 时协议续写不再拖收口；纯通知 idle 可 stop；协议 Briefly inform BSP / 纯 notification / 单独 preToolUse 不 reopen，真写作（思考/回复）或操作员 BSP 才拉回。删除 `NO_ACTIVITY` 结卡与中台/手机看板「已无活动」。同操作员轮次 reopen 再完成不重复弹「任务完成」/APNs。详情保留协议句、折叠纯通知。见 `docs/superpowers/specs/2026-12-11-armada-cursor-status-parity-design.md`。
 - 思考/回复 reopen 终态卡时同步武装 live generation，避免随后 stop 变 `STOP_UNARMED`、卡永久「进行中」（`r-def80545`）。
+- v1.1 拆除旁路（见设计文档 §12）：删除 phantom/orphan/unstarted 静默扫；`QUEUE_DRAIN` / `BG_DRAIN` 不再挡住已匹配的 completed stop。
 
 ### 操作员注意
 

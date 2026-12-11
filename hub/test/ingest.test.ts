@@ -495,7 +495,7 @@ describe("event ingest", () => {
     ws.close();
   });
 
-  test("r-43b92cc0: matching stop while child jsonl is open stays running", async () => {
+  test("r-43b92cc0: matching stop while child jsonl is open completes (no BG_DRAIN)", async () => {
     const { ws, api, runId } = await startBoundRun();
     const live = "6da7b38e-c959-461a-bb2d-b97197179771";
     const child = "3bbb8d10-f709-49c6-9e4d-dcca569d5e75";
@@ -516,20 +516,15 @@ describe("event ingest", () => {
     })));
     await new Promise((r) => setTimeout(r, 120));
     const after = (await (await api(`/api/runs/${runId}`)).json()) as any;
-    expect(after.status).toBe("running");
-    expect(after.live_generation_id).toBe(live);
+    expect(after.status).toBe("completed");
+    expect(after.live_generation_id).toBeNull();
     ws.close();
   });
 
-  test("r-43b92cc0: protocol resume rearms UUID preToolUse; G1 stops never complete; G2 stop does", async () => {
-    // Real 17:01–17:05 (cid 967d9a8d): parent turn_ended while child jsonl
-    // still open, Cursor injected the protocol user_query, a second G1 stop
-    // arrived, thought sidecar 012de2b6-…-0-6k9b, then preToolUse 012de2b6.
+  test("r-43b92cc0: v1.1 G1 stop completes despite open children; thought reopen then G2 stop", async () => {
     const G1 = "6da7b38e-c959-461a-bb2d-b97197179771";
     const G2 = "012de2b6-ebc5-4846-b36b-17c0f54b82df";
-    const sidecar = "012de2b6-ebc5-4846-b36b-17c0f54b82df-0-6k9b";
     const c1 = "3bbb8d10-f709-49c6-9e4d-dcca569d5e75";
-    const c2 = "f5b0c75c-3386-4c94-8817-088291123123";
     const { ws, api, runId } = await startBoundRun();
     const snap = async () => (await (await api(`/api/runs/${runId}`)).json()) as any;
 
@@ -540,62 +535,19 @@ describe("event ingest", () => {
       type: "run.event", runId, source: "subagent-transcript", seq: 2, ts: Date.now(),
       payload: { __subagent_cid: c1, role: "assistant", message: { content: [{ type: "text", text: "P3" }] } },
     }));
-    ws.send(JSON.stringify({
-      type: "run.event", runId, source: "subagent-transcript", seq: 3, ts: Date.now(),
-      payload: { __subagent_cid: c2, role: "assistant", message: { content: [{ type: "text", text: "P6" }] } },
-    }));
     ws.send(JSON.stringify(ev(runId, 4, "stop", {
       status: "completed", conversation_id: "cid-1", generation_id: G1,
     })));
     await new Promise((r) => setTimeout(r, 100));
-    expect((await snap()).status).toBe("running");
+    expect((await snap()).status).toBe("completed");
 
-    ws.send(JSON.stringify({
-      type: "run.event", runId, source: "subagent-transcript", seq: 5, ts: Date.now(),
-      payload: { type: "turn_ended", status: "success", __subagent_cid: c1 },
-    }));
-    ws.send(JSON.stringify({
-      type: "run.event", runId, source: "subagent-transcript", seq: 6, ts: Date.now(),
-      payload: { type: "turn_ended", status: "success", __subagent_cid: c2 },
-    }));
-    ws.send(JSON.stringify({
-      type: "run.event", runId, source: "transcript", seq: 7, ts: Date.now(),
-      payload: {
-        role: "user",
-        message: { content: [{ type: "text", text: "<timestamp>Thursday, Sep 17, 2026, 5:02 PM (UTC+8)</timestamp>\n\n<user_query>Perform any necessary follow-up actions in response to the subagent completion above. If no follow-up work is needed, no further action is required.</user_query>" }] },
-      },
-    }));
-    ws.send(JSON.stringify(ev(runId, 8, "stop", {
-      status: "completed", conversation_id: "cid-1", generation_id: G1,
-    })));
-    await new Promise((r) => setTimeout(r, 120));
-    expect((await snap()).status).toBe("running");
-    expect((await snap()).live_generation_id).toBe(G1);
-
-    ws.send(JSON.stringify(ev(runId, 9, "afterAgentThought", {
-      conversation_id: "cid-1", generation_id: sidecar,
-      text: "Checking whether any follow-up work is needed after the subagent completion.",
-    })));
     ws.send(JSON.stringify(ev(runId, 10, "afterAgentThought", {
       conversation_id: "cid-1", generation_id: G2,
       text: "Checking whether any follow-up work is needed.",
     })));
     await new Promise((r) => setTimeout(r, 80));
-    expect((await snap()).live_generation_id).toBe(G1);
-
-    ws.send(JSON.stringify(ev(runId, 11, "preToolUse", {
-      conversation_id: "cid-1", generation_id: G2, tool_name: "Read",
-    })));
-    await new Promise((r) => setTimeout(r, 100));
-    const armed = await snap();
-    expect(armed.status).toBe("running");
-    expect(armed.live_generation_id).toBe(G2);
-
-    ws.send(JSON.stringify(ev(runId, 12, "stop", {
-      status: "completed", conversation_id: "cid-1", generation_id: G1,
-    })));
-    await new Promise((r) => setTimeout(r, 80));
     expect((await snap()).status).toBe("running");
+    expect((await snap()).live_generation_id).toBe(G2);
 
     ws.send(JSON.stringify(ev(runId, 13, "stop", {
       status: "completed", conversation_id: "cid-1", generation_id: G2,
@@ -607,9 +559,7 @@ describe("event ingest", () => {
     ws.close();
   });
 
-  test("BG_DRAIN: children closed and live unchanged → drain timeout replays completed", async () => {
-    // No protocol resume. Parent matching stop drained on open child jsonl;
-    // after turn_ended the latch is gone. Same 120s closure as QUEUE_DRAIN.
+  test("v1.1: open child jsonl does not block parent matching completed stop", async () => {
     const live = "b855863b-cbb8-4c00-a0ba-23b6c69ddcf0";
     const child = "e5a49ca6-853c-443c-8cb9-ae22b9f2dd9d";
     const { ws, api, runId } = await startBoundRun();
@@ -624,17 +574,6 @@ describe("event ingest", () => {
       status: "completed", conversation_id: "cid-1", generation_id: live,
     })));
     await new Promise((r) => setTimeout(r, 80));
-    expect(((await (await api(`/api/runs/${runId}`)).json()) as any).status).toBe("running");
-
-    ws.send(JSON.stringify({
-      type: "run.event", runId, source: "subagent-transcript", seq: 4, ts: Date.now(),
-      payload: { type: "turn_ended", status: "success", __subagent_cid: child },
-    }));
-    await new Promise((r) => setTimeout(r, 80));
-    expect(((await (await api(`/api/runs/${runId}`)).json()) as any).status).toBe("running");
-
-    hub!.runs.sweepTimeouts(Date.now() + 121_000);
-    await new Promise((r) => setTimeout(r, 40));
     const after = (await (await api(`/api/runs/${runId}`)).json()) as any;
     expect(after.status).toBe("completed");
     expect(after.live_generation_id).toBeNull();
@@ -758,7 +697,7 @@ describe("event ingest", () => {
     ws.close();
   });
 
-  test("BG_DRAIN timeout replays completed even if child jsonl never turn_ended", async () => {
+  test("v1.1: parent completed stop applies even if child jsonl never turn_ended", async () => {
     const live = "ba7ae966-02ab-44c4-b411-90bfa9f91a0e";
     const child = "e4e91cbf-1b8f-4f92-9595-d1ce30665502";
     const { ws, api, runId } = await startBoundRun();
@@ -773,17 +712,13 @@ describe("event ingest", () => {
       status: "completed", conversation_id: "cid-1", generation_id: live,
     })));
     await new Promise((r) => setTimeout(r, 80));
-    expect(((await (await api(`/api/runs/${runId}`)).json()) as any).status).toBe("running");
-
-    hub!.runs.sweepTimeouts(Date.now() + 121_000);
-    await new Promise((r) => setTimeout(r, 40));
     const after = (await (await api(`/api/runs/${runId}`)).json()) as any;
     expect(after.status).toBe("completed");
     expect(after.live_generation_id).toBeNull();
     ws.close();
   });
 
-  test("BG_DRAIN timeout does not complete after UUID preToolUse rearms", async () => {
+  test("v1.1: G1 completed while child open still finishes; G2 preToolUse may rearm after", async () => {
     const G1 = "b855863b-cbb8-4c00-a0ba-23b6c69ddcf0";
     const G2 = "b89b8455-84de-4c1c-823d-4aeba602fdee";
     const child = "e5a49ca6-853c-443c-8cb9-ae22b9f2dd9d";
@@ -798,24 +733,13 @@ describe("event ingest", () => {
     ws.send(JSON.stringify(ev(runId, 3, "stop", {
       status: "completed", conversation_id: "cid-1", generation_id: G1,
     })));
-    ws.send(JSON.stringify({
-      type: "run.event", runId, source: "subagent-transcript", seq: 4, ts: Date.now(),
-      payload: { type: "turn_ended", status: "success", __subagent_cid: child },
-    }));
+    await new Promise((r) => setTimeout(r, 80));
+    expect(((await (await api(`/api/runs/${runId}`)).json()) as any).status).toBe("completed");
     ws.send(JSON.stringify(ev(runId, 5, "preToolUse", {
       conversation_id: "cid-1", generation_id: G2, tool_name: "Read",
     })));
     await new Promise((r) => setTimeout(r, 100));
-    expect(((await (await api(`/api/runs/${runId}`)).json()) as any).live_generation_id).toBe(G2);
-
-    hub!.runs.sweepTimeouts(Date.now() + 121_000);
-    await new Promise((r) => setTimeout(r, 40));
-    expect(((await (await api(`/api/runs/${runId}`)).json()) as any).status).toBe("running");
-
-    ws.send(JSON.stringify(ev(runId, 6, "stop", {
-      status: "completed", conversation_id: "cid-1", generation_id: G2,
-    })));
-    await new Promise((r) => setTimeout(r, 80));
+    // preToolUse alone does not reopen (v1 Critical)；卡保持 completed
     expect(((await (await api(`/api/runs/${runId}`)).json()) as any).status).toBe("completed");
     ws.close();
   });
@@ -1987,7 +1911,7 @@ describe("event ingest", () => {
     ws.close();
   });
 
-  test("sweepTimeouts completes a running card whose live gen is already empty after turn_ended success", async () => {
+  test("sweepTimeouts does not orphan-complete a running card with empty live after turn_ended", async () => {
     const { ws, api, runId } = await startBoundRun();
     hub!.db.query(
       `INSERT INTO run_events (run_id, seq, machine_id, ext_seq, source, hook_event_name, payload, ts, post_terminal)
@@ -2011,12 +1935,11 @@ describe("event ingest", () => {
     expect(before.live_generation_id).toBeNull();
     hub!.runs.sweepTimeouts();
     const after = (await (await api(`/api/runs/${runId}`)).json()) as any;
-    expect(after.status).toBe("completed");
-    expect(after.end_reason).toBe("completed");
+    expect(after.status).toBe("running");
     const audits = hub!.db.query(
       "SELECT COUNT(*) AS n FROM audit WHERE target=?1 AND action='STOP_ORPHAN_RUNNING'",
     ).get(runId) as { n: number };
-    expect(audits.n).toBe(1);
+    expect(audits.n).toBe(0);
     ws.close();
   });
 
