@@ -4,9 +4,12 @@ import { homedir, hostname } from "os";
 import { join } from "path";
 import { parseAttachmentIds } from "./blobs";
 import { ACTIVE_STATUSES } from "./concurrency";
+import { listAdoptCandidates } from "./composerAdopt";
 import {
-  composerBindAnchor, composerFeedWatches, composerTreeBusy, cursorFromEmitted, HEADER_CREATED_SKEW_MS, matchComposer, pickLocalMachineId, planComposerTick,
-  readComposerHead, readComposerTurnInFlight, readComposerView, readHeaderCandidates, seedCursor, unlatchForStopResend,
+  composerBindAnchor, composerFeedWatches, composerTreeBusy,
+  cursorFromEmitted, HEADER_CREATED_SKEW_MS, matchComposer, pickLocalMachineId, planComposerTick,
+  readComposerHead, readComposerTurnInFlight, readComposerView, readHeaderCandidates, seedCursor,
+  unlatchForStopResend,
   type ComposerCursor, type ComposerView,
 } from "./composerDb";
 import { ingestEvent } from "./ingest";
@@ -38,6 +41,65 @@ type RunLite = {
   live_generation_id: string | null;
 };
 
+type FeedDb = {
+  query(sql: string): { all(...args: unknown[]): unknown[]; get(...args: unknown[]): unknown };
+};
+
+/** feed 编排层：候选人扫描与落库分开，这里只串起来并合并进本拍 runs。 */
+function adoptCursorComposers(
+  opts: { hub: FeedDb; runs: RunService; registry: Registry },
+  localId: string,
+  cursorDb: FeedDb,
+  runs: RunLite[],
+): RunLite[] {
+  const machine = opts.registry.getMachine(localId);
+  const openWorkspaces = machine ? (JSON.parse(machine.open_workspaces || "[]") as string[]) : [];
+  const boundCids = new Set(
+    (opts.hub.query(
+      `SELECT conversation_id AS cid FROM runs
+       WHERE machine_id=?1 AND archived_at IS NULL AND conversation_id IS NOT NULL`,
+    ).all(localId) as { cid: string }[]).map((r) => r.cid),
+  );
+  const pendingWorkspaces = runs
+    .filter((r) => !r.conversation_id && (
+      r.status === "dispatched" || r.status === "binding" || r.end_reason === "BIND_TIMEOUT"
+    ))
+    .map((r) => r.workspace_root);
+
+  const next = [...runs];
+  for (const c of listAdoptCandidates(cursorDb, { openWorkspaces, boundCids, pendingWorkspaces })) {
+    const adopted = opts.runs.adoptFromCursorComposer({
+      machineId: localId,
+      workspaceRoot: c.workspaceRoot,
+      conversationId: c.conversationId,
+      prompt: c.prompt,
+      generationId: c.generationId,
+    });
+    if ("error" in adopted) {
+      console.warn(`composer-db adopt skip ${c.conversationId} ${adopted.error}`);
+      continue;
+    }
+    const run = adopted.run as RunLite;
+    console.log(`composer-db adopt ${run.id} ${c.conversationId}`);
+    boundCids.add(c.conversationId);
+    if (!next.some((r) => r.id === run.id)) {
+      next.push({
+        id: run.id,
+        workspace_root: run.workspace_root,
+        prompt: run.prompt,
+        status: run.status,
+        conversation_id: run.conversation_id,
+        created_at: run.created_at,
+        started_at: run.started_at,
+        attachments: run.attachments ?? "[]",
+        end_reason: run.end_reason,
+        live_generation_id: run.live_generation_id,
+      });
+    }
+  }
+  return next;
+}
+
 export function startComposerFeed(opts: {
   hub: Database;
   runs: RunService;
@@ -57,10 +119,10 @@ export function startComposerFeed(opts: {
     if (!path || !existsSync(path)) return null;
     try {
       cursor = new Database(path, { readonly: true });
-      return cursor;
     } catch {
       return null;
     }
+    return cursor;
   };
 
   // reopen 只认读库 in flight：把本机 state.vscdb 的读法借给 RunService。
@@ -97,7 +159,10 @@ export function startComposerFeed(opts: {
       cursors.clear();
       return;
     }
-    const runs = (opts.hub.query(
+    const db = open();
+    if (!db) return;
+
+    let runs = (opts.hub.query(
       `SELECT id, workspace_root, prompt, status, conversation_id, created_at, started_at, attachments, end_reason, live_generation_id
        FROM runs
        WHERE machine_id=?1 AND archived_at IS NULL
@@ -105,9 +170,6 @@ export function startComposerFeed(opts: {
     ).all(localId) as RunLite[]).filter((r) => composerFeedWatches(r));
     const active = new Set(runs.map((r) => r.id));
     for (const id of cursors.keys()) if (!active.has(id)) cursors.delete(id);
-    if (!runs.length) return;
-    const db = open();
-    if (!db) return;
 
     const pending = runs.filter((r) => !r.conversation_id && (
       r.status === "dispatched" || r.status === "binding" || r.end_reason === "BIND_TIMEOUT"
@@ -131,6 +193,11 @@ export function startComposerFeed(opts: {
         run.status = "running";
       }
     }
+
+    // 编排：扫候选人（composerAdopt）→ 落库（RunService）→ 本拍并进盯梢列表。
+    runs = adoptCursorComposers(opts, localId, db, runs);
+
+    if (!runs.length) return;
 
     for (const run of runs) {
       const cid = run.conversation_id;

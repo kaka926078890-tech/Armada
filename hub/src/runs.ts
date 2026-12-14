@@ -829,6 +829,68 @@ export class RunService {
     });
   }
 
+  /**
+   * Cursor 主对话已开跑、Armada 尚无卡 → 建 running 卡并绑 cid（不 createNew）。
+   * 已有同 cid 卡：在途直接返回；终态则 reopen+武装。
+   */
+  adoptFromCursorComposer(input: {
+    machineId: string;
+    workspaceRoot: string;
+    conversationId: string;
+    prompt: string;
+    generationId?: string | null;
+  }): { run: any } | { error: string } {
+    const cid = typeof input.conversationId === "string" ? input.conversationId.trim() : "";
+    const prompt = typeof input.prompt === "string" ? input.prompt.trim() : "";
+    const workspaceRoot = typeof input.workspaceRoot === "string" ? input.workspaceRoot.trim() : "";
+    if (!cid) return { error: "NO_CID" };
+    if (!prompt) return { error: "EMPTY_PROMPT" };
+    if (!workspaceRoot) return { error: "WORKSPACE_NOT_OPEN" };
+
+    const m = this.registry.getMachine(input.machineId);
+    if (!m || m.status !== "online") return { error: "MACHINE_OFFLINE" };
+    const open = JSON.parse(m.open_workspaces || "[]") as string[];
+    if (!workspacePathIn(workspaceRoot, open)) return { error: "WORKSPACE_NOT_OPEN" };
+
+    const existing = this.db.query(
+      `SELECT * FROM runs WHERE conversation_id=?1 AND archived_at IS NULL ORDER BY created_at DESC LIMIT 1`,
+    ).get(cid) as { id: string; status: string; end_reason: string | null } | null;
+    if (existing) {
+      if ((ACTIVE_STATUSES as readonly string[]).includes(existing.status)) {
+        return { run: this.get(existing.id) };
+      }
+      if (existing.end_reason === "OPERATOR_CLOSED") return { error: "OPERATOR_CLOSED" };
+      if (isStatus(existing.status, TERMINAL_STATUSES) || existing.status === "unknown") {
+        this.reopenWhenDbBusy(existing.id, {
+          busyConfirmed: true,
+          preferredGen: input.generationId,
+        });
+        const run = this.get(existing.id);
+        return run ? { run } : { error: "NOT_FOUND" };
+      }
+      return { run: this.get(existing.id) };
+    }
+
+    const win = this.registry.findWindowForWorkspace(input.machineId, workspaceRoot);
+    if (!win) return { error: "WORKSPACE_NOT_OPEN" };
+
+    const id = `r-${randomUUID()}`;
+    const now = Date.now();
+    const nextSeq = this.outbound.nextDispatchSeq(input.machineId);
+    this.db.query(
+      `INSERT INTO runs (id, machine_id, window_id, workspace_root, prompt, status, conversation_id, parent_run_id, created_at, started_at, queued_at, dispatch_seq, attachments, model, model_params)
+       VALUES (?1,?2,?3,?4,?5,'running',?6,NULL,?7,?8,NULL,?9,'[]',NULL,NULL)`,
+    ).run(id, input.machineId, win.windowId, workspaceRoot, prompt, cid, now, now, nextSeq);
+    this.armLiveForReopen(id, input.generationId);
+    this.audit("hub", "run.adopt.cursor", id, {
+      machineId: input.machineId,
+      workspaceRoot,
+      conversationId: cid,
+    });
+    this.sse.broadcast(id, { type: "run.status", runId: id, status: "running" });
+    return { run: this.get(id) };
+  }
+
   /** reopen 后须有 live，否则 Cursor 收口 gen 易对不上、手机收不到 completed。 */
   private armLiveForReopen(runId: string, preferredGen?: string | null): string | null {
     const run = this.get(runId);

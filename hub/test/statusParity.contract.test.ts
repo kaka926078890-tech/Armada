@@ -7,6 +7,7 @@ import {
   STOP_RESEND_MAX, composerTreeBusy, composerTurnInFlight, emptyCursor, planComposerTick, unlatchForStopResend,
   type ComposerBubble, type ComposerView,
 } from "../src/composerDb";
+import { shouldAdoptComposer } from "../src/composerAdopt";
 import { decideStop, retiredAfterRearm } from "../src/generationOwnership";
 import { ALERT_STATUSES, ALERT_TITLE, isAlertStatus, operatorNotifyKey } from "../src/alertNotify";
 import { LIVE_STATUSES } from "../src/runStatus";
@@ -254,5 +255,16 @@ describe("status parity contracts", () => {
     expect(retiredAfterRearm([prefer, "other"], prefer, prev)).toEqual(["other", prev]);
     expect(operatorNotifyKey({ alertPrompt: "round1", prompt: "p" }))
       .not.toBe(operatorNotifyKey({ alertPrompt: "round2", prompt: "p" }));
+  });
+
+  test("C9: Cursor-native adopt gate — busy unbound main only (see composerAdopt.test)", () => {
+    expect(shouldAdoptComposer({
+      isSubagent: false, alreadyBound: false, workspaceOpen: true,
+      pendingDispatchInWorkspace: false, busy: true, firstUserText: "hi",
+    })).toBe(true);
+    expect(shouldAdoptComposer({
+      isSubagent: true, alreadyBound: false, workspaceOpen: true,
+      pendingDispatchInWorkspace: false, busy: true, firstUserText: "hi",
+    })).toBe(false);
   });
 });
