@@ -229,12 +229,16 @@ describe("composer table plan", () => {
     expect(cursor.stopped).toBe(false);
   });
 
-  test("aborted status is never composerTurnInFlight even with leftover blocking flags", () => {
+  test("aborted without unfinishedRunAt is not composerTurnInFlight even with leftover blocking flags", () => {
     expect(composerTurnInFlight({
       status: "aborted",
       hasBlockingPendingActions: true,
       hasPendingPlan: true,
     })).toBe(false);
+    expect(composerTurnInFlight({
+      status: "aborted",
+      unfinishedRunAt: 1_700_000_000_000,
+    })).toBe(true);
     expect(composerTurnInFlight({ status: "generating" })).toBe(true);
   });
 

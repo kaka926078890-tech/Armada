@@ -17,7 +17,7 @@
 | 项 | 内容 |
 | --- | --- |
 | 问题 | 看板 busy/idle 仍被 generation 武装、`decideStop` 闸门、静默扫、协议/队列/子代理旁路左右；不是 Cursor 小豆子的薄映射。操作员要求：**完整按 Cursor，冗余/兜底/特殊逻辑都不应存在。** |
-| 核心方案 | **`runs.status` busy = 父∪未结束 Task 子的 `composerTurnInFlight`（与 Cursor loading 同源字段；applying 能读到则纳入）。双 idle → 立刻终态。** 详情原样映射对话。完成通知按操作员轮次去重。按 §12 **拆除**静默扫、QUEUE/BG_DRAIN、文案三分、transcript reopen 兜底、为过闸而武装等旁路。 |
+| 核心方案 | **`runs.status` busy = 父∪未结束 Task 子的 `composerTurnInFlight`（generating/Ask/plan，或 Agents Window 的 `unfinishedRunAt`）。双 idle → 立刻终态。** 详情原样映射对话。完成通知按操作员轮次去重。按 §12 **拆除**静默扫、QUEUE/BG_DRAIN、文案三分、transcript reopen 兜底、为过闸而武装等旁路。 |
 | 关键约束 | ① 不另造状态机与文案。② 一卡一 `conversation_id`。③ 收口 p95 ≤ 读库 2 周期（默认 ≤2s）；>3s 无协议托底算回归。④ 取消 = 代停 Cursor，**失败不先改卡**。⑤ Windows 库内 `aborted`+正文 → `completed`（跟 UI done）。⑥ generation / `STOP_*` **只审计，不否决已读到的 idle**。⑦ Task 子 busy 只认子 composer inFlight，不认 `closed` 粘滞 / 终态后再靠 transcript reopen。 |
 | 明确不做 | 进程/DOM 猜状态；任何静默时长结卡（含 `NO_ACTIVITY`、phantom/orphan/unstarted）；为协议句拖延收口；idle 时用协议 BSP 拉回 running；为 `STOP_UNARMED` 再叠「reopen 武装」补丁；用 `closed`/正文事件钉死父卡；关窗映射成 completed；推公司仓（除非点名）。 |
 
@@ -48,7 +48,7 @@ flowchart LR
 | # | 原始诉求 | 设计映射 |
 | --- | --- | --- |
 | R1 | 卡片运行结束跟随 Cursor | busy = `composerTurnInFlight`；灭则 stop |
-| R2 | Cursor 停了又跑，卡也跟随 | **仅当本拍读到父 composer 又 in flight** 才 `running`；不靠协议/通知文案白名单，不为过闸而武装 |
+| R2 | Cursor 停了又跑，卡也跟随 | **本拍读到父（或 Task 子）又 in flight** 才 `running`（含 Agents Window：`aborted`+`unfinishedRunAt`）；不靠协议/通知文案白名单，不为过闸而武装 |
 | R3 | 详情完整对照 Cursor | 主对话+思考+工具；纯 notification 折叠；协议句进时间线；subagent 可展开 |
 | R4 | 完成要通知；reopen 不重复吵 | 操作员轮次首次 completed 通知一次 |
 | R5 | 不另造状态机/文案 | 删静默文案与全部静默结卡；薄映射 |

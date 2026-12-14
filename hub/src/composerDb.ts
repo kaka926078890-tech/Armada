@@ -48,6 +48,11 @@ export type ComposerView = {
   hasBlockingPendingActions?: boolean;
   /** Glass agent header: pending plan approval. */
   hasPendingPlan?: boolean;
+  /**
+   * Cursor `unfinishedRunAt`. Agents Window (NAL) often keeps status `aborted`
+   * while this is set — that is still busy. Idle `completed` clears it.
+   */
+  unfinishedRunAt?: number | null;
   /** Composer-level `errorDetails`. A bubble may carry its own `errorText`. */
   errorText?: string;
   subagentIds: string[];
@@ -282,6 +287,8 @@ export function parseComposer(cid: string, raw: unknown, bubbles: ComposerBubble
     ? o.subagentComposerIds.filter((x): x is string => typeof x === "string" && !!x)
     : [];
   const gen = generationField(o, "chatGenerationUUID");
+  const unfinishedRaw = o.unfinishedRunAt;
+  const unfinishedRunAt = typeof unfinishedRaw === "number" && unfinishedRaw > 0 ? unfinishedRaw : null;
   return {
     cid,
     status: typeof o.status === "string" ? o.status : "",
@@ -290,6 +297,7 @@ export function parseComposer(cid: string, raw: unknown, bubbles: ComposerBubble
     lastGenerationId: generationField(o, "latestChatGenerationUUID"),
     hasBlockingPendingActions: o.hasBlockingPendingActions === true,
     hasPendingPlan: o.hasPendingPlan === true,
+    unfinishedRunAt,
     errorText: composerErrorText(o.errorDetails),
     subagentIds: ids,
     bubbles,
@@ -499,10 +507,10 @@ function doneStatus(status: string): boolean {
 }
 
 /**
- * Glass sidebar busy (`c0n` / `isComposerRunning`): in progress when generating,
- * or when Ask / plan blocks the agent. chatGenerationUUID and queueItems alone
- * do not light the sidebar dot — do not treat them as busy here.
- * aborted / error：侧栏已灭；残留 blocking/plan 标志不得当成 busy（否则 reopen 假亮）。
+ * Cursor loading / glass busy：
+ * - `generating` / Ask / plan
+ * - Agents Window：status 常停在 `aborted`，但会写 `unfinishedRunAt`（真 busy）
+ * 不认：残留 chatGenerationUUID、queueItems、纯 aborted/error 无 unfinishedRunAt。
  */
 export function composerTurnInFlight(snap: {
   status: string;
@@ -510,8 +518,11 @@ export function composerTurnInFlight(snap: {
   queueCount?: number;
   hasBlockingPendingActions?: boolean;
   hasPendingPlan?: boolean;
+  unfinishedRunAt?: number | null;
   bubbles?: readonly ComposerBubble[];
 }): boolean {
+  // NAL：直接在 Cursor 续聊时 status=aborted 但 unfinishedRunAt 仍在 → 卡片须 running。
+  if (typeof snap.unfinishedRunAt === "number" && snap.unfinishedRunAt > 0) return true;
   if (snap.status === "aborted" || snap.status === "error") return false;
   if (snap.status === "generating") return true;
   if (snap.hasBlockingPendingActions) return true;
@@ -767,10 +778,13 @@ export function readComposerTurnInFlight(db: Kv, cid: string): boolean {
     const o = asRecord(JSON.parse(raw));
     if (!o) return false;
     const status = typeof o.status === "string" ? o.status : "";
+    const unfinishedRaw = o.unfinishedRunAt;
+    const unfinishedRunAt = typeof unfinishedRaw === "number" && unfinishedRaw > 0 ? unfinishedRaw : null;
     return composerTurnInFlight({
       status,
       hasBlockingPendingActions: o.hasBlockingPendingActions === true,
       hasPendingPlan: o.hasPendingPlan === true,
+      unfinishedRunAt,
     });
   } catch {
     return false;

@@ -804,6 +804,7 @@ export class RunService {
     }
     if (!this.composerInFlight(run.machine_id, owner)) return false;
     this.setStatus(runId, "running", { ended_at: null, end_reason: null, started_at: Date.now() }, "extension");
+    this.audit("hub", "run.reopen.in_flight", runId, {});
     return true;
   }
 
