@@ -60,6 +60,7 @@ Armada 按 **面** 发版：扩展、桌面、iOS、Android 可以不同号。RE
 - middleware 假完成（`r-3acc473d`）：busy = 父∪Task 子 `composerTurnInFlight`（loading 并集）。子仍 generating 时不收父卡；双 idle 立刻 stop。删除 transcript `reopenWhenOpenSubagent` 与 `closed` 粘滞挡停；终态仅在读库仍 busy 时 `reopenWhenDbBusy`。
 - 直接在 Cursor（Agents Window）续聊：库内 status 常停在 `aborted`，但会写 `unfinishedRunAt`。busy 认 **`unfinishedRunAt` + 仍有 live `chatGenerationUUID`**（裸 ura 是旧 Task 粘滞，不钉卡）。终态卡可 reopen，回合结束仍发 completed，方便手机通知。
 - feed：DB 已是 `running` 但 cursor 仍被历史 `stop` 闩住时解闩，避免 hub 重启后 idle 永不再发 stop（假 loading）。
+- `decideStop`：无 live 时 retired gen 的 stop 改为 apply（直接续聊 reopen 后常见）；有 live 时仍 ignore RETIRED，保护在跑续聊。
 
 - 看板在途对齐 Cursor 侧栏小点（glass `c0n` / `isComposerRunning`）：只认 `generating`、Ask 阻塞、待确认计划。不再把残留 `chatGenerationUUID` / `queueItems` / `unfinishedRunAt` 当 busy。
 - 去掉 `unfinishedRunAt` 专用收口。中途 abort 且侧栏已 idle（`!composerTurnInFlight`）即收；`livedGens` 只审计（v1.1 序 3 覆盖旧 `r-7d236cbc` / `r-02f61132` 闸门）。

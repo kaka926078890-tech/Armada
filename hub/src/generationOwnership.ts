@@ -117,7 +117,8 @@ export type StopDecision =
 
 /**
  * v1.1：composer idle 合成 stop（对得上 live / 无 live）必 apply。
- * 迟到的旧 gen（retired / 与 live 不符）仍 ignore，避免砍掉正在跑的续聊。
+ * 有 live 时：retired / 与 live 不符仍 ignore，避免砍掉正在跑的续聊。
+ * 无 live 时：retired 也 apply（Cursor 直接续聊 reopen 后常无新武装，旧 gen 已在 retired）。
  * 无 gen 但还有 live：ignore（STOP_NO_GEN），等带 gen 的 idle stop。
  */
 export function decideStop(input: StopInput): StopDecision {
@@ -125,8 +126,11 @@ export function decideStop(input: StopInput): StopDecision {
   const stopCid = typeof input.stopCid === "string" && input.stopCid ? input.stopCid : null;
   if (stopCid && owner && stopCid !== owner) return { action: "ignore", audit: "STOP_CID_MISMATCH" };
   const gen = genOf(input.stopGenerationId);
-  if (gen && input.retired.includes(gen)) return { action: "ignore", audit: "STOP_GEN_RETIRED" };
   const live = genOf(input.liveGenerationId);
+  if (gen && input.retired.includes(gen)) {
+    if (live) return { action: "ignore", audit: "STOP_GEN_RETIRED" };
+    return { action: "apply", audit: "STOP_UNARMED" };
+  }
   if (gen && live && gen === live) return { action: "apply" };
   if (gen && live && gen !== live) return { action: "ignore", audit: "STOP_GEN_MISMATCH" };
   if (gen && !live) return { action: "apply", audit: "STOP_UNARMED" };

@@ -165,7 +165,9 @@ describe("decideStop", () => {
       retired: [] as string[],
     };
     expect(decideStop({ ...base, stopCid: "child" })).toEqual({ action: "ignore", audit: "STOP_CID_MISMATCH" });
-    expect(decideStop({ ...base, retired: [G] })).toEqual({ action: "ignore", audit: "STOP_GEN_RETIRED" });
+    // 无 live：retired 也 apply（直接续聊 reopen 后常见）；有 live 才 ignore RETIRED。
+    expect(decideStop({ ...base, retired: [G] })).toEqual({ action: "apply", audit: "STOP_UNARMED" });
+    expect(decideStop({ ...base, retired: [G], liveGenerationId: GOLD })).toEqual({ action: "ignore", audit: "STOP_GEN_RETIRED" });
     expect(decideStop({ ...base, liveGenerationId: GOLD })).toEqual({ action: "ignore", audit: "STOP_GEN_MISMATCH" });
     expect(decideStop({ ...base, liveGenerationId: null })).toEqual({ action: "apply", audit: "STOP_UNARMED" });
     expect(decideStop({ ...base, stopGenerationId: null, liveGenerationId: G })).toEqual({ action: "ignore", audit: "STOP_NO_GEN" });

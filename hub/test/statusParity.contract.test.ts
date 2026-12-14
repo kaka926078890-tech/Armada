@@ -40,7 +40,7 @@ describe("status parity contracts", () => {
     expect(composerTurnInFlight({ status: "aborted", unfinishedRunAt: null, generationId: "uuid" })).toBe(false);
   });
 
-  test("C2: matching live stop applies; late retired/mismatch ignored (protect follow-up)", () => {
+  test("C2: matching live stop applies; late retired/mismatch ignored only while live exists", () => {
     const cid = "cid";
     const g = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa";
     const other = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb";
@@ -56,6 +56,11 @@ describe("status parity contracts", () => {
       stopCid: cid, runConversationId: cid, stopGenerationId: g, liveGenerationId: other,
       hasHubFollowup: true, retired: [g],
     }).action).toBe("ignore");
+    // 无 live：retired stop 仍 apply（假 loading 根因）。
+    expect(decideStop({
+      stopCid: cid, runConversationId: cid, stopGenerationId: g, liveGenerationId: null,
+      hasHubFollowup: true, retired: [g],
+    })).toEqual({ action: "apply", audit: "STOP_UNARMED" });
   });
 
   test("C3: follow-up on stale completed shell does not stop before this turn lived", () => {
