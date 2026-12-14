@@ -69,6 +69,8 @@ export function openDb(home: string): Database {
   ensureColumn(db, "runs", "alert_prompt", "alert_prompt TEXT");
   ensureColumn(db, "runs", "pending_ask", "pending_ask TEXT");
   ensureColumn(db, "runs", "deferred_stop", "deferred_stop TEXT");
+  /** 操作员点取消的时刻；hub 重启后仍能把随后 idle stop 记成 cancelled。 */
+  ensureColumn(db, "runs", "cancel_requested_at", "cancel_requested_at INTEGER");
   ensureColumn(db, "runs", "chatgpt_thread_id", "chatgpt_thread_id TEXT");
   ensureColumn(db, "runs", "chatgpt_turn_id", "chatgpt_turn_id TEXT");
   ensureColumn(db, "runs", "last_event_at", "last_event_at INTEGER");

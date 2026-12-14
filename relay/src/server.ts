@@ -523,7 +523,7 @@ export function createRelayServer(opts: {
     const activityAt = incomingActivity ?? (typeof storedActivity === "number" && storedActivity > 0 ? storedActivity : null);
     const clockMs = (value: unknown): number | null =>
       typeof value === "number" && Number.isFinite(value) && value > 0 ? value : null;
-    const live = ["created", "queued", "dispatched", "binding", "running"].includes(String(status ?? ""));
+    const live = (LIVE_STATUSES as readonly string[]).includes(String(status ?? ""));
     const startedAt = clockMs(snap.startedAt) ?? clockMs((existing as { started_at?: number | null } | undefined)?.started_at);
     const endedAt = clockMs(snap.endedAt) ?? (live ? null : clockMs((existing as { ended_at?: number | null } | undefined)?.ended_at));
     const storedProgress = (existing as { progress?: string | null } | undefined)?.progress;

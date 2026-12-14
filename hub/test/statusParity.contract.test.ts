@@ -1,0 +1,122 @@
+/**
+ * 执行态契约白名单（行为，不锁实现细节）。
+ * 通过 = 产品目标成立；失败 = 回归，不得用旁路补丁糊弄。
+ */
+import { describe, expect, test } from "bun:test";
+import {
+  STOP_RESEND_MAX, composerTurnInFlight, emptyCursor, planComposerTick, unlatchForStopResend,
+  type ComposerBubble, type ComposerView,
+} from "../src/composerDb";
+import { decideStop } from "../src/generationOwnership";
+import { ALERT_STATUSES, ALERT_TITLE, isAlertStatus, operatorNotifyKey } from "../src/alertNotify";
+import { LIVE_STATUSES } from "../src/runStatus";
+import * as webNotify from "../web/src/completionNotify";
+import * as relayNotify from "../../relay/src/notifyEdge";
+
+function bubble(partial: Partial<ComposerBubble> & { id: string }): ComposerBubble {
+  return {
+    type: 2, text: "", thinking: "", toolName: "", toolStatus: "", subagentComposerId: "", requestId: "",
+    ...partial,
+  };
+}
+
+function snap(partial: Partial<ComposerView> & { cid: string }): ComposerView {
+  return { status: "generating", generationId: "gen-1", subagentIds: [], bubbles: [], ...partial };
+}
+
+describe("status parity contracts", () => {
+  test("C1: busy only when generating / Ask / plan; aborted never busy", () => {
+    expect(composerTurnInFlight({ status: "generating" })).toBe(true);
+    expect(composerTurnInFlight({ status: "none", hasBlockingPendingActions: true })).toBe(true);
+    expect(composerTurnInFlight({ status: "none", hasPendingPlan: true })).toBe(true);
+    expect(composerTurnInFlight({ status: "aborted", hasBlockingPendingActions: true })).toBe(false);
+    expect(composerTurnInFlight({ status: "completed", generationId: "uuid-left" })).toBe(false);
+  });
+
+  test("C2: matching live stop applies; late retired/mismatch ignored (protect follow-up)", () => {
+    const cid = "cid";
+    const g = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa";
+    const other = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb";
+    expect(decideStop({
+      stopCid: cid, runConversationId: cid, stopGenerationId: g, liveGenerationId: g,
+      hasHubFollowup: true, retired: [],
+    })).toEqual({ action: "apply" });
+    expect(decideStop({
+      stopCid: cid, runConversationId: cid, stopGenerationId: g, liveGenerationId: other,
+      hasHubFollowup: true, retired: [],
+    }).action).toBe("ignore");
+    expect(decideStop({
+      stopCid: cid, runConversationId: cid, stopGenerationId: g, liveGenerationId: other,
+      hasHubFollowup: true, retired: [g],
+    }).action).toBe("ignore");
+  });
+
+  test("C3: follow-up on stale completed shell does not stop before this turn lived", () => {
+    const prior = emptyCursor();
+    prior.users = ["u1"];
+    prior.assistants = ["a1"];
+    prior.assistantText = { a1: "done" };
+    prior.generationId = "gen-1";
+    prior.armedGen = "gen-1";
+    prior.sawGeneration = true;
+    prior.livedGens = ["gen-1"];
+    prior.stopped = true;
+    const { events, cursor } = planComposerTick(snap({
+      cid: "cid-1",
+      status: "completed",
+      generationId: null,
+      bubbles: [
+        bubble({ id: "u1", type: 1, text: "first", requestId: "gen-1" }),
+        bubble({ id: "a1", type: 2, text: "done", turnDurationMs: 10 }),
+        bubble({ id: "u2", type: 1, text: "先复述", requestId: "gen-2" }),
+      ],
+    }), [], prior);
+    expect(events.find((e) => e.hook === "stop")).toBeUndefined();
+    expect(cursor.stopped).toBe(false);
+  });
+
+  test("C3b: new user while uuid still equals prior gen does not stop before lived", () => {
+    const prior = emptyCursor();
+    prior.users = ["u1"];
+    prior.assistants = ["a1"];
+    prior.assistantText = { a1: "done" };
+    prior.generationId = "gen-1";
+    prior.armedGen = "gen-1";
+    prior.sawGeneration = true;
+    prior.livedGens = ["gen-1"];
+    prior.stopped = true;
+    const { events, cursor } = planComposerTick(snap({
+      cid: "cid-1",
+      status: "completed",
+      generationId: "gen-1",
+      bubbles: [
+        bubble({ id: "u1", type: 1, text: "first", requestId: "gen-1" }),
+        bubble({ id: "a1", type: 2, text: "done", turnDurationMs: 10 }),
+        bubble({ id: "u2", type: 1, text: "续一句", requestId: "gen-2" }),
+      ],
+    }), [], prior);
+    expect(events.find((e) => e.hook === "stop")).toBeUndefined();
+    expect(cursor.stopped).toBe(false);
+  });
+
+  test("C4: stop resend unlatch is bounded", () => {
+    let c = emptyCursor();
+    c.stopped = true;
+    for (let i = 0; i < STOP_RESEND_MAX; i++) {
+      const u = unlatchForStopResend(c, "live");
+      expect(u.allowed).toBe(true);
+      c = { ...u.cursor, stopped: true };
+    }
+    expect(unlatchForStopResend(c, "live").allowed).toBe(false);
+  });
+
+  test("C5: alert constants are single-sourced across hub/web and relay", () => {
+    expect([...webNotify.ALERT_STATUSES]).toEqual([...ALERT_STATUSES]);
+    expect([...relayNotify.ALERT_STATUSES]).toEqual([...ALERT_STATUSES]);
+    expect(webNotify.ALERT_TITLE.completed).toBe(ALERT_TITLE.completed);
+    expect(relayNotify.ALERT_TITLE.aborted).toBe(ALERT_TITLE.aborted);
+    expect(isAlertStatus("completed")).toBe(true);
+    expect(operatorNotifyKey({ alertPrompt: "a", prompt: "b" })).toBe("a\nb");
+    expect(LIVE_STATUSES).toContain("running");
+  });
+});

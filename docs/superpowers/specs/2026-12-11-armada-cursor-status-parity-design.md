@@ -296,6 +296,7 @@ idle 收口初版、删 `NO_ACTIVITY`/「已无活动」、通知去重、详情
 | 2026-12-11 | 初稿；v1 落地；Critical 修订（协议 BSP / 通知 / APNs / 手机文案） |
 | 2026-12-11 | **v1.1 拆除基准**：锁定「完整按 Cursor、拆冗余兜底特殊逻辑」；新增 §12 拆除清单与实施序；R2/R8 与 ownership 降级；明确不做 reopen 武装补丁 |
 | 2026-12-14 | §12.A：代码侧清掉 deferred-stop / QUEUE·BG 残骸（列可残留仅清理） |
+| 2026-12-14 | 工程化落地：RunService 拆 Outbound/Ask/ChatGPT；ALERT_* 单源；cancel_requested_at 持久化；probe 三态 null；陈旧 uuid+新用户不早停；契约测 `statusParity.contract.test.ts`。unstarted 不恢复静默扫——注入失败走扩展 `FOLLOWUP_NOT_STARTED` 回执。 |
 
 ---
 

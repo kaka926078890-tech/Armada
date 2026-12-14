@@ -1,14 +1,10 @@
-export const NEED_INPUT_TITLE = "Armada 需要你处理";
+import {
+  ALERT_STATUSES, ALERT_TITLE, NEED_INPUT_TITLE, isAlertStatus, operatorNotifyKey,
+  type AlertStatus,
+} from "../../hub/src/alertNotify";
 
-export const ALERT_STATUSES = ["completed", "error", "unknown", "aborted"] as const;
-export type AlertStatus = (typeof ALERT_STATUSES)[number];
-
-export const ALERT_TITLE: Record<AlertStatus, string> = {
-  completed: "Armada 任务完成",
-  error: "Armada 任务失败",
-  unknown: "Armada 任务异常",
-  aborted: "Armada 任务已中止",
-};
+export { ALERT_STATUSES, ALERT_TITLE, NEED_INPUT_TITLE, isAlertStatus, operatorNotifyKey };
+export type { AlertStatus };
 
 export type NotifyKind = "ask" | AlertStatus;
 
@@ -34,10 +30,6 @@ export type NotifySnap = {
   pendingAsk?: unknown;
   archived?: boolean;
 };
-
-export function isAlertStatus(s: string): s is AlertStatus {
-  return (ALERT_STATUSES as readonly string[]).includes(s);
-}
 
 export function askIdOf(pending: unknown): string | null {
   if (!pending || typeof pending !== "object") return null;
@@ -65,10 +57,6 @@ export function terminalBody(snap: NotifySnap): string {
   return clip120(snap.alertPrompt || "") || clip120(snap.prompt || "");
 }
 
-export function operatorNotifyKey(snap: Pick<NotifySnap, "alertPrompt" | "prompt">): string {
-  return `${snap.alertPrompt ?? ""}\n${snap.prompt ?? ""}`;
-}
-
 export function notifyEdges(prev: NotifyPrev, snap: NotifySnap): {
   edges: NotifyEdge[];
   notifiedStatus: string | null;
@@ -76,7 +64,7 @@ export function notifyEdges(prev: NotifyPrev, snap: NotifySnap): {
   notifiedPromptKey: string | null;
 } {
   const nextAsk = askIdOf(snap.pendingAsk);
-  const key = operatorNotifyKey(snap);
+  const key = operatorNotifyKey({ alertPrompt: snap.alertPrompt, prompt: snap.prompt });
   const promptChanged = (prev.notifiedPromptKey ?? null) !== null && prev.notifiedPromptKey !== key;
   let latch = promptChanged ? null : prev.notifiedStatus;
 

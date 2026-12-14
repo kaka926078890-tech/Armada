@@ -973,7 +973,9 @@ export function planComposerTick(
     const stopForNewUser = newUserAt > 0;
     // v1.1：子代理不挡父收口；文案三分删除。只认 composerTurnInFlight。
     // 新用户切轮时 closeGen 若已是未 lived 的 open uuid，会把续聊当场收成 aborted。
-    if ((stopForNewUser || flushed) && !composerTurnInFlight(snap)) {
+    // 上一拍 cursor 已 stopped：新用户只是开新轮，禁止再给旧 closeGen 发 stop
+    // （uuid 仍挂旧 gen 时会误 completed / STOP_GEN_RETIRED）。
+    if ((stopForNewUser || flushed) && !composerTurnInFlight(snap) && !(cursor.stopped && stopForNewUser)) {
       const closeGen = next.armedGen || priorGen;
       const openGen = (snap.generationId || "").trim();
       const freshOpen = !!(openGen && closeGen === openGen && !next.livedGens.includes(openGen)
@@ -1187,9 +1189,9 @@ export function planComposerTick(
     // r-e07d45c5 / r-6aeaa533: 新用户落库后 status 常仍是上一轮 completed/none，
     // 或 armedGen 仍是旧 gen。第二轮起 cursor.generationId 已非空，旧 idleBeforeStart
     // 恒 false → 同拍误发 stop:completed（seq1400 BSP「先复述」后 2s 就 stop）。
-    // 本轮须见过 generating，或本轮切片已有新正文 / settled，才允许 uuid 清空收口。
-    const thisTurnLived = !!(openReq && next.livedGens.includes(openReq))
-      || !!(snap.generationId && next.livedGens.includes(snap.generationId.trim()));
+    // 本轮键 = 最新用户 requestId；没有才退当前 uuid。禁止用「残留旧 uuid ∈ lived」冒充本轮 lived。
+    const turnKey = openReq || (snap.generationId?.trim() || "");
+    const thisTurnLived = !!(turnKey && next.livedGens.includes(turnKey));
     const idleBeforeStart = !freshWork && !settled.ok && !turnError && !thisTurnLived
       && snap.status !== "aborted" && snap.status !== "error";
     if (!idleBeforeStart) {
@@ -1240,20 +1242,29 @@ export function planComposerTick(
     if (settled.ok) {
       const ownerGen = snap.bubbles[settled.owner]?.requestId || gen;
       const stopGen = snap.generationId ? ownerGen : (next.armedGen || ownerGen);
+      // 新用户已落库、uuid 仍挂旧轮：不得用旧轮 settled 再发 stop（续聊假 completed）。
+      const staleUuidNewUser = !!(openReq && snap.generationId
+        && openReq !== snap.generationId.trim()
+        && openReq !== (typeof ownerGen === "string" ? ownerGen : "")
+        && !next.livedGens.includes(openReq));
       for (const b of settled.slice) flushText(b, ownerGen);
       // 正文可以先出来。Cursor 还握着这一轮时不收口，等它自己清掉生成号或队列。
-      if (heldByCursor) return { events, cursor: next };
-      next.stopped = true;
-      emit({
-        source: "db",
-        hook: "stop",
-        conversationId: snap.cid,
-        payload: {
-          status: "completed",
-          conversation_id: snap.cid,
-          ...(stopGen ? { generation_id: stopGen } : {}),
-        },
-      });
+      if (heldByCursor || staleUuidNewUser) {
+        if (staleUuidNewUser) { /* keep next.stopped false */ }
+        else return { events, cursor: next };
+      } else {
+        next.stopped = true;
+        emit({
+          source: "db",
+          hook: "stop",
+          conversationId: snap.cid,
+          payload: {
+            status: "completed",
+            conversation_id: snap.cid,
+            ...(stopGen ? { generation_id: stopGen } : {}),
+          },
+        });
+      }
     }
   }
   // r-7d236cbc: mid-turn abort 留着 chatGenerationUUID，侧栏字段已是 aborted。

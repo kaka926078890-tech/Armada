@@ -1,3 +1,13 @@
+/**
+ * RunService 是 run 生命周期的公开 facade（HTTP / WS / ingest / composerDbFeed 都只认它）。
+ * 已拆出的内聚模块：
+ *   - runsOutbound.ts  run_outbound 读写、注入槽/排队计数、广播（OutboundStore）
+ *   - runsAsk.ts       AskUserQuestion / 计划确认的落库、解除、作答（AskCoordinator）
+ *   - runsChatgpt.ts   ChatGPT 桌面端 create / followup / claim / fail / rollout 回写（ChatgptCoordinator）
+ * 仍留在本文件（与状态机、窗口路由、generation 所有权强耦合，拆开会改变语义）：
+ *   setStatus / 派发 / promoteNextQueued / held 提升 / ack·bound·stop / 超时扫描 /
+ *   followup 拒绝回滚 / 重试 / redispatch。
+ */
 import type { Database } from "bun:sqlite";
 import { randomUUID } from "crypto";
 import type { InjectRoute, Registry } from "./registry";
@@ -24,7 +34,7 @@ import { BIND_TIMEOUT_MS, WINDOWS_BIND_TIMEOUT_MS } from "../../extension/src/tr
 import { collisionKey, hasImageMarkers, stripImageMarkers } from "../../extension/src/imageMarkers";
 import { BlobStore, parseAttachmentIds, type BlobMeta } from "./blobs";
 import { appendRetired, decideArm, decideStop, parseRetiredIds, retiredAfterRearm, isWindowsMachineOs, genOf, isResumeStallError } from "./generationOwnership";
-import { parsePendingAsk, continueAllowed, optionInAsk, isPlanAsk, mergePendingAskRecord, ASK_TEXT_MAX, ASK_SUBMIT_TIMEOUT_MS } from "./pendingAsk";
+import { parsePendingAsk, isPlanAsk } from "./pendingAsk";
 import {
   OUTBOUND_LIMIT, isNotificationOnlyPrompt,
   operatorAlertPrompt, queueModeOf,
@@ -44,7 +54,10 @@ function paramsFromColumn(raw: string | null | undefined): CursorModelParamValue
     return undefined;
   }
 }
-import { matchRolloutTurn, parseChatgptRoot, readRollout, rolloutCardText, type RolloutTurn } from "./chatgptDesktop";
+import { parseChatgptRoot } from "./chatgptDesktop";
+import { OutboundStore } from "./runsOutbound";
+import { AskCoordinator } from "./runsAsk";
+import { ChatgptCoordinator } from "./runsChatgpt";
 
 const DISPATCH_TIMEOUT_MS = 30_000;
 /**
@@ -88,8 +101,11 @@ export class RunService {
     retired_generation_ids: string | null;
   }>();
   private limits: ConcurrencyLimits;
-  /** 读 Cursor state.vscdb 的父 composer 是否 in flight。由 composerDbFeed 注入；未注入 = 读不到 = false。 */
-  private composerInFlightProbe: ((machineId: string, cid: string) => boolean) | null = null;
+  /**
+   * 读 Cursor state.vscdb 的父 composer 是否 in flight。
+   * true=确认 busy；false=确认 idle；null=探测不可达（远端/库锁）——不得当 idle 收口，也不得 reopen。
+   */
+  private composerInFlightProbe: ((machineId: string, cid: string) => boolean | null) | null = null;
 
   constructor(
     private db: Database,
@@ -99,19 +115,65 @@ export class RunService {
   ) {
     this.limits = opts.limits ?? limitsFromEnv();
     this.blobs = opts.blobs;
+    this.outbound = new OutboundStore(db, sse, this.blobs);
+    this.ask = new AskCoordinator(db, registry, sse, {
+      get: (id) => this.get(id),
+      setStatus: (id, status, extra, actor) => this.setStatus(id, status, extra, actor),
+      audit: (actor, action, target, payload) => this.audit(actor, action, target, payload),
+      promoteNextQueued: (machineId) => this.promoteNextQueued(machineId),
+      resolveInjectWindow: (run, o) => this.resolveInjectWindow(run, o),
+    });
+    this.chatgpt = new ChatgptCoordinator(db, registry, this.outbound, {
+      get: (id) => this.get(id),
+      setStatus: (id, status, extra, actor) => this.setStatus(id, status, extra, actor),
+      audit: (actor, action, target, payload) => this.audit(actor, action, target, payload),
+      terminal: (status) => this.terminal(status),
+      limits: () => this.limits,
+      countOccupying: (machineId, workspaceRoot) => this.countOccupying(machineId, workspaceRoot),
+      hasPromptCollision: (m, w, p, a, ex) => this.hasPromptCollision(m, w, p, a, ex),
+      recordFollowupPrompt: (run, prompt, ids) => this.recordFollowupPrompt(run, prompt, ids),
+      noteAlertPrompt: (runId, raw) => this.noteAlertPrompt(runId, raw),
+    }, this.blobs);
     registry.onMachineOffline = (id) => this.onMachineOffline(id);
   }
 
-  setComposerInFlightProbe(probe: ((machineId: string, cid: string) => boolean) | null): void {
+  setComposerInFlightProbe(probe: ((machineId: string, cid: string) => boolean | null) | null): void {
     this.composerInFlightProbe = probe;
   }
 
+  /** 仅 true 表示确认 busy。null/false/未注入均不 reopen。 */
   private composerInFlight(machineId: string, cid: string): boolean {
     try {
       return this.composerInFlightProbe?.(machineId, cid) === true;
     } catch {
       return false;
     }
+  }
+
+  private markCancelRequested(runId: string): void {
+    this.cancelRequested.add(runId);
+    this.db.query("UPDATE runs SET cancel_requested_at=?1 WHERE id=?2").run(Date.now(), runId);
+  }
+
+  private clearCancelRequested(runId: string): void {
+    this.cancelRequested.delete(runId);
+    this.db.query("UPDATE runs SET cancel_requested_at=NULL WHERE id=?1").run(runId);
+  }
+
+  /** 内存旗标或本轮 started 之后写入的 cancel_requested_at（抗 hub 重启）。 */
+  private wasCancelRequested(run: {
+    id: string;
+    cancel_requested_at?: number | null;
+    started_at?: number | null;
+    created_at?: number;
+  }): boolean {
+    if (this.cancelRequested.has(run.id)) return true;
+    const at = typeof run.cancel_requested_at === "number" ? run.cancel_requested_at : 0;
+    if (at <= 0) return false;
+    const since = typeof run.started_at === "number" && run.started_at > 0
+      ? run.started_at
+      : (typeof run.created_at === "number" ? run.created_at : 0);
+    return at >= since;
   }
 
   setLimits(next: ConcurrencyLimits): void {
@@ -143,9 +205,13 @@ export class RunService {
   }
 
   private blobs?: BlobStore;
+  /** run_outbound 读写与广播。见 runsOutbound.ts。 */
+  private outbound: OutboundStore;
+  /** AskUserQuestion / 计划确认。见 runsAsk.ts。 */
+  private ask: AskCoordinator;
+  /** ChatGPT 桌面端 run 生命周期。见 runsChatgpt.ts。 */
+  private chatgpt: ChatgptCoordinator;
   private pendingFollowupPrompt = new Map<string, { prompt: string; attachmentIds: string[] }>();
-  private askInFlight = new Set<string>();
-  private askTimers = new Map<string, ReturnType<typeof setTimeout>>();
   /** 大图 DISPATCH_TIMEOUT 的第一次重试只把卡收回派发中，不再发 run.start。 */
   private imageDispatchWaits = new Set<string>();
 
@@ -174,7 +240,7 @@ export class RunService {
     this.blobs?.syncRefsFromRuns();
     if (this.terminal(status) || status !== "running") {
       this.db.query("UPDATE runs SET pending_ask=NULL WHERE id=?1").run(id);
-      this.clearAskInFlight(id);
+      this.ask.clearInFlight(id);
     }
     this.audit(actor, `run.${status}`, id, extra);
     this.sse.broadcast(id, { type: "run.status", runId: id, status });
@@ -191,150 +257,9 @@ export class RunService {
     ).get(machineId) as { n: number }).n;
   }
 
-  private injectSlotCount(machineId: string): number {
-    const injectingRuns = (this.db.query(
-      `SELECT COUNT(*) AS n FROM runs WHERE machine_id=?1 AND status IN (${sqlStatusIn(INJECTING_STATUSES)})`,
-    ).get(machineId) as { n: number }).n;
-    const injectingOutbound = (this.db.query(
-      `SELECT COUNT(*) AS n FROM run_outbound o JOIN runs r ON r.id=o.run_id
-       WHERE r.machine_id=?1 AND o.state='injecting'`,
-    ).get(machineId) as { n: number }).n;
-    return injectingRuns + injectingOutbound;
-  }
-
-  /** 已收下、还没打进 Composer。不占注入槽。 */
-  private heldCount(machineId: string): number {
-    return (this.db.query(
-      `SELECT COUNT(*) AS n FROM run_outbound o JOIN runs r ON r.id=o.run_id
-       WHERE r.machine_id=?1 AND o.state='held'`,
-    ).get(machineId) as { n: number }).n;
-  }
-
-  private nextDispatchSeq(machineId: string): number {
-    const runMax = (this.db.query(
-      `SELECT COALESCE(MAX(dispatch_seq), 0) AS n FROM runs WHERE machine_id=?1`,
-    ).get(machineId) as { n: number }).n;
-    const outMax = (this.db.query(
-      `SELECT COALESCE(MAX(o.enqueue_seq), 0) AS n FROM run_outbound o JOIN runs r ON r.id=o.run_id
-       WHERE r.machine_id=?1`,
-    ).get(machineId) as { n: number }).n;
-    return Math.max(runMax, outMax) + 1;
-  }
-
-  private slotFreeForNewInject(machineId: string): boolean {
-    return this.injectSlotCount(machineId) === 0 && this.heldCount(machineId) === 0;
-  }
-
-  private unconsumedOutboundCount(runId: string): number {
-    return (this.db.query(
-      `SELECT COUNT(*) AS n FROM run_outbound WHERE run_id=?1 AND state IN ('injecting','queued','steered','held','sending')`,
-    ).get(runId) as { n: number }).n;
-  }
-
-  private hasOutboundCollision(runId: string, prompt: string, attachmentIds: string[] = []): boolean {
-    const key = normalizePrompt(prompt);
-    const rows = this.db.query(
-      `SELECT prompt, attachments FROM run_outbound WHERE run_id=?1 AND state IN ('injecting','queued','steered','held','sending')`,
-    ).all(runId) as { prompt: string; attachments: string }[];
-    if (key) return rows.some((r) => normalizePrompt(r.prompt) === key);
-    if (!attachmentIds.length) return false;
-    const want = [...attachmentIds].sort().join(",");
-    return rows.some((r) => !normalizePrompt(r.prompt) && [...parseAttachmentIds(r.attachments)].sort().join(",") === want);
-  }
-
-  private listVisibleOutbound(runId: string): {
-    id: string; prompt: string; expected_mode: string; state: string; created_at: number; attachment_ids?: string[];
-  }[] {
-    const rows = this.db.query(
-      `SELECT id, prompt, attachments, expected_mode, state, created_at FROM run_outbound
-       WHERE run_id=?1 AND state IN ('injecting','queued','steered','held') ORDER BY id ASC`,
-    ).all(runId) as { id: string; prompt: string; attachments: string; expected_mode: string; state: string; created_at: number }[];
-    return rows.map((r) => {
-      const attachment_ids = parseAttachmentIds(r.attachments);
-      return {
-        id: r.id,
-        prompt: r.prompt,
-        expected_mode: r.expected_mode,
-        state: r.state,
-        created_at: r.created_at,
-        ...(attachment_ids.length ? { attachment_ids } : {}),
-      };
-    });
-  }
-
-  /** 已消化的附图也留着，详情把缩略图盖回 transcript 用户句。失败的注入不盖。 */
-  private listImageDonors(runId: string): { prompt: string; attachment_ids: string[] }[] {
-    const rows = this.db.query(
-      `SELECT prompt, attachments FROM run_outbound
-       WHERE run_id=?1 AND state IN ('injecting','queued','steered','consumed')
-       ORDER BY created_at ASC`,
-    ).all(runId) as { prompt: string; attachments: string }[];
-    return rows.flatMap((r) => {
-      const attachment_ids = parseAttachmentIds(r.attachments);
-      return attachment_ids.length ? [{ prompt: r.prompt, attachment_ids }] : [];
-    });
-  }
-
-  private outboundPrompt(id: string): string {
-    const row = this.db.query("SELECT prompt FROM run_outbound WHERE id=?1").get(id) as { prompt: string } | null;
-    return typeof row?.prompt === "string" ? row.prompt : "";
-  }
-
-  private injectingOutbound(runId: string): {
-    id: string; expected_mode: string; state: string;
-  } | null {
-    return (this.db.query(
-      `SELECT id, expected_mode, state FROM run_outbound WHERE run_id=?1 AND state='injecting' ORDER BY id DESC LIMIT 1`,
-    ).get(runId) as { id: string; expected_mode: string; state: string } | null) ?? null;
-  }
-
-  private broadcastOutbound(runId: string, row: { id: string; state: string; expected_mode: string; prompt: string }) {
-    this.sse.broadcast(runId, {
-      type: "run.outbound", runId, outboundId: row.id, state: row.state, expected_mode: row.expected_mode, prompt: row.prompt,
-    });
-  }
-
-  private setOutboundState(id: string, state: string): void {
-    const row = this.db.query(
-      `SELECT id, run_id, prompt, expected_mode FROM run_outbound WHERE id=?1`,
-    ).get(id) as { id: string; run_id: string; prompt: string; expected_mode: string } | null;
-    if (!row) return;
-    this.db.query("UPDATE run_outbound SET state=?1 WHERE id=?2").run(state, id);
-    this.blobs?.syncRefsFromRuns();
-    this.broadcastOutbound(row.run_id, { id: row.id, state, expected_mode: row.expected_mode, prompt: row.prompt });
-  }
-
-  private failUnconsumedOutbound(runId: string): void {
-    const rows = this.db.query(
-      `SELECT id FROM run_outbound WHERE run_id=?1 AND state IN ('injecting','queued','steered','held','sending')`,
-    ).all(runId) as { id: string }[];
-    for (const r of rows) this.setOutboundState(r.id, "failed");
-  }
-
-  private failQueuedOutbound(runId: string): void {
-    const rows = this.db.query(
-      `SELECT id FROM run_outbound WHERE run_id=?1 AND state IN ('queued','steered')`,
-    ).all(runId) as { id: string }[];
-    for (const r of rows) this.setOutboundState(r.id, "failed");
-  }
-
-  /** 清历史库里可能残留的 deferred_stop；v1.1 不再写入、不再 replay。 */
-  private clearDeferredStop(runId: string): void {
-    this.db.query("UPDATE runs SET deferred_stop=NULL WHERE id=?1").run(runId);
-  }
-
   claimOutbound(runId: string, promptNorm: string, eventTs: number, opts?: { imageOnly?: boolean }): void {
     if (!promptNorm && !opts?.imageOnly) return;
-    const rows = this.db.query(
-      `SELECT id, prompt, attachments, state, expected_mode, created_at FROM run_outbound
-       WHERE run_id=?1 AND state IN ('injecting','queued','steered') ORDER BY id ASC`,
-    ).all(runId) as { id: string; prompt: string; attachments: string; state: string; expected_mode: string; created_at: number }[];
-    const hit = rows.find((r) => {
-      if (r.created_at > eventTs) return false;
-      const stored = stripImageMarkers(r.prompt);
-      if (promptNorm) return stored === promptNorm;
-      return !stored && parseAttachmentIds(r.attachments).length > 0;
-    });
+    const hit = this.outbound.findClaimable(runId, promptNorm, eventTs);
     if (!hit) return;
     const queueTurn = hit.state === "queued" || (hit.state === "injecting" && hit.expected_mode === "queue");
     const run = this.get(runId);
@@ -355,8 +280,8 @@ export class RunService {
         return;
       }
     }
-    this.setOutboundState(hit.id, "consumed");
-    if (queueTurn || hit.state === "steered") this.clearDeferredStop(runId);
+    this.outbound.setState(hit.id, "consumed");
+    if (queueTurn || hit.state === "steered") this.outbound.clearDeferredStop(runId);
   }
 
   private hasPromptCollision(machineId: string, workspaceRoot: string, prompt: string, attachmentIds: string[], exceptId?: string): boolean {
@@ -425,10 +350,10 @@ export class RunService {
     this.promoting = true;
     const toFail: { id: string; error: string }[] = [];
     try {
-      if (this.injectSlotCount(machineId) !== 0) return;
+      if (this.outbound.injectSlotCount(machineId) !== 0) return;
       const jobs = this.listInjectJobs(machineId);
       for (const job of jobs) {
-        if (this.injectSlotCount(machineId) !== 0) break;
+        if (this.outbound.injectSlotCount(machineId) !== 0) break;
         if (job.kind === "held") {
           if (this.promoteHeld(job.id, machineId)) break;
           continue;
@@ -505,7 +430,7 @@ export class RunService {
       return false;
     }
     // sending：离开等待队列，但附图还要留到 ack。不占注入槽。
-    this.setOutboundState(row.id, "sending");
+    this.outbound.setState(row.id, "sending");
     const run = this.get(row.run_id);
     if (!run) return false;
     const heldModel = cursorModelId(row.model);
@@ -516,7 +441,7 @@ export class RunService {
   }
 
   private failHeld(row: { id: string; run_id: string; prompt: string }, reason: string): void {
-    this.setOutboundState(row.id, "failed");
+    this.outbound.setState(row.id, "failed");
     this.recordFollowupRejection(row.run_id, reason, row.prompt);
   }
 
@@ -561,81 +486,25 @@ export class RunService {
     return this.attachHubGeneration(runId, "hub_windows");
   }
 
-  private chatgptRoots = new Set<string>();
-
   setChatgptRoots(roots: string[]): void {
-    this.chatgptRoots = new Set(roots);
-  }
-
-  /** 上一条还没在 rollout 里出现用户句时，下一条继续排队。 */
-  private chatgptSendBusy(machineId: string): boolean {
-    const row = this.db.query(
-      `SELECT id FROM runs WHERE machine_id=?1 AND workspace_root LIKE 'chatgpt:%' AND status IN ('dispatched','binding') LIMIT 1`,
-    ).get(machineId);
-    return !!row;
+    this.chatgpt.setRoots(roots);
   }
 
   claimChatgptSend(): { id: string; workspace_root: string; prompt: string; chatgpt_thread_id: string | null; attachmentIds: string[] } | null {
-    if (this.db.query(
-      `SELECT id FROM runs WHERE workspace_root LIKE 'chatgpt:%' AND status='binding' LIMIT 1`,
-    ).get()) return null;
-    const row = this.db.query(
-      `SELECT id, workspace_root, prompt, attachments, chatgpt_thread_id, status FROM runs
-       WHERE workspace_root LIKE 'chatgpt:%' AND status IN ('queued','dispatched')
-       ORDER BY CASE status WHEN 'dispatched' THEN 0 ELSE 1 END, dispatch_seq ASC LIMIT 1`,
-    ).get() as { id: string; workspace_root: string; prompt: string; attachments: string; chatgpt_thread_id: string | null } | null;
-    if (!row) return null;
-    this.setStatus(row.id, "binding", { started_at: Date.now(), queued_at: null }, "chatgpt");
-    return { ...row, attachmentIds: parseAttachmentIds(row.attachments) };
+    return this.chatgpt.claimSend();
   }
 
   failChatgpt(runId: string, reason: string): void {
-    const run = this.get(runId);
-    if (!run || this.terminal(run.status) || run.status === "running") return;
-    this.setStatus(runId, "error", { end_reason: reason }, "chatgpt");
+    this.chatgpt.fail(runId, reason);
   }
 
   activeChatgptRuns(): { id: string }[] {
-    return this.db.query(
-      `SELECT id FROM runs WHERE workspace_root LIKE 'chatgpt:%' AND status IN ('binding','running')`,
-    ).all() as { id: string }[];
-  }
-
-  private createChatgpt(machineId: string, workspaceRoot: string, prompt: string,
-                         opts: { attachmentIds?: string[] }) {
-    const m = this.registry.getMachine(machineId);
-    if (!m || m.status !== "online") return { error: "MACHINE_OFFLINE" };
-    if (!this.chatgptRoots.has(workspaceRoot)) return { error: "WORKSPACE_NOT_OPEN" };
-    const attachmentIds = opts.attachmentIds ?? [];
-    if (this.blobs && attachmentIds.length) {
-      const checked = this.blobs.metas(attachmentIds);
-      if (checked.error) return { error: checked.error, status: checked.status };
-    } else if (attachmentIds.length && !this.blobs) {
-      return { error: "ATTACHMENT_NOT_FOUND" };
-    }
-    if (!normalizePrompt(prompt) && attachmentIds.length === 0) return { error: "EMPTY_PROMPT" };
-    if (this.countOccupying(machineId) >= this.limits.maxPerMachine) return { error: "RUN_LIMIT" };
-    if (this.countOccupying(machineId, workspaceRoot) >= this.limits.maxPerWorkspace) return { error: "RUN_LIMIT" };
-    if (this.hasPromptCollision(machineId, workspaceRoot, prompt, attachmentIds)) return { error: "PROMPT_COLLISION" };
-    const nextSeq = this.nextDispatchSeq(machineId);
-    const id = `r-${randomUUID()}`;
-    const status = this.chatgptSendBusy(machineId) ? "queued" : "dispatched";
-    const now = Date.now();
-    const attachmentsJson = JSON.stringify(attachmentIds);
-    this.db.query(`INSERT INTO runs (id, machine_id, window_id, workspace_root, prompt, status, conversation_id, parent_run_id, created_at, queued_at, dispatch_seq, attachments)
-                   VALUES (?1,?2,NULL,?3,?4,?5,NULL,NULL,?6,?7,?8,?9)`)
-      .run(id, machineId, workspaceRoot, prompt, status, now, status === "queued" ? now : null, nextSeq, attachmentsJson);
-    this.blobs?.syncRefsFromRuns();
-    this.audit("operator", "run.create", id, { machineId, workspaceRoot, via: "chatgpt", status });
-    const queuePosition = status === "queued"
-      ? (this.db.query(`SELECT COUNT(*) AS n FROM runs WHERE machine_id=?1 AND status='queued' AND dispatch_seq<=?2`).get(machineId, nextSeq) as { n: number }).n
-      : 0;
-    return { run: this.get(id), queuePosition };
+    return this.chatgpt.activeRuns();
   }
 
   create(machineId: string, workspaceRoot: string, prompt: string,
          opts: { parentRunId?: string; conversationId?: string; via?: "new" | "followup"; attachmentIds?: string[]; model?: string; modelParams?: CursorModelParamValue[] } = {}) {
-    if (parseChatgptRoot(workspaceRoot)) return this.createChatgpt(machineId, workspaceRoot, prompt, opts);
+    if (parseChatgptRoot(workspaceRoot)) return this.chatgpt.create(machineId, workspaceRoot, prompt, opts);
     const m = this.registry.getMachine(machineId);
     if (!m || m.status !== "online") return { error: "MACHINE_OFFLINE" };
     if (!workspacePathIn(workspaceRoot, JSON.parse(m.open_workspaces) as string[])) return { error: "WORKSPACE_NOT_OPEN" };
@@ -673,10 +542,10 @@ export class RunService {
       if (sameWindowActive) return { error: "WINDOW_BUSY" };
     }
 
-    const nextSeq = this.nextDispatchSeq(machineId);
+    const nextSeq = this.outbound.nextDispatchSeq(machineId);
 
     const id = `r-${randomUUID()}`;
-    const slotFree = this.slotFreeForNewInject(machineId);
+    const slotFree = this.outbound.slotFreeForNewInject(machineId);
     const canStartNow = slotFree && !!startWin;
     const status = canStartNow ? "dispatched" : "queued";
     const now = Date.now();
@@ -707,7 +576,7 @@ export class RunService {
   }
 
   private denyReviveIfSlotBusy(machineId: string, runId: string): boolean {
-    if (this.injectSlotCount(machineId) === 0) return false;
+    if (this.outbound.injectSlotCount(machineId) === 0) return false;
     this.audit("hub", "inject_slot_revive_denied", runId);
     return true;
   }
@@ -764,17 +633,17 @@ export class RunService {
   onRunAck(machineId: string, msg: any) {
     const run = this.get(msg.runId);
     if (!run) return;
-    if (this.askInFlight.has(run.id)) {
-      this.onAnswerAskAck(run.id, msg);
+    if (this.ask.hasInFlight(run.id)) {
+      this.ask.onAnswerAck(run.id, msg);
       return;
     }
-    const injecting = this.injectingOutbound(run.id);
+    const injecting = this.outbound.injecting(run.id);
     if (injecting) {
       if (this.terminal(run.status) || run.status === "running") {
         if (this.terminal(run.status) || msg.status !== "accepted") {
           const failedLive = run.status === "running" && msg.status !== "accepted";
-          const prompt = failedLive ? this.outboundPrompt(injecting.id) : "";
-          this.setOutboundState(injecting.id, "failed");
+          const prompt = failedLive ? this.outbound.prompt(injecting.id) : "";
+          this.outbound.setState(injecting.id, "failed");
           if (failedLive) {
             this.recordFollowupRejection(run.id, msg.reason ?? "REJECTED", prompt);
             // 不落用户句，但卡片仍保留这一句，手机搜索和主文案找得到。
@@ -785,7 +654,7 @@ export class RunService {
           return;
         }
         const next = injecting.expected_mode === "queue" ? "queued" : "steered";
-        this.setOutboundState(injecting.id, next);
+        this.outbound.setState(injecting.id, next);
         this.promoteNextQueued(machineId);
         return;
       }
@@ -882,9 +751,9 @@ export class RunService {
       return {};
     }
     if (!(ACTIVE_STATUSES as readonly string[]).includes(run.status)) return { error: "ALREADY_TERMINAL" };
-    this.cancelRequested.add(runId);
-    this.failUnconsumedOutbound(runId);
-    this.clearDeferredStop(runId);
+    this.markCancelRequested(runId);
+    this.outbound.failUnconsumed(runId);
+    this.outbound.clearDeferredStop(runId);
     // v1.1：不先改卡、不退役 live。代停之后等 Cursor idle/aborted 合成 stop 再收口。
     const routed = this.resolveInjectWindow(run, { requireCdp: false });
     const windowId = routed.ok ? routed.windowId : null;
@@ -904,7 +773,7 @@ export class RunService {
     }
     this.audit("operator", "run.cancel.requested", runId, { sent, windowId });
     // 代停没发出去：清旗标，避免随后正常 completed 被记成 cancelled。
-    if (!sent) this.cancelRequested.delete(runId);
+    if (!sent) this.clearCancelRequested(runId);
     // 还没有 Cursor 对话（派发/绑定中）：没有 composer 会 idle，不会有 stop 可等，只能直接收。
     if (!run.conversation_id) {
       this.setStatus(runId, "cancelled", { end_reason: "cancelled" }, "operator");
@@ -926,7 +795,7 @@ export class RunService {
 
   private persistGeneration(runId: string, live: string | null, retired: string[]) {
     const prev = this.db.query("SELECT live_generation_id FROM runs WHERE id=?1").get(runId) as { live_generation_id: string | null } | null;
-    if (prev && genOf(prev.live_generation_id) !== genOf(live)) this.clearDeferredStop(runId);
+    if (prev && genOf(prev.live_generation_id) !== genOf(live)) this.outbound.clearDeferredStop(runId);
     this.db.query("UPDATE runs SET live_generation_id=?1, retired_generation_ids=?2 WHERE id=?3")
       .run(live, JSON.stringify(retired), runId);
   }
@@ -1082,21 +951,20 @@ export class RunService {
     if (d.audit === "STOP_NO_GEN_INITIAL") this.audit("hub", "STOP_NO_GEN_INITIAL", runId, {});
     else if (d.audit) this.audit("hub", d.audit, runId, { live: run.live_generation_id ?? null, stop: payload?.generation_id ?? null });
     const s = payload?.status;
-    const abortive = s === "aborted" || s === "error" || this.cancelRequested.has(runId);
+    const wasCancel = this.wasCancelRequested(run);
+    const abortive = s === "aborted" || s === "error" || wasCancel;
     if (abortive) {
-      this.failUnconsumedOutbound(runId);
-      this.clearDeferredStop(runId);
+      this.outbound.failUnconsumed(runId);
+      this.outbound.clearDeferredStop(runId);
     }
     if (s === "completed" || s === "success") {
       // 操作员已点取消、Cursor 随后 idle：按取消记，不记 completed。
-      const wasCancel = this.cancelRequested.has(runId);
       this.setStatus(runId, wasCancel ? "cancelled" : "completed", { end_reason: wasCancel ? "cancelled" : "completed" }, "extension");
     }
     else if (s === "aborted") {
-      const wasCancel = this.cancelRequested.has(runId);
       this.setStatus(runId, wasCancel ? "cancelled" : "aborted", { end_reason: wasCancel ? "cancelled" : "aborted" }, "extension");
     } else if (s === "error") {
-      if (this.cancelRequested.has(runId)) {
+      if (wasCancel) {
         this.setStatus(runId, "cancelled", { end_reason: "cancelled" }, "extension");
       } else if (this.isUserAbort(payload)) {
         this.setStatus(runId, "aborted", { end_reason: "aborted" }, "extension");
@@ -1108,10 +976,10 @@ export class RunService {
     }
     const keepLive = s === "error"
       && isResumeStallError(payload?.error)
-      && !this.cancelRequested.has(runId)
+      && !wasCancel
       && !this.isUserAbort(payload);
     if (!keepLive) this.persistGeneration(runId, null, appendRetired(retired, run.live_generation_id));
-    this.cancelRequested.delete(runId);
+    this.clearCancelRequested(runId);
     this.promoteNextQueued(run.machine_id);
   }
 
@@ -1160,7 +1028,7 @@ export class RunService {
     ).all() as { id: string; machine_id: string; attachments: string | null; created_at: number }[];
     for (const r of inj) {
       if (now - r.created_at <= this.dispatchSilenceMs(r.attachments)) continue;
-      this.setOutboundState(r.id, "failed");
+      this.outbound.setState(r.id, "failed");
       machines.add(r.machine_id);
     }
     // v1.1：删 QUEUE/BG 时钟重放、静默扫（phantom/orphan/unstarted）。收口只跟 composer idle。
@@ -1194,8 +1062,8 @@ export class RunService {
       `SELECT id, status FROM runs WHERE machine_id=?1 AND status IN (${sqlStatusIn(OCCUPYING_STATUSES)})`
     ).all(machineId) as any[];
     for (const r of rows) {
-      this.failUnconsumedOutbound(r.id);
-      this.clearDeferredStop(r.id);
+      this.outbound.failUnconsumed(r.id);
+      this.outbound.clearDeferredStop(r.id);
       if (r.status === "queued") this.setStatus(r.id, "cancelled", { end_reason: "MACHINE_OFFLINE" });
       else this.setStatus(r.id, "unknown", { end_reason: "MACHINE_OFFLINE" });
     }
@@ -1237,14 +1105,14 @@ export class RunService {
   private hydrateRun(row: any): any {
     if (!row) return row;
     const alertPrompt = this.ensureAlertPrompt(row);
-    const { deferred_stop: _deferred, ...rest } = row;
+    const { deferred_stop: _deferred, cancel_requested_at: _cancelAt, ...rest } = row;
     const mode = this.registry.getMachine(row.machine_id)?.queue_message_default_behavior ?? null;
     return {
       ...rest,
       alert_prompt: alertPrompt,
       pending_ask: parsePendingAsk(row.pending_ask),
-      outbound: this.listVisibleOutbound(row.id),
-      image_donors: this.listImageDonors(row.id),
+      outbound: this.outbound.listVisible(row.id),
+      image_donors: this.outbound.listImageDonors(row.id),
       queue_message_default_behavior: mode,
       window_connected: !!(row.window_id && this.registry.isConnected(row.machine_id, row.window_id)),
       attachment_items: this.wsAttachments(parseAttachmentIds(row.attachments)) ?? [],
@@ -1260,71 +1128,9 @@ export class RunService {
     return (this.db.query(sql + " ORDER BY created_at DESC").all(...args) as any[]).map((r) => this.hydrateRun(r));
   }
 
-  /**
-   * Codex 后台写完的 rollout。线程号单独存放，不写进 conversation_id。
-   * 用户句先绑定；task_complete 才把全文放到这张卡片上。
-   */
+  /** Codex 后台写完的 rollout。实现见 runsChatgpt.ts。 */
   noteChatgptRollout(runId: string, jsonl: string): void {
-    const run = this.get(runId);
-    if (!run || this.terminal(run.status)) return;
-    const turns = readRollout(jsonl);
-    let threadId = typeof run.chatgpt_thread_id === "string" ? run.chatgpt_thread_id : "";
-    let turnId = typeof run.chatgpt_turn_id === "string" ? run.chatgpt_turn_id : "";
-    if (!threadId) {
-      const notBefore = Number(run.started_at ?? run.created_at ?? 0);
-      const hit = matchRolloutTurn(turns, run.prompt ?? "", notBefore);
-      if (!hit?.threadId || !hit.turnId) return;
-      threadId = hit.threadId;
-      turnId = hit.turnId;
-      this.db.query("UPDATE runs SET chatgpt_thread_id=?1, chatgpt_turn_id=?2 WHERE id=?3")
-        .run(threadId, turnId, runId);
-    } else if (!turnId) {
-      const notBefore = Number(run.started_at ?? run.created_at ?? 0);
-      const hit = matchRolloutTurn(turns.filter((item) => item.threadId === threadId), run.prompt ?? "", notBefore);
-      if (!hit?.turnId) return;
-      turnId = hit.turnId;
-      this.db.query("UPDATE runs SET chatgpt_turn_id=?1 WHERE id=?2").run(turnId, runId);
-    }
-    const turn = turns.find((item) => item.turnId === turnId && (item.threadId === threadId || item.threadId === ""));
-    if (!turn) return;
-    this.writeChatgptTranscript(run, turn);
-    if (rolloutCardText(turn) != null) {
-      this.setStatus(runId, "completed", { end_reason: "completed" }, "chatgpt");
-      return;
-    }
-    if (run.status === "dispatched" || run.status === "binding" || run.status === "queued") {
-      this.setStatus(runId, "running", {}, "chatgpt");
-    }
-  }
-
-  private writeChatgptTranscript(run: { id: string; machine_id: string }, turn: RolloutTurn): void {
-    const existing = this.db.query(
-      "SELECT payload FROM run_events WHERE run_id=?1 AND source='transcript'",
-    ).all(run.id) as { payload: string }[];
-    const have = new Set(existing.map((row) => row.payload));
-    const rows: { role: "user" | "assistant"; text: string }[] = [];
-    if (turn.user) rows.push({ role: "user", text: turn.user });
-    const finalText = rolloutCardText(turn);
-    if (finalText) rows.push({ role: "assistant", text: finalText });
-    for (const row of rows) {
-      const payload = JSON.stringify({
-        role: row.role,
-        message: { content: [{ type: "text", text: row.text }] },
-      });
-      if (have.has(payload)) continue;
-      this.insertTranscript(run, payload);
-      have.add(payload);
-    }
-  }
-
-  private insertTranscript(run: { id: string; machine_id: string }, payload: string): void {
-    const maxSeq = (this.db.query("SELECT COALESCE(MAX(seq),0) AS m FROM run_events WHERE run_id=?1").get(run.id) as { m: number }).m;
-    const minExt = (this.db.query("SELECT MIN(ext_seq) AS m FROM run_events WHERE machine_id=?1").get(run.machine_id) as { m: number | null }).m;
-    const extSeq = minExt == null || minExt >= 0 ? -1 : minExt - 1;
-    this.db.query(
-      `INSERT INTO run_events (run_id, seq, machine_id, ext_seq, source, hook_event_name, payload, ts, post_terminal)
-       VALUES (?1,?2,?3,?4,'transcript',NULL,?5,?6,0)`,
-    ).run(run.id, maxSeq + 1, run.machine_id, extSeq, payload, Date.now());
+    this.chatgpt.noteRollout(runId, jsonl);
   }
 
   get(id: string): any {
@@ -1342,149 +1148,16 @@ export class RunService {
     ).get(cid) ?? null);
   }
 
-  private clearAskInFlight(id: string): void {
-    this.askInFlight.delete(id);
-    const t = this.askTimers.get(id);
-    if (t) clearTimeout(t);
-    this.askTimers.delete(id);
-  }
-
-  private onAnswerAskAck(runId: string, msg: any): void {
-    this.clearAskInFlight(runId);
-    if (msg.status === "accepted") return;
-    this.sse.broadcast(runId, {
-      type: "run.ask", runId, state: "submit_failed", error: msg.reason ?? "REJECTED",
-    });
-  }
-
   applyAskQuestion(runId: string, payload: unknown): void {
-    const run = this.get(runId);
-    if (!run) return;
-    const incoming = parsePendingAsk(payload);
-    if (!incoming) return;
-    if (run.status !== "running") {
-      if (!isPlanAsk(incoming) || run.status !== "completed") return;
-      this.setStatus(runId, "running", { ended_at: null, end_reason: null });
-    }
-    const existing = parsePendingAsk(this.get(runId)?.pending_ask);
-    const next = mergePendingAskRecord(existing, incoming);
-    this.db.query("UPDATE runs SET pending_ask=?1 WHERE id=?2").run(JSON.stringify(next), runId);
-    this.audit("extension", "run.pending_ask", runId, { request_id: next.request_id });
-    this.sse.broadcast(runId, { type: "run.status", runId, status: "running" });
+    this.ask.apply(runId, payload);
   }
 
   resolveAskQuestion(runId: string, requestId?: unknown): void {
-    const run = this.get(runId);
-    if (!run) return;
-    const pending = parsePendingAsk(run.pending_ask);
-    if (!pending) return;
-    if (typeof requestId === "string" && requestId && requestId !== pending.request_id) return;
-    this.clearAskInFlight(runId);
-    this.db.query("UPDATE runs SET pending_ask=NULL WHERE id=?1").run(runId);
-    this.sse.broadcast(runId, { type: "run.status", runId, status: run.status });
-    this.promoteNextQueued(run.machine_id);
+    this.ask.resolve(runId, requestId);
   }
 
   answerAsk(runId: string, body: any): { error?: string; run?: any; already?: boolean } {
-    const run = this.get(runId);
-    if (!run) return { error: "NOT_FOUND" };
-    const request_id = typeof body?.request_id === "string" ? body.request_id.trim() : "";
-    const ask = parsePendingAsk(run.pending_ask);
-    if (!ask) {
-      if (request_id && this.wasAskResolved(runId, request_id)) return { already: true };
-      return { error: "NO_PENDING_ASK" };
-    }
-    if (run.status !== "running") return { error: "NO_PENDING_ASK" };
-    if (!request_id || request_id !== ask.request_id) return { error: "ASK_MISMATCH" };
-    const action = body?.action === "skip" ? "skip"
-      : body?.action === "continue" ? "continue"
-      : body?.action === "freeform" ? "freeform"
-      : "";
-    if (!action) return { error: "ASK_INVALID_OPTION" };
-    if ((action === "skip" || action === "freeform") && isPlanAsk(ask)) return { error: "ASK_INVALID_OPTION" };
-    let answers: { question_id: string; option_ids: string[] }[] = [];
-    let text: string | undefined;
-    if (action === "continue") {
-      if (!continueAllowed(ask)) return { error: "ASK_INVALID_OPTION" };
-      const raw = Array.isArray(body?.answers) ? body.answers : [];
-      const picked: { question_id: string; option_ids: string[] }[] = [];
-      for (const q of ask.questions) {
-        const hit = raw.find((item) => item && typeof item === "object" && (item as Record<string, unknown>).question_id === q.id) as Record<string, unknown> | undefined
-          ?? (ask.questions.length === 1 ? raw[0] as Record<string, unknown> | undefined : undefined);
-        const option_ids = Array.isArray(hit?.option_ids)
-          ? hit.option_ids.filter((x): x is string => typeof x === "string" && x.trim() !== "")
-          : [];
-        if (option_ids.length !== 1) return { error: "ASK_INVALID_OPTION" };
-        const chosen = q.options.find((o) => o.id === option_ids[0]);
-        const freeform = option_ids[0] === "__freeform__" || chosen?.freeform === true;
-        if (!chosen && option_ids[0] !== "__freeform__") return { error: "ASK_INVALID_OPTION" };
-        if (freeform) {
-          const note = typeof hit?.text === "string" ? hit.text.trim() : "";
-          if (!note) return { error: "ASK_TEXT_EMPTY" };
-          if (note.length > ASK_TEXT_MAX) return { error: "ASK_TEXT_TOO_LONG" };
-          picked.push({ question_id: q.id, option_ids, text: note });
-        } else {
-          if (!optionInAsk(ask, q.id, option_ids[0])) return { error: "ASK_INVALID_OPTION" };
-          picked.push({ question_id: q.id, option_ids });
-        }
-      }
-      answers = picked;
-    } else if (action === "freeform") {
-      if (!continueAllowed(ask) || ask.questions.length !== 1) return { error: "ASK_INVALID_OPTION" };
-      const rawText = typeof body?.text === "string" ? body.text.trim() : "";
-      if (!rawText) return { error: "ASK_TEXT_EMPTY" };
-      if (rawText.length > ASK_TEXT_MAX) return { error: "ASK_TEXT_TOO_LONG" };
-      text = rawText;
-    }
-    if (this.askInFlight.has(runId)) return { error: "ASK_IN_FLIGHT" };
-    const routed = this.resolveInjectWindow(run, { requireCdp: false });
-    if (!routed.ok) return { error: routed.error };
-    const cdp = this.registry.windowCdpReady(run.machine_id, routed.windowId) === true;
-    const keys = this.registry.windowCommandFollowup(run.machine_id, routed.windowId)
-      || this.registry.windowCommandAnswerAsk(run.machine_id, routed.windowId);
-    const blocked = ask.kind === "plan" ? !cdp : !cdp && !keys;
-    if (blocked) return { error: "CDP_NOT_READY" };
-    const freeform = action === "freeform"
-      ? ask.questions[0]?.options.find((o) => o.freeform === true)
-      : undefined;
-
-    this.askInFlight.add(runId);
-    const t = setTimeout(() => {
-      if (!this.askInFlight.has(runId)) return;
-      this.clearAskInFlight(runId);
-      this.sse.broadcast(runId, { type: "run.ask", runId, state: "submit_failed", error: "ASK_SUBMIT_FAILED" });
-    }, ASK_SUBMIT_TIMEOUT_MS);
-    if (typeof (t as any).unref === "function") (t as any).unref();
-    this.askTimers.set(runId, t);
-
-    this.registry.sendTo(run.machine_id, routed.windowId, {
-      type: "run.answerAsk",
-      runId,
-      conversationId: run.conversation_id,
-      workspaceRoot: run.workspace_root,
-      request_id: ask.request_id,
-      action,
-      answers,
-      ...(text ? { text } : {}),
-      ...(freeform ? { freeformLetter: freeform.id } : {}),
-      ...(ask.kind === "plan" ? { kind: "plan" as const } : {}),
-    });
-    this.audit("operator", "run.answerAsk", runId, {
-      request_id: ask.request_id, action, option_ids: answers[0]?.option_ids ?? [],
-    });
-    return { run: this.get(runId) };
-  }
-
-  private wasAskResolved(runId: string, requestId: string): boolean {
-    const rows = this.db.query(
-      `SELECT payload FROM run_events WHERE run_id=?1 AND hook_event_name='askQuestionResolved' ORDER BY seq DESC LIMIT 20`,
-    ).all(runId) as { payload: string }[];
-    return rows.some((r) => {
-      try {
-        const p = JSON.parse(r.payload);
-        return p?.request_id === requestId;
-      } catch { return false; }
-    });
+    return this.ask.answer(runId, body);
   }
 
   /** 拒绝没有提交这一轮。卡片进异常，不记一次新的完成。上一轮 prompt 与对话保留；alert_prompt 留下这次没发出去的句子。 */
@@ -1565,39 +1238,6 @@ export class RunService {
   }
 
   /**
-   * Codex 续聊回到同一条线程。不写 conversation_id。旧回合号清掉，下一句用户句才算这一轮。
-   */
-  private followupChatgpt(
-    run: { id: string; machine_id: string; status: string; chatgpt_thread_id?: string | null },
-    prompt: string,
-    attachmentIds: string[],
-  ): { error?: string; run?: any } {
-    if (!run.chatgpt_thread_id) return { error: "NO_CONVERSATION" };
-    if (this.blobs && attachmentIds.length) {
-      const checked = this.blobs.metas(attachmentIds);
-      if (checked.error) return { error: checked.error };
-    } else if (attachmentIds.length && !this.blobs) {
-      return { error: "ATTACHMENT_NOT_FOUND" };
-    }
-    if (!normalizePrompt(prompt) && attachmentIds.length === 0) return { error: "EMPTY_PROMPT" };
-    if (["dispatched", "binding", "queued", "running"].includes(run.status)) return { error: "CONVERSATION_BUSY" };
-    this.db.query("UPDATE runs SET chatgpt_turn_id=NULL, prompt=?1, attachments=?2 WHERE id=?3")
-      .run(prompt, JSON.stringify(attachmentIds), run.id);
-    this.blobs?.syncRefsFromRuns();
-    this.recordFollowupPrompt(run, prompt, attachmentIds);
-    this.noteAlertPrompt(run.id, prompt);
-    const status = this.chatgptSendBusy(run.machine_id) ? "queued" : "dispatched";
-    const now = Date.now();
-    this.setStatus(run.id, status, {
-      ended_at: null,
-      end_reason: null,
-      started_at: status === "dispatched" ? now : null,
-      queued_at: status === "queued" ? now : null,
-    }, "chatgpt");
-    return { run: this.get(run.id) };
-  }
-
-  /**
    * 续聊:同一张卡片回到 dispatched,事件继续追加。不新建 child run。
    * 本卡仍占用中 → CONVERSATION_BUSY。注入槽忙则先记 held，槽空再打。
    * 同工作区其它卡已在 running 不拦：注入串行、生成并行。
@@ -1605,7 +1245,7 @@ export class RunService {
   followup(runId: string, prompt: string, attachmentIds: string[] = [], model: string | null = null, modelParams?: CursorModelParamValue[]): { error?: string; run?: any } {
     const run = this.get(runId);
     if (!run) return { error: "NOT_FOUND" };
-    if (parseChatgptRoot(run.workspace_root)) return this.followupChatgpt(run, prompt, attachmentIds);
+    if (parseChatgptRoot(run.workspace_root)) return this.chatgpt.followup(run, prompt, attachmentIds);
     const online = this.registry.getMachine(run.machine_id)?.status === "online";
     let chosen: ChosenModel | null = null;
     if (online) {
@@ -1622,9 +1262,9 @@ export class RunService {
     if ((OCCUPYING_STATUSES as readonly string[]).includes(run.status)) return { error: "CONVERSATION_BUSY" };
     const ready = this.readyFollowup(run, prompt, attachmentIds);
     if (ready.error) return ready;
-    if (ready.hold || !this.slotFreeForNewInject(run.machine_id)) {
-      if (this.unconsumedOutboundCount(run.id) >= OUTBOUND_LIMIT) return { error: "OUTBOUND_LIMIT" };
-      if (this.hasOutboundCollision(run.id, prompt, attachmentIds)) return { error: "PROMPT_COLLISION" };
+    if (ready.hold || !this.outbound.slotFreeForNewInject(run.machine_id)) {
+      if (this.outbound.unconsumedCount(run.id) >= OUTBOUND_LIMIT) return { error: "OUTBOUND_LIMIT" };
+      if (this.outbound.hasCollision(run.id, prompt, attachmentIds)) return { error: "PROMPT_COLLISION" };
       return this.insertHeld(run, prompt, attachmentIds, chosen);
     }
     return this.dispatchTerminalFollowup(run, prompt, attachmentIds, ready.windowId!, chosen);
@@ -1684,14 +1324,14 @@ export class RunService {
   private insertHeld(run: { id: string; machine_id: string }, prompt: string, attachmentIds: string[], chosen: ChosenModel | null = null) {
     const expected_mode = queueModeOf(this.registry.getMachine(run.machine_id)?.queue_message_default_behavior);
     const id = `o-${randomUUID()}`;
-    const seq = this.nextDispatchSeq(run.machine_id);
+    const seq = this.outbound.nextDispatchSeq(run.machine_id);
     this.db.query(
       `INSERT INTO run_outbound (id, run_id, prompt, attachments, expected_mode, state, created_at, enqueue_seq, model, model_params)
        VALUES (?1,?2,?3,?4,?5,'held',?6,?7,?8,?9)`,
     ).run(id, run.id, prompt, JSON.stringify(attachmentIds), expected_mode, Date.now(), seq, chosen?.id ?? null, paramsColumn(chosen?.params));
     this.blobs?.syncRefsFromRuns();
     this.noteAlertPrompt(run.id, prompt);
-    this.broadcastOutbound(run.id, { id, state: "held", expected_mode, prompt });
+    this.outbound.broadcast(run.id, { id, state: "held", expected_mode, prompt });
     this.audit("hub", "run.followup.held", run.id, { outboundId: id, prompt: prompt.slice(0, 80) });
     return { run: this.get(run.id) };
   }
@@ -1718,7 +1358,7 @@ export class RunService {
     if (isWindowsMachineOs(os) || !genOf(run.live_generation_id)) {
       this.attachHubGeneration(run.id, isWindowsMachineOs(os) ? "hub_windows" : "hub_unarmed");
     }
-    this.cancelRequested.delete(run.id);
+    this.clearCancelRequested(run.id);
     this.pendingFollowupPrompt.set(run.id, { prompt, attachmentIds });
     const live = this.get(run.id);
     const gen = genOf(live?.live_generation_id);
@@ -1761,7 +1401,7 @@ export class RunService {
       "UPDATE run_outbound SET state='injecting', expected_mode=?1, created_at=?2 WHERE id=?3",
     ).run(expected_mode, now, row.id);
     this.blobs?.syncRefsFromRuns();
-    this.broadcastOutbound(row.run_id, { id: row.id, state: "injecting", expected_mode, prompt: row.prompt });
+    this.outbound.broadcast(row.run_id, { id: row.id, state: "injecting", expected_mode, prompt: row.prompt });
     this.sendFollowup(
       { id: row.run_id, machine_id: row.machine_id, conversation_id: row.conversation_id, workspace_root: row.workspace_root },
       windowId, row.prompt, attachmentIds, null, true, cursorModelId(row.model)
@@ -1776,9 +1416,9 @@ export class RunService {
     if (parsePendingAsk(run.pending_ask)) return { error: "CONVERSATION_BUSY" };
     const ready = this.readyFollowup(run, prompt, attachmentIds);
     if (ready.error) return ready;
-    if (this.hasOutboundCollision(run.id, prompt, attachmentIds)) return { error: "PROMPT_COLLISION" };
-    if (this.unconsumedOutboundCount(run.id) >= OUTBOUND_LIMIT) return { error: "OUTBOUND_LIMIT" };
-    if (ready.hold || !this.slotFreeForNewInject(run.machine_id)) return this.insertHeld(run, prompt, attachmentIds, chosen);
+    if (this.outbound.hasCollision(run.id, prompt, attachmentIds)) return { error: "PROMPT_COLLISION" };
+    if (this.outbound.unconsumedCount(run.id) >= OUTBOUND_LIMIT) return { error: "OUTBOUND_LIMIT" };
+    if (ready.hold || !this.outbound.slotFreeForNewInject(run.machine_id)) return this.insertHeld(run, prompt, attachmentIds, chosen);
     const expected_mode = queueModeOf(this.registry.getMachine(run.machine_id)?.queue_message_default_behavior);
     const id = `o-${randomUUID()}`;
     const now = Date.now();
@@ -1788,7 +1428,7 @@ export class RunService {
     ).run(id, run.id, prompt, JSON.stringify(attachmentIds), expected_mode, now, chosen?.id ?? null, paramsColumn(chosen?.params));
     this.blobs?.syncRefsFromRuns();
     this.noteAlertPrompt(run.id, prompt);
-    this.broadcastOutbound(run.id, { id, state: "injecting", expected_mode, prompt });
+    this.outbound.broadcast(run.id, { id, state: "injecting", expected_mode, prompt });
     this.sendFollowup(run, ready.windowId!, prompt, attachmentIds, null, true, chosen);
     this.audit("hub", "run.followup.live", run.id, { outboundId: id, expected_mode, prompt: prompt.slice(0, 80) });
     return { run: this.get(run.id) };
@@ -1897,11 +1537,11 @@ export class RunService {
       ).get(run.machine_id, win.windowId);
       if (sameWindowActive) return { error: "WINDOW_BUSY" };
     }
-    const nextSeq = this.nextDispatchSeq(run.machine_id);
-    const slotFree = this.slotFreeForNewInject(run.machine_id);
+    const nextSeq = this.outbound.nextDispatchSeq(run.machine_id);
+    const slotFree = this.outbound.slotFreeForNewInject(run.machine_id);
     const canStartNow = slotFree && !!startWin;
     const now = Date.now();
-    this.cancelRequested.delete(run.id);
+    this.clearCancelRequested(run.id);
     this.retireLiveGeneration(run.id);
     if (canStartNow && startWin) {
       this.setStatus(run.id, "dispatched", {

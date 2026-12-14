@@ -64,15 +64,17 @@ export function startComposerFeed(opts: {
   };
 
   // reopen 只认读库 in flight：把本机 state.vscdb 的读法借给 RunService。
+  // 远端 / 库打不开 → null（未知），不得当成 idle 假收口，也不得 reopen。
   opts.runs.setComposerInFlightProbe((machineId, cid) => {
     const localId = pickLocalMachineId(
       opts.registry.listMachines(),
       hostname(),
       (id) => opts.registry.isMachineConnected(id),
     );
-    if (!localId || localId !== machineId) return false;
+    if (!localId || localId !== machineId) return null;
     const db = open();
-    return db ? readComposerTurnInFlight(db, cid) : false;
+    if (!db) return null;
+    return readComposerTurnInFlight(db, cid);
   });
 
   const tick = () => {

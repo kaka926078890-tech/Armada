@@ -212,6 +212,23 @@ describe("composer table plan", () => {
     expect(cursor.stopped).toBe(false);
   });
 
+  // review Important：uuid 仍挂着上一轮 gen 时，新用户也不得靠「旧 gen ∈ livedGens」早停。
+  test("follow-up user while uuid still equals prior gen does not stop before this turn lived", () => {
+    const prior = stoppedAfterFirstTurn();
+    const { events, cursor } = planComposerTick(snap({
+      cid: "cid-1",
+      status: "completed",
+      generationId: "gen-1",
+      bubbles: [
+        bubble({ id: "u1", type: 1, text: "first", requestId: "gen-1" }),
+        bubble({ id: "a1", type: 2, text: "done once", turnDurationMs: 100 }),
+        bubble({ id: "u2", type: 1, text: "续一句", requestId: "gen-2" }),
+      ],
+    }), [], prior);
+    expect(events.find((e) => e.hook === "stop")).toBeUndefined();
+    expect(cursor.stopped).toBe(false);
+  });
+
   test("aborted status is never composerTurnInFlight even with leftover blocking flags", () => {
     expect(composerTurnInFlight({
       status: "aborted",

@@ -50,10 +50,13 @@ Armada 按 **面** 发版：扩展、桌面、iOS、Android 可以不同号。RE
 ### 工程化
 
 - 删除已无写入路径的 `writeDeferredStop` / `maybeReplayDeferredStop`、子 jsonl `BG_DRAIN` latch、以及无引用的 `QUEUE_DRAIN_MS`；出站/队列不再通过 deferred 重放挡收口。`deferred_stop` 列仅作历史残留清理。matching live stop 仍立刻终态；迟到旧 gen 仍只审计 ignore。
+- `RunService` 拆出 `runsOutbound` / `runsAsk` / `runsChatgpt`（facade 不变）。通知常量 `ALERT_*` 单源 `hub/src/alertNotify.ts`（web/relay 共用）；relay 不再手写 LIVE 数组。执行态契约白名单：`hub/test/statusParity.contract.test.ts`。
+- 取消意图落库 `cancel_requested_at`（抗 hub 重启）。composer in-flight 探针三态：远端/库不可达返回 `null`，不 reopen、不当 idle。
 
 ### 修复
 
 - 边缘态假转圈（`r-6aeaa533`「先复述」）：新用户落在上一轮 completed/none 壳上时，须本轮见过 generating 才允许 uuid 清空收口，避免同拍误发旧 gen 的 `stop:completed`。Mac feed 传入 `live_generation_id`；`decideStop` ignore 后解开 `stopped` 闩并用 hub live 重武装；`reopenWhenComposerInFlight` 成功同样解闩。`aborted`/`error` 不再被残留 Ask/plan 标志当成 in-flight。代停未发出时清 `cancelRequested`，避免随后 completed 记成 cancelled。`cursorFromEmitted` 从思考/工具/回复事件恢复 `livedGens`。
+- 新用户落库而 `chatGenerationUUID` 仍挂上一轮 gen 时，不得用旧轮 settled / cut 再发 stop；本轮 lived 键只认最新用户 `requestId`。stop 解闩有 `STOP_RESEND_MAX` 上限。
 
 - 看板在途对齐 Cursor 侧栏小点（glass `c0n` / `isComposerRunning`）：只认 `generating`、Ask 阻塞、待确认计划。不再把残留 `chatGenerationUUID` / `queueItems` / `unfinishedRunAt` 当 busy。
 - 去掉 `unfinishedRunAt` 专用收口。中途 abort 且侧栏已 idle（`!composerTurnInFlight`）即收；`livedGens` 只审计（v1.1 序 3 覆盖旧 `r-7d236cbc` / `r-02f61132` 闸门）。

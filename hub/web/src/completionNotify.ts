@@ -1,29 +1,22 @@
+import {
+  ALERT_STATUSES, ALERT_TITLE, NEED_INPUT_TITLE, RESUME_STALL_TITLE, isAlertStatus, operatorNotifyKey as operatorNotifyKeyParts,
+  type AlertStatus,
+} from "../../src/alertNotify";
 import { flatPrompt, latestOperatorPrompt, resumeStallCopy, type RunRow } from "./boardState";
 import { requestDesktopAlert } from "./desktopBridge";
 
+export { ALERT_STATUSES, ALERT_TITLE, NEED_INPUT_TITLE, RESUME_STALL_TITLE, isAlertStatus };
+export type { AlertStatus };
+
 export const BASE_TITLE = "Armada";
 const ASKED_KEY = "armada.notifyAsked.v1";
-
-export const ALERT_STATUSES = ["completed", "error", "unknown", "aborted"] as const;
-export type AlertStatus = (typeof ALERT_STATUSES)[number];
-
-export const ALERT_TITLE: Record<AlertStatus, string> = {
-  completed: "Armada 任务完成",
-  error: "Armada 任务失败",
-  unknown: "Armada 任务异常",
-  aborted: "Armada 任务已中止",
-};
-
-export function isAlertStatus(s: string): s is AlertStatus {
-  return (ALERT_STATUSES as readonly string[]).includes(s);
-}
 
 /** 本操作员轮次已弹过完成类通知的 run。新续聊（alert_prompt 变或进入 dispatched/binding）清掉。 */
 const completedAlerted = new Set<string>();
 const lastNotifyPrompt = new Map<string, string>();
 
 function operatorNotifyKey(r: RunRow): string {
-  return `${r.alert_prompt ?? ""}\n${r.prompt ?? ""}`;
+  return operatorNotifyKeyParts({ alertPrompt: r.alert_prompt, prompt: r.prompt });
 }
 
 function clearCompletedLatchIfNewOperatorRound(r: RunRow, lastStatus: string | undefined): void {
@@ -71,9 +64,6 @@ export function resetCompletionAlertLatches(): void {
 export function seedRunStatus(runs: RunRow[]): Map<string, string> {
   return new Map(runs.map((r) => [r.id, r.status]));
 }
-
-export const NEED_INPUT_TITLE = "Armada 需要你处理";
-export const RESUME_STALL_TITLE = "Armada 需要续聊";
 
 export function alertTitle(run: RunRow): string {
   if (resumeStallCopy(run.end_reason)) return RESUME_STALL_TITLE;
