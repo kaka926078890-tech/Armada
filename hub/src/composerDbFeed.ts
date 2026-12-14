@@ -178,15 +178,21 @@ export function startComposerFeed(opts: {
         const n = opts.hub.query("SELECT COUNT(*) AS n FROM run_events WHERE run_id=?1").get(run.id) as { n: number };
         cur = seedCursor(snap, children, n.n);
       }
+      // hub 重启 / reopen 后：DB 已是 running，但 cursor 仍被历史 stop 闩住 → idle 永不再发 stop。
+      if (run.status === "running" && cur.stopped) {
+        cur = { ...cur, stopped: false, stopResendCount: 0 };
+        cursors.set(run.id, cur);
+      }
       // loading 并集：终态但父或 Task 子仍 inFlight → 拉回 running（读库视图，非 transcript 兜底）。
       const dbBusy = composerTurnInFlight(snap) || children.some((c) => composerTurnInFlight(c));
       if (dbBusy && ["completed", "error", "aborted", "cancelled", "unknown"].includes(run.status)) {
         if (opts.runs.reopenWhenDbBusy(run.id)) {
           run.status = "running";
-          const latched = cursors.get(run.id);
-          if (latched?.stopped) {
+          const latched = cursors.get(run.id) ?? cur;
+          if (latched.stopped) {
             const u = unlatchForStopResend(latched, run.live_generation_id);
-            cursors.set(run.id, u.cursor);
+            cur = u.cursor;
+            cursors.set(run.id, cur);
           }
         }
       }
