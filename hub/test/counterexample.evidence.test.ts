@@ -38,4 +38,34 @@ describe("known counterexample evidence", () => {
     expect(asBusy(null)).toBe(false);
     expect(asBusy(undefined)).toBe(false);
   });
+
+  test("X4: open Task child still blocks parent stop (regression guard for middleware)", async () => {
+    const { planComposerTick, emptyCursor } = await import("../src/composerDb");
+    type Bubble = import("../src/composerDb").ComposerBubble;
+    type View = import("../src/composerDb").ComposerView;
+    const bubble = (p: Partial<Bubble> & { id: string }): Bubble => ({
+      type: 2, text: "", thinking: "", toolName: "", toolStatus: "", subagentComposerId: "", requestId: "", ...p,
+    });
+    const parent: View = {
+      cid: "p", status: "aborted", generationId: null, subagentIds: ["c"],
+      bubbles: [
+        bubble({ id: "u", type: 1, text: "go", requestId: "g1" }),
+        bubble({ id: "a", type: 2, text: "ok", turnDurationMs: 1, subagentComposerId: "c" }),
+      ],
+    };
+    const child: View = {
+      cid: "c", status: "generating", generationId: "cg", subagentIds: [],
+      bubbles: [bubble({ id: "t", type: 2, text: "still working" })],
+    };
+    const prior = emptyCursor();
+    prior.sawGeneration = true;
+    prior.livedGens = ["g1"];
+    prior.armedGen = "g1";
+    prior.users = ["u"];
+    prior.assistants = ["a"];
+    prior.assistantText = { a: "ok" };
+    prior.children = { c: { texts: [], closed: false } };
+    const { events } = planComposerTick(parent, [child], prior);
+    expect(events.find((e) => e.hook === "stop")).toBeUndefined();
+  });
 });

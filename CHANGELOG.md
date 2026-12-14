@@ -50,7 +50,7 @@ Armada 按 **面** 发版：扩展、桌面、iOS、Android 可以不同号。RE
 ### 工程化
 
 - 删除已无写入路径的 `writeDeferredStop` / `maybeReplayDeferredStop`、子 jsonl `BG_DRAIN` latch、以及无引用的 `QUEUE_DRAIN_MS`；出站/队列不再通过 deferred 重放挡收口。`deferred_stop` 列仅作历史残留清理。matching live stop 仍立刻终态；迟到旧 gen 仍只审计 ignore。
-- `RunService` 拆出 `runsOutbound` / `runsAsk` / `runsChatgpt`（facade 不变）。通知常量 `ALERT_*` 单源 `hub/src/alertNotify.ts`（web/relay 共用）；relay 不再手写 LIVE 数组。执行态契约白名单：`hub/test/statusParity.contract.test.ts`。
+- `RunService` 拆出 `runsOutbound` / `runsAsk` / `runsChatgpt` / `runsFollowup`（facade 不变）。扩展 `activate` 状态收进 `RunTracker`。通知常量 `ALERT_*` 单源 `hub/src/alertNotify.ts`（web/relay 共用）；relay 不再手写 LIVE 数组。执行态契约白名单：`hub/test/statusParity.contract.test.ts`。
 - 取消意图落库 `cancel_requested_at`（抗 hub 重启）。composer in-flight 探针三态：远端/库不可达返回 `null`，不 reopen、不当 idle。
 
 ### 修复

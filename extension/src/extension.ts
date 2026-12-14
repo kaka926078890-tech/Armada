@@ -7,7 +7,7 @@ import { join } from "path";
 import { loadConfig } from "./config";
 import { WS_HEARTBEAT_MS, WsClientCore } from "./wsClient";
 import { SpoolForwarder } from "./spool";
-import { matchHookToPending, claimConversation, eventBelongsToWindow, transcriptPathBelongsToCid, runIdForHook, rememberSubagent, isAmbiguousMatch, dropPendingRuns, type PendingRun, type BindingMatch } from "./binding";
+import { matchHookToPending, eventBelongsToWindow, transcriptPathBelongsToCid, isAmbiguousMatch, dropPendingRuns, type PendingRun, type BindingMatch } from "./binding";
 import { TranscriptTailer } from "./transcript";
 import { Executor, CancelWatcher } from "./executor";
 import { createCdpSubmitter, createImagePaster, createFileMentionPaster, createComposerFinisher, createAskQuestionDriver, cdpReadyReport, probeCdpReadyForInject, type AskCdpInspect } from "./cdpInject";
@@ -42,8 +42,8 @@ import { normalizePrompt } from "./promptNormalize";
 import { TranscriptDirWatcher, debounceLeading, watchTranscriptDir, watchFileSize, TRANSCRIPT_WATCHDOG_MS, TRANSCRIPT_WATCH_DEBOUNCE_MS } from "./transcriptWatch";
 import { createExtSeq } from "./extSeq";
 import { hubRunsNeedingTranscriptFollow, shouldArmFollowupStopOnAdopt } from "./adoptRuns";
-import { noteRunReopened } from "./runCancel";
-import { noteOwnerBsp, clearGeneration, synthesizedStopPayload, noteHubGeneration, noteGenerationClosed, onFollowupBindGeneration } from "./generationStamp";
+import { RunTracker } from "./runTracker";
+import { synthesizedStopPayload } from "./generationStamp";
 import { parseAskInspect, askPollMany, askQuestionsKey, coalesceAskInspect, isAskUnknown, ASK_MISS_LIMIT } from "./askDetect";
 import { closeAskReader, mergeVisibleAndStoredAsks, readStoredAsks } from "./askStore";
 import { createWindowsComposerFeed, openWindowsComposerDb } from "./windowsComposerFeed";
@@ -108,22 +108,9 @@ export function activate(context: vscode.ExtensionContext): void {
   mkdirSync(spoolDir, { recursive: true });
 
   const pendingRuns: PendingRun[] = [];
-  const boundRuns = new Map<string, { conversationId: string; prompt: string }>();
-  const lastGenerationId = new Map<string, string>();
-  const boundPaths = new Map<string, string>();
-  const boundWorkspaces = new Map<string, string>();
-  const stopSent = new Set<string>();
-  let lastStopAt: number | null = null;
-  const cancelledRuns = new Set<string>();
-  const childConversations = new Map<string, string>();
-  const sizeWatches = new Map<string, () => void>();
+  const runs = new RunTracker();
   const cancelWatcher = new CancelWatcher();
   const followupStopGuard = new FollowupStopGuard();
-  const followupStarted = new Set<string>();
-  const askLastByRun = new Map<string, string>();
-  const askRecent = new Map<string, { requestId: string; key: string }>();
-  let askMisses = 0;
-  const askPlanTextByRun = new Map<string, string>();
 
   const cdpLockPath = join(armadaDir, "cdp.lock");
   const cdpDeps = {
@@ -171,8 +158,7 @@ export function activate(context: vscode.ExtensionContext): void {
       }
       if (payload?.role === "user") {
         followupStopGuard.onUser(runId);
-        stopSent.delete(runId);
-        noteRunReopened(cancelledRuns, runId);
+        runs.reopen(runId);
       }
       core.enqueue({ type: "run.event", runId, source: "transcript", payload, ts: Date.now(), seq: nextExtSeq() });
       // jsonl turn_ended is the durable idle signal. Cursor stop/AAR hooks can miss
@@ -186,13 +172,12 @@ export function activate(context: vscode.ExtensionContext): void {
 
   const emitSynthesizedStop = (runId: string, stop: { status: string; error?: string }): void => {
     if (!followupStopGuard.shouldEmitStop(runId)) return;
-    if (stopSent.has(runId)) return;
-    const owner = boundRuns.get(runId);
-    const stamped = synthesizedStopPayload(stop, lastGenerationId.get(runId), owner?.conversationId);
+    if (runs.hasStopSent(runId)) return;
+    const owner = runs.ownerOf(runId);
+    const stamped = synthesizedStopPayload(stop, runs.liveGenerationOf(runId), owner?.conversationId);
     if (!stamped.ok) return;
-    noteGenerationClosed(lastGenerationId, runId, lastGenerationId.get(runId));
-    stopSent.add(runId);
-    lastStopAt = Date.now();
+    runs.noteGenerationClosed(runId, runs.liveGenerationOf(runId));
+    runs.markStopSent(runId);
     core.enqueue({
       type: "run.event",
       runId,
@@ -208,22 +193,22 @@ export function activate(context: vscode.ExtensionContext): void {
 
   const maybeCompleteFromDisk = (runId: string): void => {
     if (!followupStopGuard.shouldEmitStop(runId)) return;
-    const path = boundPaths.get(runId);
+    const path = runs.transcriptPathOf(runId);
     if (!path) return;
     let content = "";
     try { content = readFileSync(path, "utf8"); } catch { return; }
     const stop = stopFromTranscriptFileContent(content);
     if (stop) emitSynthesizedStop(runId, stop);
-    else stopSent.delete(runId);
+    else runs.clearStopSent(runId);
   };
 
   const watchKey = (runId: string, path: string) => `${runId}\0${path}`;
 
   const ensureSizeWatch = (runId: string, path: string): void => {
     const k = watchKey(runId, path);
-    if (sizeWatches.has(k)) return;
-    sizeWatches.set(k, watchFileSize(path, () => {
-      attachSubagentTails(runId, boundPaths.get(runId));
+    if (runs.hasSizeWatch(k)) return;
+    runs.addSizeWatch(k, watchFileSize(path, () => {
+      attachSubagentTails(runId, runs.transcriptPathOf(runId));
       tailer.poll(runId);
       maybeCompleteFromDisk(runId);
     }));
@@ -238,25 +223,25 @@ export function activate(context: vscode.ExtensionContext): void {
   };
 
   const followBoundTranscripts = (runId: string): void => {
-    attachSubagentTails(runId, boundPaths.get(runId));
+    attachSubagentTails(runId, runs.transcriptPathOf(runId));
     tailer.poll(runId);
   };
 
   const attachMissingTranscripts = (): void => {
     if (process.platform === "win32") return;
-    for (const [runId, owner] of boundRuns) {
-      const root = boundWorkspaces.get(runId);
+    for (const [runId, owner] of runs.boundRuns) {
+      const root = runs.workspaceOf(runId);
       const candidate = findTranscriptForConversation(
         homedir(),
         [root, ...workspaces()].filter((x): x is string => !!x),
         owner.conversationId,
       );
       const d = decideLateTranscriptAttach({
-        alreadyAttachedPath: boundPaths.get(runId),
+        alreadyAttachedPath: runs.transcriptPathOf(runId),
         candidatePath: candidate,
       });
       if (d.action !== "attach") continue;
-      boundPaths.set(runId, d.path);
+      runs.setTranscriptPath(runId, d.path);
       tailer.attach(runId, d.path, { fromEnd: d.fromEnd });
       ensureSizeWatch(runId, d.path);
       followBoundTranscripts(runId);
@@ -268,16 +253,16 @@ export function activate(context: vscode.ExtensionContext): void {
   const applyBinding = (match: BindingMatch, via: string): void => {
     const idx = pendingRuns.indexOf(match.run);
     if (idx >= 0) pendingRuns.splice(idx, 1);
-    claimConversation(boundRuns, match.run.runId, match.conversationId, match.run.prompt);
-    boundWorkspaces.set(match.run.runId, match.run.workspaceRoot);
+    runs.markBound(match.run.runId, match.conversationId, match.run.prompt);
+    runs.setWorkspace(match.run.runId, match.run.workspaceRoot);
     const path = match.transcriptPath && transcriptPathBelongsToCid(match.transcriptPath, match.conversationId)
       ? match.transcriptPath
       : null;
     const fromEnd = via === "followup";
     if (fromEnd) {
       followupStopGuard.arm(match.run.runId);
-      stopSent.delete(match.run.runId);
-      onFollowupBindGeneration(lastGenerationId, match.run.runId);
+      runs.clearStopSent(match.run.runId);
+      runs.onFollowupBind(match.run.runId);
     }
     core.enqueue({ type: "run.bound", runId: match.run.runId, conversationId: match.conversationId, transcriptPath: path, promptMatch: match.promptMatch });
     log(`run.bound ${match.run.runId} cid=${match.conversationId} via=${via}`);
@@ -287,7 +272,7 @@ export function activate(context: vscode.ExtensionContext): void {
     }
     watchWorkspaceTranscripts(match.run.workspaceRoot);
     if (path) {
-      boundPaths.set(match.run.runId, path);
+      runs.setTranscriptPath(match.run.runId, path);
       tailer.attach(match.run.runId, path, {
         fromEnd,
         fromOffset: fromEnd ? undefined : match.attachOffset,
@@ -304,7 +289,7 @@ export function activate(context: vscode.ExtensionContext): void {
     // Windows binds from state.vscdb. A second jsonl with the same prompt is BIND_AMBIGUOUS.
     if (process.platform === "win32") return;
     if (pendingRuns.length === 0) return;
-    const boundCids = new Set([...boundRuns.values()].map((v) => v.conversationId));
+    const boundCids = runs.boundConversationIds();
     const files = [];
     const seen = new Set<string>();
     let earliest = Number.POSITIVE_INFINITY;
@@ -335,7 +320,7 @@ export function activate(context: vscode.ExtensionContext): void {
   const onTranscriptDisk = debounceLeading(() => {
     tryBindFromTranscripts();
     attachMissingTranscripts();
-    for (const id of boundRuns.keys()) followBoundTranscripts(id);
+    for (const id of runs.boundRuns.keys()) followBoundTranscripts(id);
   }, TRANSCRIPT_WATCH_DEBOUNCE_MS);
 
   const dirWatch = new TranscriptDirWatcher({
@@ -362,18 +347,17 @@ export function activate(context: vscode.ExtensionContext): void {
         promptMatch: true,
       }, "composer-db");
     },
-    liveGenerationId: (runId) => lastGenerationId.get(runId),
+    liveGenerationId: (runId) => runs.liveGenerationOf(runId),
     onEvent: (runId, ev) => {
-      if (ev.hook === "beforeSubmitPrompt") followupStarted.add(runId);
+      if (ev.hook === "beforeSubmitPrompt") runs.markFollowupStarted(runId);
       // Composer rows do not pass the hook spool. Without this, the stamp stays
       // on the hub gen from run.followup after that gen is retired, and a later
       // stop is STOP_GEN_RETIRED (r-37a32bff).
-      noteOwnerBsp(
-        lastGenerationId,
+      runs.noteOwnerBsp(
         runId,
         ev.hook,
         ev.payload as { generation_id?: unknown; conversation_id?: unknown },
-        boundRuns.get(runId)?.conversationId,
+        runs.ownerOf(runId)?.conversationId,
       );
       core.enqueue({
         type: "run.event",
@@ -449,8 +433,8 @@ export function activate(context: vscode.ExtensionContext): void {
       windowsFeed?.forget(runId);
     },
     onInjected: (runId) => cancelWatcher.noteInjection(runId),
-    isCancelled: (runId) => cancelledRuns.has(runId),
-    releaseCancel: (runId) => noteRunReopened(cancelledRuns, runId),
+    isCancelled: (runId) => runs.isCancelled(runId),
+    releaseCancel: (runId) => runs.releaseCancel(runId),
     probeCdp: async () => {
       const probe = await probeCdpReadyForInject({ port: config.cdpPort });
       if (probe === "down") return { ok: false, reason: "CDP_UNREACHABLE" };
@@ -687,7 +671,7 @@ export function activate(context: vscode.ExtensionContext): void {
         promptMatch: true,
       }, "followup");
     },
-    resetFollowupStart: (runId) => { followupStarted.delete(runId); },
+    resetFollowupStart: (runId) => { runs.resetFollowupStart(runId); },
     waitForFollowupStart: async (runId, opts) => {
       const roots = [opts?.workspaceRoot, ...workspaces()].filter((x): x is string => !!x);
       const cid = opts?.conversationId;
@@ -711,7 +695,7 @@ export function activate(context: vscode.ExtensionContext): void {
           sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
           shouldAbort: opts?.shouldAbort,
           hasStarted: () => {
-            const hookStarted = followupStarted.has(runId);
+            const hookStarted = runs.hasFollowupStarted(runId);
             const inFlight = composerInFlight();
             if (!cid) return followupTurnStarted({ hookStarted, want, composerInFlight: inFlight });
             const path = findTranscriptForConversation(homedir(), roots, cid);
@@ -736,7 +720,7 @@ export function activate(context: vscode.ExtensionContext): void {
       } finally {
         try { composerDb?.close(); } catch { /* already closed */ }
       }
-      log(`followup start run=${runId} ok=${started.ok}${started.reason ? ` reason=${started.reason}` : ""} hook=${followupStarted.has(runId)}`);
+      log(`followup start run=${runId} ok=${started.ok}${started.reason ? ` reason=${started.reason}` : ""} hook=${runs.hasFollowupStarted(runId)}`);
       return started;
     },
     autoSubmit: cdpSubmit
@@ -793,7 +777,7 @@ export function activate(context: vscode.ExtensionContext): void {
     spoolDir, stateDir: armadaDir,
     shouldClaim: (ev) => eventBelongsToWindow(ev.raw, workspaces())
       || !!matchHookToPending(pendingRuns, { hook: ev.hook, ts: ev.ts, raw: ev.raw })
-      || !!runIdForHook(boundRuns, childConversations, ev.raw?.conversation_id as string | undefined),
+      || !!runs.runIdForHook(ev.raw?.conversation_id as string | undefined),
     send: (ev) => {
       // 绑定判定优先于转发
       const match = matchHookToPending(pendingRuns, { hook: ev.hook, ts: ev.ts, raw: ev.raw });
@@ -807,21 +791,21 @@ export function activate(context: vscode.ExtensionContext): void {
       }
       const cid = (ev.raw as any)?.conversation_id as string | undefined;
       const runId = (match && "run" in match ? match.run.runId : undefined)
-        ?? runIdForHook(boundRuns, childConversations, cid);
+        ?? runs.runIdForHook(cid);
       if (runId && ev.hook === "beforeSubmitPrompt") {
-        followupStarted.add(runId);
+        runs.markFollowupStarted(runId);
         const gen = typeof (ev.raw as any)?.generation_id === "string" ? (ev.raw as any).generation_id : "";
         if (gen) cancelWatcher.noteBsp(runId, gen);
       }
       const reCancel = cancelWatcher.shouldCancelAgain({ hook: ev.hook, raw: ev.raw }, Date.now());
       if (reCancel) void executor.cancel(reCancel);
-      rememberSubagent(childConversations, boundRuns, ev.hook, ev.raw);
+      runs.rememberSubagent(ev.hook, ev.raw);
       if (runId) {
-        noteOwnerBsp(lastGenerationId, runId, ev.hook, ev.raw as any, boundRuns.get(runId)?.conversationId);
+        runs.noteOwnerBsp(runId, ev.hook, ev.raw as any, runs.ownerOf(runId)?.conversationId);
       }
       if (ev.hook === "stop" && runId) {
-        noteGenerationClosed(lastGenerationId, runId, (ev.raw as { generation_id?: unknown })?.generation_id);
-        askLastByRun.delete(runId);
+        runs.noteGenerationClosed(runId, (ev.raw as { generation_id?: unknown })?.generation_id);
+        runs.forgetAskRequest(runId);
         // 绝不 unfollow：owner-cid stop 之后 background Task 仍往同一 jsonl 写。
         // Tail lifetime is the cid bind, not the first owner stop.
       }
@@ -888,7 +872,7 @@ export function activate(context: vscode.ExtensionContext): void {
       core.enqueue({
         type: "heartbeat",
         openWorkspaces: workspaces(),
-        activeRunIds: [...boundRuns.keys()],
+        activeRunIds: runs.boundRunIds(),
         commandSubmit: true,
         commandFollowup: true,
         ...(probe ? cdpReadyReport(probe) : {}),
@@ -916,7 +900,7 @@ export function activate(context: vscode.ExtensionContext): void {
   }, 1000);
   const transcriptPoll = setInterval(() => {
     tryBindFromTranscripts();
-    for (const id of boundRuns.keys()) {
+    for (const id of runs.boundRuns.keys()) {
       followBoundTranscripts(id);
       maybeCompleteFromDisk(id);
     }
@@ -927,10 +911,10 @@ export function activate(context: vscode.ExtensionContext): void {
     if (askPolling) return;
     askPolling = true;
     try {
-      if (boundRuns.size === 0) return;
+      if (runs.boundRuns.size === 0) return;
       const roots = workspaces();
       if (roots.length === 0) return;
-      const cids = [...new Set([...boundRuns.values()].map((v) => v.conversationId).filter((id) => id))];
+      const cids = [...new Set([...runs.boundRuns.values()].map((v) => v.conversationId).filter((id) => id))];
       const storedPromise = readStoredAsks(cids);
       const hits: { root: string; inspect: AskCdpInspect }[] = [];
       for (const root of roots) {
@@ -945,28 +929,26 @@ export function activate(context: vscode.ExtensionContext): void {
       if (inspect.present && inspect.kind === "plan") {
         inspect = enrichPlanAsk(inspect, planDirsFor(homedir(), inspectRoot));
       }
-      if (!isAskUnknown(inspect)) {
-        if (inspect.present) askMisses = 0;
-        else askMisses += 1;
-      }
-      const cdpGoneConfirmed = !isAskUnknown(inspect) && !inspect.present && askMisses >= ASK_MISS_LIMIT;
+      if (!isAskUnknown(inspect)) runs.noteAskInspect(inspect.present);
+      const cdpGoneConfirmed = !isAskUnknown(inspect) && !inspect.present && runs.askMisses >= ASK_MISS_LIMIT;
       const merged = mergeVisibleAndStoredAsks(isAskUnknown(inspect) ? { present: false } : inspect, stored ?? []);
       const acts = askPollMany(
-        boundRuns, askLastByRun, merged.presents, merged.submittedCids,
-        (runId) => `ask-${runId}-${nextExtSeq()}`, Date.now(), stopSent,
-        askPlanTextByRun, cancelledRuns,
-        askRecent,
+        runs.boundRuns, runs.askLastByRun, merged.presents, merged.submittedCids,
+        (runId) => `ask-${runId}-${nextExtSeq()}`, Date.now(), runs.stopSent,
+        runs.askPlanTextByRun, runs.cancelledRuns,
+        runs.askRecent,
         cdpGoneConfirmed,
         merged.loadingCids,
       );
       for (const act of acts) {
         if (act.type === "askQuestion") {
-          askLastByRun.set(act.runId, act.payload.request_id);
-          askRecent.set(act.runId, { requestId: act.payload.request_id, key: askQuestionsKey(act.payload.questions) });
-          if (act.payload.kind === "plan") {
-            askPlanTextByRun.set(act.runId, act.payload.questions[0]?.options[0]?.text ?? "");
-          }
-          const owner = boundRuns.get(act.runId);
+          runs.rememberAsk(
+            act.runId,
+            act.payload.request_id,
+            askQuestionsKey(act.payload.questions),
+            act.payload.kind === "plan" ? (act.payload.questions[0]?.options[0]?.text ?? "") : undefined,
+          );
+          const owner = runs.ownerOf(act.runId);
           core.enqueue({
             type: "run.event", runId: act.runId, conversationId: owner?.conversationId ?? act.payload.conversation_id,
             source: "cdp", hookEventName: "askQuestion",
@@ -975,9 +957,8 @@ export function activate(context: vscode.ExtensionContext): void {
           log(`askQuestion ${act.runId} ${act.payload.request_id} cid=${act.payload.conversation_id}`);
           continue;
         }
-        askLastByRun.delete(act.runId);
-        askPlanTextByRun.delete(act.runId);
-        const owner = boundRuns.get(act.runId);
+        runs.forgetAsk(act.runId);
+        const owner = runs.ownerOf(act.runId);
         core.enqueue({
           type: "run.event", runId: act.runId, conversationId: owner?.conversationId,
           source: "cdp", hookEventName: "askQuestionResolved",
@@ -1004,10 +985,10 @@ export function activate(context: vscode.ExtensionContext): void {
         windowId, openWorkspaces: workspaces(),
       });
       for (const t of targets) {
-        const alreadyBound = boundRuns.has(t.runId);
-        boundWorkspaces.set(t.runId, t.workspaceRoot);
+        const alreadyBound = runs.isBound(t.runId);
+        runs.setWorkspace(t.runId, t.workspaceRoot);
         if (!alreadyBound) {
-          claimConversation(boundRuns, t.runId, t.conversationId, t.prompt);
+          runs.markBound(t.runId, t.conversationId, t.prompt);
           log(`adopt ${t.runId} cid=${t.conversationId}`);
         }
         if (process.platform === "win32") {
@@ -1017,7 +998,7 @@ export function activate(context: vscode.ExtensionContext): void {
         const dir = transcriptsDirForWorkspace(homedir(), t.workspaceRoot);
         const path = dir ? transcriptJsonlPath(dir, t.conversationId) : null;
         if (!path || !existsSync(path) || !transcriptPathBelongsToCid(path, t.conversationId)) continue;
-        boundPaths.set(t.runId, path);
+        runs.setTranscriptPath(t.runId, path);
         let lastRecordIsTurnEnded = false;
         try { lastRecordIsTurnEnded = stopFromTranscriptFileContent(readFileSync(path, "utf8")) != null; } catch { /* keep false */ }
         if (shouldArmFollowupStopOnAdopt({ alreadyBound, lastRecordIsTurnEnded })) {
@@ -1026,9 +1007,8 @@ export function activate(context: vscode.ExtensionContext): void {
         } else if (alreadyBound) {
           log(`adopt skip re-arm ${t.runId}`);
         }
-        stopSent.delete(t.runId);
-        noteRunReopened(cancelledRuns, t.runId);
-        noteHubGeneration(lastGenerationId, t.runId, t.liveGenerationId);
+        runs.reopen(t.runId);
+        runs.noteHubGeneration(t.runId, t.liveGenerationId);
         tailer.attach(t.runId, path, { fromEnd: true });
         ensureSizeWatch(t.runId, path);
         followBoundTranscripts(t.runId);
@@ -1079,8 +1059,8 @@ export function activate(context: vscode.ExtensionContext): void {
     if (disposed) return;
     const live = windowHasInFlightArmadaRun({
       pendingStartCount: pendingRuns.length,
-      boundRunIds: boundRuns.keys(),
-      stopSentRunIds: stopSent,
+      boundRunIds: runs.boundRuns.keys(),
+      stopSentRunIds: runs.stopSent,
     });
     const composerFiles: Array<{ lastLine: string; mtimeMs: number }> = [];
     for (const root of workspaces()) {
@@ -1090,7 +1070,7 @@ export function activate(context: vscode.ExtensionContext): void {
     }
     const now = Date.now();
     const composerBusy = windowHasOpenComposerTurn({ files: composerFiles, now });
-    const recentlySettled = windowHasRecentSettle({ files: composerFiles, lastStopAt, now });
+    const recentlySettled = windowHasRecentSettle({ files: composerFiles, lastStopAt: runs.lastStopAt, now });
     const diskVsix = installedArmadaAgent();
     const decision = decideWindowReload({
       pending,
@@ -1203,7 +1183,7 @@ export function activate(context: vscode.ExtensionContext): void {
           break;
         case "run.start":
           // pendingRuns is populated inside Executor after auth + newAgentChat (not here).
-          noteHubGeneration(lastGenerationId, msg.runId, msg.generation_id);
+          runs.noteHubGeneration(msg.runId, msg.generation_id);
           void executor.startRun(msg).catch((e) => log(`startRun error: ${String(e)}`));
           break;
         case "run.openWindow":
@@ -1212,14 +1192,13 @@ export function activate(context: vscode.ExtensionContext): void {
           });
           break;
         case "run.cancel": {
-          const b = boundRuns.get(msg.runId);
-          const liveGen = lastGenerationId.get(msg.runId);
-          clearGeneration(lastGenerationId, msg.runId);
-          cancelledRuns.add(msg.runId);
-          const prevAsk = askLastByRun.get(msg.runId);
+          const b = runs.ownerOf(msg.runId);
+          const liveGen = runs.liveGenerationOf(msg.runId);
+          runs.clearGeneration(msg.runId);
+          runs.markCancelled(msg.runId);
+          const prevAsk = runs.lastAskRequestId(msg.runId);
           if (prevAsk) {
-            askLastByRun.delete(msg.runId);
-            askPlanTextByRun.delete(msg.runId);
+            runs.forgetAsk(msg.runId);
             core.enqueue({
               type: "run.event", runId: msg.runId, conversationId: b?.conversationId,
               source: "cdp", hookEventName: "askQuestionResolved",
@@ -1235,11 +1214,11 @@ export function activate(context: vscode.ExtensionContext): void {
           break;
         }
         case "run.followup":
-          noteHubGeneration(lastGenerationId, msg.runId, msg.generation_id);
+          runs.noteHubGeneration(msg.runId, msg.generation_id);
           void executor.followup(msg);
           break;
         case "run.generation":
-          noteHubGeneration(lastGenerationId, msg.runId, msg.generation_id);
+          runs.noteHubGeneration(msg.runId, msg.generation_id);
           break;
         case "run.answerAsk":
           void executor.answerAsk(msg).catch((e) => log(`answerAsk error: ${String(e)}`));
@@ -1297,8 +1276,7 @@ export function activate(context: vscode.ExtensionContext): void {
       closeAskReader();
       retireWinKeys();
       dirWatch.dispose();
-      for (const stop of sizeWatches.values()) stop();
-      sizeWatches.clear();
+      runs.disposeSizeWatches();
       ws?.close();
     },
   };
