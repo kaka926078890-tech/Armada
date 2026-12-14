@@ -478,6 +478,7 @@ function doneStatus(status: string): boolean {
  * Glass sidebar busy (`c0n` / `isComposerRunning`): in progress when generating,
  * or when Ask / plan blocks the agent. chatGenerationUUID and queueItems alone
  * do not light the sidebar dot — do not treat them as busy here.
+ * aborted / error：侧栏已灭；残留 blocking/plan 标志不得当成 busy（否则 reopen 假亮）。
  */
 export function composerTurnInFlight(snap: {
   status: string;
@@ -487,6 +488,7 @@ export function composerTurnInFlight(snap: {
   hasPendingPlan?: boolean;
   bubbles?: readonly ComposerBubble[];
 }): boolean {
+  if (snap.status === "aborted" || snap.status === "error") return false;
   if (snap.status === "generating") return true;
   if (snap.hasBlockingPendingActions) return true;
   if (snap.hasPendingPlan) return true;
@@ -1155,21 +1157,26 @@ export function planComposerTick(
     // A step that already recorded turnDurationMs is this turn's reply, even if that
     // text was flushed on an earlier tick.
     // v1.1：删除「uuid 空仍提前 return」；下面 idleBeforeStart 仍避免未开轮误收。
-    // r-e07d45c5: the user row is stored before chatGenerationUUID. Status is still
-    // "", "none", or "completed". That is not a finished turn. A reply, an error,
-    // or a uuid this feed already saw still closes.
-    const idleBeforeStart = !freshWork && !settled.ok && !turnError
-      && !cursor.generationId && snap.status !== "aborted" && snap.status !== "error";
+    // r-e07d45c5 / r-6aeaa533: 新用户落库后 status 常仍是上一轮 completed/none，
+    // 或 armedGen 仍是旧 gen。第二轮起 cursor.generationId 已非空，旧 idleBeforeStart
+    // 恒 false → 同拍误发 stop:completed（seq1400 BSP「先复述」后 2s 就 stop）。
+    // 本轮须见过 generating，或本轮切片已有新正文 / settled，才允许 uuid 清空收口。
+    const thisTurnLived = !!(openReq && next.livedGens.includes(openReq))
+      || !!(snap.generationId && next.livedGens.includes(snap.generationId.trim()));
+    const idleBeforeStart = !freshWork && !settled.ok && !turnError && !thisTurnLived
+      && snap.status !== "aborted" && snap.status !== "error";
     if (!idleBeforeStart) {
       for (const b of owned.slice) flushText(b, next.generationId);
       // Cursor leaves composer status at "aborted" after a normal Windows turn.
       // A reply of this generation is completion. Aborted with no reply stays aborted.
+      // hadText 只把 aborted 升为 completed，不吞 error。
       const hadText = owned.slice.some((b) => b.type === 2 && !!b.text.trim() && !b.toolName && next.assistants.includes(b.id));
-      const stopStatus = hadText || doneStatus(snap.status) ? "completed"
-        : turnError || snap.status === "error" ? "error"
+      const stopStatus = turnError || snap.status === "error" ? "error"
+        : hadText || doneStatus(snap.status) ? "completed"
         : snap.status === "aborted" ? "aborted"
         : "completed";
       if (!next.armedGen) next.armedGen = openReq || liveGenerationId || snap.lastGenerationId || null;
+      // 无 openReq 时优先 hub live，避免 armedGen 已 retire 导致 STOP_GEN_RETIRED 后闩死。
       const closeGen = openReq
         ? (next.armedGen || next.generationId)
         : (liveGenerationId || next.armedGen || next.generationId);
@@ -1239,11 +1246,11 @@ export function planComposerTick(
       const owned = turnSlice(snap.bubbles, gen);
       for (const b of owned.slice) flushText(b, gen);
       const hadText = owned.slice.some((b) => b.type === 2 && !!b.text.trim() && !b.toolName && next.assistants.includes(b.id));
-      const stopStatus = hadText ? "completed"
-        : turnError || snap.status === "error" ? "error"
+      const stopStatus = turnError || snap.status === "error" ? "error"
+        : hadText ? "completed"
         : "aborted";
       if (!next.armedGen) next.armedGen = openReq || liveGenerationId || snap.lastGenerationId || null;
-      const closeGen = next.armedGen || gen;
+      const closeGen = liveGenerationId || next.armedGen || gen;
       next.stopped = true;
       emit({
         source: "db",
@@ -1327,8 +1334,13 @@ export function cursorFromEmitted(events: Emitted[]): ComposerCursor {
     if (ev.hook === "afterAgentThought" && bubble && typeof p.text === "string") {
       const key = `${bubble}\0${p.text}`;
       if (!c.thoughts.includes(key)) c.thoughts.push(key);
+      // hub 重启后从事件恢复 livedGens，避免 aborted+uuid 因「未见 generating」永转。
+      if (gen && !c.livedGens.includes(gen)) c.livedGens.push(gen);
     }
-    if (ev.hook === "preToolUse" && bubble && !c.tools.includes(bubble)) c.tools.push(bubble);
+    if (ev.hook === "preToolUse" && bubble && !c.tools.includes(bubble)) {
+      c.tools.push(bubble);
+      if (gen && !c.livedGens.includes(gen)) c.livedGens.push(gen);
+    }
     if (ev.hook === "afterAgentResponse" && bubble && typeof p.text === "string") {
       const text = p.text.trim();
       if (text) {
@@ -1336,6 +1348,7 @@ export function cursorFromEmitted(events: Emitted[]): ComposerCursor {
         if (!prev || (text.startsWith(prev) && text.length > prev.length)) c.assistantText[bubble] = text;
         if (!c.assistants.includes(bubble)) c.assistants.push(bubble);
       }
+      if (gen && !c.livedGens.includes(gen)) c.livedGens.push(gen);
     }
     if (ev.hook === "subagentStart" && typeof p.conversation_id === "string") {
       if (!c.children[p.conversation_id]) c.children[p.conversation_id] = { texts: [], closed: false };

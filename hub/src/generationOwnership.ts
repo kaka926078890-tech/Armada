@@ -101,10 +101,6 @@ export type StopInput = {
   liveGenerationId: string | null | undefined;
   hasHubFollowup: boolean;
   retired: string[];
-  /** @deprecated v1.1 不再用于挡住 idle stop；保留字段以免调用方立刻炸。 */
-  hasOutstandingOutbound?: boolean;
-  /** @deprecated v1.1 不再用于挡住 idle stop。 */
-  hasOutstandingBackground?: boolean;
   stopStatus?: unknown;
 };
 

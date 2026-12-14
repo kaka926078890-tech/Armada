@@ -295,6 +295,7 @@ idle 收口初版、删 `NO_ACTIVITY`/「已无活动」、通知去重、详情
 | --- | --- |
 | 2026-12-11 | 初稿；v1 落地；Critical 修订（协议 BSP / 通知 / APNs / 手机文案） |
 | 2026-12-11 | **v1.1 拆除基准**：锁定「完整按 Cursor、拆冗余兜底特殊逻辑」；新增 §12 拆除清单与实施序；R2/R8 与 ownership 降级；明确不做 reopen 武装补丁 |
+| 2026-12-14 | §12.A：代码侧清掉 deferred-stop / QUEUE·BG 残骸（列可残留仅清理） |
 
 ---
 
@@ -310,8 +311,8 @@ idle 收口初版、删 `NO_ACTIVITY`/「已无活动」、通知去重、详情
 | `hasOpenToolUse` | `runs.ts` | 静默扫配套死代码 | **删除** |
 | `sweepOrphanRunning` / `STOP_ORPHAN_RUNNING` | `runs.ts` | live 空 + jsonl 形状直接 completed | **删除** |
 | `sweepUnstartedFollowups` 静默 → `FOLLOWUP_NOT_STARTED` | `runs.ts` | 30s 无事件猜没开轮 | **删除**该改执行态路径（注入失败走派发回执，不静默改 status） |
-| `QUEUE_DRAIN` + 120s 重放 | `decideStop` / `outboundClaim` / `writeDeferredStop` | 队列挡住已 idle 的 stop | **删除**忽略与时钟兜底 |
-| `BG_DRAIN` + 120s | `decideStop` / 子 jsonl latch | 子代理挡住父卡 stop | **删除** |
+| `QUEUE_DRAIN` + 120s 重放 | `decideStop` / `outboundClaim` / `writeDeferredStop` | 队列挡住已 idle 的 stop | **已删**（无写入、无 replay、无 `QUEUE_DRAIN_MS`） |
+| `BG_DRAIN` + 120s | `decideStop` / 子 jsonl latch | 子代理挡住父卡 stop | **已删**（无 `hasOpenSubagentTranscript` latch） |
 | `childStillBusy` / `childBusy` | `composerDb.ts` | 父收口绑子 composer | **删除**闸 |
 | `heldForContinuation` + 协议/通知/操作员三分 | `composerDb.ts` | 文案决定能不能 stop | **收窄**为：`composerTurnInFlight` 为真则不 stop；删 continuation/noteOnly 分支 |
 | `abortHold` | `composerDb.ts` | idle 后故意晚一拍 | **删除** |

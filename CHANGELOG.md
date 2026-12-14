@@ -47,7 +47,13 @@ Armada 按 **面** 发版：扩展、桌面、iOS、Android 可以不同号。RE
 
 ## Unreleased
 
+### 工程化
+
+- 删除已无写入路径的 `writeDeferredStop` / `maybeReplayDeferredStop`、子 jsonl `BG_DRAIN` latch、以及无引用的 `QUEUE_DRAIN_MS`；出站/队列不再通过 deferred 重放挡收口。`deferred_stop` 列仅作历史残留清理。matching live stop 仍立刻终态；迟到旧 gen 仍只审计 ignore。
+
 ### 修复
+
+- 边缘态假转圈（`r-6aeaa533`「先复述」）：新用户落在上一轮 completed/none 壳上时，须本轮见过 generating 才允许 uuid 清空收口，避免同拍误发旧 gen 的 `stop:completed`。Mac feed 传入 `live_generation_id`；`decideStop` ignore 后解开 `stopped` 闩并用 hub live 重武装；`reopenWhenComposerInFlight` 成功同样解闩。`aborted`/`error` 不再被残留 Ask/plan 标志当成 in-flight。代停未发出时清 `cancelRequested`，避免随后 completed 记成 cancelled。`cursorFromEmitted` 从思考/工具/回复事件恢复 `livedGens`。
 
 - 看板在途对齐 Cursor 侧栏小点（glass `c0n` / `isComposerRunning`）：只认 `generating`、Ask 阻塞、待确认计划。不再把残留 `chatGenerationUUID` / `queueItems` / `unfinishedRunAt` 当 busy。
 - 去掉 `unfinishedRunAt` 专用收口。中途 abort 且侧栏已 idle（`!composerTurnInFlight`）即收；`livedGens` 只审计（v1.1 序 3 覆盖旧 `r-7d236cbc` / `r-02f61132` 闸门）。

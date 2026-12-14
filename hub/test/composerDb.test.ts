@@ -5,7 +5,7 @@ import { hostname, tmpdir } from "os";
 import { join } from "path";
 import { TRANSCRIPT_BIND_WINDOW_MS } from "../../extension/src/transcriptBind";
 import {
-  composerBindAnchor, composerErrorText, composerFeedWatches, cursorFromEmitted, dispatchUserText, emptyCursor, matchComposer, matchComposerByCreatedAt, parseComposer, planComposerTick, readComposerHead, readComposerView, readHeaderCandidates, seedCursor,
+  composerBindAnchor, composerErrorText, composerFeedWatches, composerTurnInFlight, cursorFromEmitted, dispatchUserText, emptyCursor, matchComposer, matchComposerByCreatedAt, parseComposer, planComposerTick, readComposerHead, readComposerView, readHeaderCandidates, seedCursor,
   type ComposerBubble, type ComposerView,
 } from "../src/composerDb";
 import { createServer, type HubServer } from "../src/index";
@@ -190,6 +190,43 @@ describe("composer table plan", () => {
     expect(first.events.some((e) => e.hook === "beforeSubmitPrompt")).toBe(true);
     expect(first.events.find((e) => e.hook === "stop")).toBeUndefined();
     expect(first.cursor.stopped).toBe(false);
+  });
+
+  // r-6aeaa533：上一轮已 stop，新用户「先复述」落库时 status 仍是 completed、uuid 已空。
+  // 不得同拍用旧 armedGen 发 stop:completed（否则 decideStop 对不上 live 或误收口）。
+  test("follow-up user on stale completed shell does not stop before this turn lived", () => {
+    const prior = stoppedAfterFirstTurn();
+    const { events, cursor } = planComposerTick(snap({
+      cid: "cid-1",
+      status: "completed",
+      generationId: null,
+      lastGenerationId: "gen-1",
+      bubbles: [
+        bubble({ id: "u1", type: 1, text: "first", requestId: "gen-1" }),
+        bubble({ id: "a1", type: 2, text: "done once", turnDurationMs: 100 }),
+        bubble({ id: "u2", type: 1, text: "先复述", requestId: "gen-2" }),
+      ],
+    }), [], prior);
+    expect(events.filter((e) => e.hook === "beforeSubmitPrompt").map((e) => e.payload.prompt)).toEqual(["先复述"]);
+    expect(events.find((e) => e.hook === "stop")).toBeUndefined();
+    expect(cursor.stopped).toBe(false);
+  });
+
+  test("aborted status is never composerTurnInFlight even with leftover blocking flags", () => {
+    expect(composerTurnInFlight({
+      status: "aborted",
+      hasBlockingPendingActions: true,
+      hasPendingPlan: true,
+    })).toBe(false);
+    expect(composerTurnInFlight({ status: "generating" })).toBe(true);
+  });
+
+  test("cursorFromEmitted restores livedGens from prior work events", () => {
+    const c = cursorFromEmitted([
+      { source: "db", hook: "beforeSubmitPrompt", payload: { prompt: "x", bubble_id: "u", generation_id: "g1" } },
+      { source: "db", hook: "afterAgentThought", payload: { text: "t", bubble_id: "s", generation_id: "g1" } },
+    ]);
+    expect(c.livedGens).toContain("g1");
   });
 
   // Orphan loading after the gen lived as generating: sidebar idle → still close.

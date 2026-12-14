@@ -225,12 +225,6 @@ export class RunService {
     return this.injectSlotCount(machineId) === 0 && this.heldCount(machineId) === 0;
   }
 
-  private hasOutstandingOutbound(runId: string): boolean {
-    return !!(this.db.query(
-      `SELECT 1 AS n FROM run_outbound WHERE run_id=?1 AND state IN ('queued','steered') LIMIT 1`,
-    ).get(runId) as { n: number } | null);
-  }
-
   private unconsumedOutboundCount(runId: string): number {
     return (this.db.query(
       `SELECT COUNT(*) AS n FROM run_outbound WHERE run_id=?1 AND state IN ('injecting','queued','steered','held','sending')`,
@@ -324,46 +318,9 @@ export class RunService {
     for (const r of rows) this.setOutboundState(r.id, "failed");
   }
 
+  /** 清历史库里可能残留的 deferred_stop；v1.1 不再写入、不再 replay。 */
   private clearDeferredStop(runId: string): void {
     this.db.query("UPDATE runs SET deferred_stop=NULL WHERE id=?1").run(runId);
-  }
-
-  private writeDeferredStop(runId: string, payload: any, live: string | null, reason?: string): void {
-    const row = this.db.query("SELECT deferred_stop FROM runs WHERE id=?1").get(runId) as { deferred_stop: string | null } | null;
-    let drainedAt = Date.now();
-    if (row?.deferred_stop) {
-      try {
-        const prev = JSON.parse(row.deferred_stop);
-        if (genOf(prev?.live_generation_id) === genOf(live) && typeof prev?.drained_at === "number") {
-          drainedAt = prev.drained_at;
-        }
-      } catch { /* keep now */ }
-    }
-    this.db.query("UPDATE runs SET deferred_stop=?1 WHERE id=?2").run(JSON.stringify({
-      payload, live_generation_id: live, drained_at: drainedAt, ...(reason ? { reason } : {}),
-    }), runId);
-  }
-
-  private maybeReplayDeferredStop(runId: string, opts?: { ignoreOpenChildren?: boolean }): void {
-    if (this.hasOutstandingOutbound(runId)) return;
-    // Open child jsonl is the BG_DRAIN latch until QUEUE_DRAIN_MS. After that,
-    // replay even if Cursor never wrote child turn_ended (r-b770619c orphan).
-    if (!opts?.ignoreOpenChildren && this.hasOpenSubagentTranscript(runId)) return;
-    const row = this.db.query("SELECT deferred_stop, live_generation_id FROM runs WHERE id=?1").get(runId) as {
-      deferred_stop: string | null; live_generation_id: string | null;
-    } | null;
-    if (!row?.deferred_stop) return;
-    let snap: { payload: any; live_generation_id?: string | null; reason?: string };
-    try { snap = JSON.parse(row.deferred_stop); } catch {
-      this.clearDeferredStop(runId);
-      return;
-    }
-    if (genOf(row.live_generation_id) !== genOf(snap.live_generation_id)) {
-      this.clearDeferredStop(runId);
-      return;
-    }
-    this.clearDeferredStop(runId);
-    this.onStopEvent(runId, snap.payload, { replayDeferred: !!opts?.ignoreOpenChildren });
   }
 
   claimOutbound(runId: string, promptNorm: string, eventTs: number, opts?: { imageOnly?: boolean }): void {
@@ -386,15 +343,15 @@ export class RunService {
       if (!routed.ok) return;
       const windowId = routed.windowId;
       const prev = this.db.query(
-        "SELECT live_generation_id, retired_generation_ids, deferred_stop FROM runs WHERE id=?1",
-      ).get(runId) as { live_generation_id: string | null; retired_generation_ids: string; deferred_stop: string | null };
+        "SELECT live_generation_id, retired_generation_ids FROM runs WHERE id=?1",
+      ).get(runId) as { live_generation_id: string | null; retired_generation_ids: string };
       const gen = this.attachHubGeneration(runId, "hub_windows");
       const sent = !!(gen && this.registry.sendTo(run.machine_id, windowId, {
         type: "run.generation", runId, generation_id: gen,
       }));
       if (!sent) {
-        this.db.query("UPDATE runs SET live_generation_id=?1, retired_generation_ids=?2, deferred_stop=?3 WHERE id=?4")
-          .run(prev.live_generation_id, prev.retired_generation_ids, prev.deferred_stop, runId);
+        this.db.query("UPDATE runs SET live_generation_id=?1, retired_generation_ids=?2 WHERE id=?3")
+          .run(prev.live_generation_id, prev.retired_generation_ids, runId);
         return;
       }
     }
@@ -829,7 +786,6 @@ export class RunService {
         }
         const next = injecting.expected_mode === "queue" ? "queued" : "steered";
         this.setOutboundState(injecting.id, next);
-        if (next === "steered") this.maybeReplayDeferredStop(run.id);
         this.promoteNextQueued(machineId);
         return;
       }
@@ -947,6 +903,8 @@ export class RunService {
       sent = this.registry.sendTo(run.machine_id, windowId, { type: "run.cancel", runId });
     }
     this.audit("operator", "run.cancel.requested", runId, { sent, windowId });
+    // 代停没发出去：清旗标，避免随后正常 completed 被记成 cancelled。
+    if (!sent) this.cancelRequested.delete(runId);
     // 还没有 Cursor 对话（派发/绑定中）：没有 composer 会 idle，不会有 stop 可等，只能直接收。
     if (!run.conversation_id) {
       this.setStatus(runId, "cancelled", { end_reason: "cancelled" }, "operator");
@@ -1045,41 +1003,6 @@ export class RunService {
     return !!row;
   }
 
-  private hasOpenSubagentTranscript(runId: string): boolean {
-    const row = this.db.query(
-      `SELECT 1 AS n FROM run_events e
-       JOIN runs r ON r.id = e.run_id
-       WHERE e.run_id=?1 AND e.source='subagent-transcript'
-         AND json_extract(e.payload, '$.__subagent_cid') IS NOT NULL
-         AND json_extract(e.payload, '$.__subagent_cid') != ''
-         AND e.ts >= COALESCE(r.started_at, r.created_at)
-         AND NOT EXISTS (
-           SELECT 1 FROM run_events t
-           WHERE t.run_id=e.run_id AND t.source='subagent-transcript'
-             AND json_extract(t.payload, '$.__subagent_cid') = json_extract(e.payload, '$.__subagent_cid')
-             AND json_extract(t.payload, '$.type') = 'turn_ended'
-         )
-       LIMIT 1`,
-    ).get(runId) as { n: number } | null;
-    return !!row;
-  }
-
-  private backgroundDrainHold(runId: string, live: string | null): boolean {
-    if (!live) return false;
-    const row = this.db.query("SELECT deferred_stop FROM runs WHERE id=?1").get(runId) as { deferred_stop: string | null } | null;
-    if (!row?.deferred_stop) return false;
-    try {
-      const snap = JSON.parse(row.deferred_stop);
-      return snap?.reason === "BG_DRAIN" && genOf(snap?.live_generation_id) === live;
-    } catch {
-      return false;
-    }
-  }
-
-  private hasOutstandingBackground(runId: string, live: string | null): boolean {
-    return this.hasOpenSubagentTranscript(runId) || this.backgroundDrainHold(runId, live);
-  }
-
   /**
    * 终态之后再拉回 running，否则后续 stop 会在 onStopEvent 入口被丢掉。
    * v1.1：只认「父 composer 此刻 in flight」（读库），不看文案、不武装 live。
@@ -1135,7 +1058,7 @@ export class RunService {
     return true;
   }
 
-  onStopEvent(runId: string, payload: any, opts?: { replayDeferred?: boolean }) {
+  onStopEvent(runId: string, payload: any) {
     const run = this.get(runId);
     if (!run) return;
     // BIND_TIMEOUT / DISPATCH_TIMEOUT 误杀后真实事件仍可能到达
@@ -1152,10 +1075,10 @@ export class RunService {
       stopStatus: payload?.status,
     });
     if (d.action === "ignore") {
+      // 迟到的旧 gen / 串 cid：只审计，不改卡（避免砍掉正在跑的续聊）。
       this.audit("hub", d.audit, runId, { live: run.live_generation_id ?? null, stop: payload?.generation_id ?? null });
       return;
     }
-    // v1.1：非 cid 串台的 gen 不一致只留审计，照常收口。
     if (d.audit === "STOP_NO_GEN_INITIAL") this.audit("hub", "STOP_NO_GEN_INITIAL", runId, {});
     else if (d.audit) this.audit("hub", d.audit, runId, { live: run.live_generation_id ?? null, stop: payload?.generation_id ?? null });
     const s = payload?.status;

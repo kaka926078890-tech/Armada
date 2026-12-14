@@ -191,7 +191,7 @@ describe("decideStop", () => {
     expect(decideStop(sidecar)).toEqual({ action: "ignore", audit: "STOP_GEN_MISMATCH" });
     expect(decideStop({ ...sidecar, retired: [sidecarGen] })).toEqual({ action: "ignore", audit: "STOP_GEN_RETIRED" });
   });
-  test("v1.1: outstanding outbound/background no longer drain matching completed", () => {
+  test("matching live stop applies; late mismatch still ignored", () => {
     const base = {
       stopCid: CID,
       runConversationId: CID,
@@ -199,24 +199,8 @@ describe("decideStop", () => {
       liveGenerationId: G,
       hasHubFollowup: true,
       retired: [] as string[],
-      hasOutstandingOutbound: true,
-      hasOutstandingBackground: true,
     };
     expect(decideStop(base)).toEqual({ action: "apply" });
     expect(decideStop({ ...base, stopGenerationId: GOLD })).toEqual({ action: "ignore", audit: "STOP_GEN_MISMATCH" });
-  });
-  test("outstanding flags do not change the decision", () => {
-    const base = {
-      stopCid: CID,
-      runConversationId: CID,
-      stopGenerationId: GOLD,
-      liveGenerationId: G,
-      hasHubFollowup: true,
-      retired: [] as string[],
-    };
-    expect(decideStop({ ...base, hasOutstandingOutbound: true }))
-      .toEqual({ action: "ignore", audit: "STOP_GEN_MISMATCH" });
-    expect(decideStop({ ...base, hasOutstandingBackground: true }))
-      .toEqual({ action: "ignore", audit: "STOP_GEN_MISMATCH" });
   });
 });

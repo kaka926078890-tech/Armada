@@ -3,6 +3,7 @@ import { existsSync } from "fs";
 import { homedir, hostname } from "os";
 import { join } from "path";
 import { parseAttachmentIds } from "./blobs";
+import { ACTIVE_STATUSES } from "./concurrency";
 import {
   composerBindAnchor, composerFeedWatches, cursorFromEmitted, HEADER_CREATED_SKEW_MS, matchComposer, pickLocalMachineId, planComposerTick,
   readComposerHead, readComposerTurnInFlight, readComposerView, readHeaderCandidates, seedCursor,
@@ -34,6 +35,7 @@ type RunLite = {
   started_at: number | null;
   attachments: string | null;
   end_reason: string | null;
+  live_generation_id: string | null;
 };
 
 export function startComposerFeed(opts: {
@@ -94,7 +96,7 @@ export function startComposerFeed(opts: {
       return;
     }
     const runs = (opts.hub.query(
-      `SELECT id, workspace_root, prompt, status, conversation_id, created_at, started_at, attachments, end_reason
+      `SELECT id, workspace_root, prompt, status, conversation_id, created_at, started_at, attachments, end_reason, live_generation_id
        FROM runs
        WHERE machine_id=?1 AND archived_at IS NULL
          AND status IN ('dispatched','binding','running','completed','error','aborted','cancelled','unknown')`,
@@ -134,6 +136,13 @@ export function startComposerFeed(opts: {
       // v1.1 R2：每拍读库；终态且父 composer in flight 立刻拉回 running（不靠 BSP 时序）。
       if (opts.runs.reopenWhenComposerInFlight(run.id)) {
         run.status = "running";
+        const latched = cursors.get(run.id);
+        // reopen 成功必须解开 stopped 闩，否则本轮结束后不再发 stop（假转圈）。
+        if (latched?.stopped) {
+          latched.stopped = false;
+          latched.idleKey = "";
+          cursors.set(run.id, latched);
+        }
       }
       const head = readComposerHead(db, cid);
       if (!head) continue;
@@ -167,11 +176,15 @@ export function startComposerFeed(opts: {
         const n = opts.hub.query("SELECT COUNT(*) AS n FROM run_events WHERE run_id=?1").get(run.id) as { n: number };
         cur = seedCursor(snap, children, n.n);
       }
-      const planned = planComposerTick(snap, children, cur);
+      const planned = planComposerTick(snap, children, cur, run.live_generation_id);
       planned.cursor.idleKey = !head.generationId && planned.cursor.stopped ? head.idleKey : "";
       cursors.set(run.id, planned.cursor);
+      let sentStop = false;
       for (const ev of planned.events) {
-        if (ev.hook === "stop") console.log(`composer-db stop ${run.id} ${String(ev.payload.status)}`);
+        if (ev.hook === "stop") {
+          sentStop = true;
+          console.log(`composer-db stop ${run.id} ${String(ev.payload.status)}`);
+        }
         ingestEvent(opts.hub, opts.runs, opts.sse, localId, {
           type: "run.event",
           runId: run.id,
@@ -182,6 +195,21 @@ export function startComposerFeed(opts: {
           ts: Date.now(),
           seq: nextSeq(),
         });
+      }
+      // decideStop ignore（RETIRED/MISMATCH）后卡仍 active，但 cursor.stopped 已闩死。
+      // 解闩并用 hub live 重武装，下一拍可重发正确 generation 的 stop。
+      if (sentStop) {
+        const after = opts.runs.get(run.id);
+        if (after && (ACTIVE_STATUSES as readonly string[]).includes(after.status)) {
+          const live = typeof after.live_generation_id === "string" ? after.live_generation_id : null;
+          const unlocked = cursors.get(run.id);
+          if (unlocked) {
+            unlocked.stopped = false;
+            unlocked.idleKey = "";
+            if (live) unlocked.armedGen = live;
+            cursors.set(run.id, unlocked);
+          }
+        }
       }
     }
   };

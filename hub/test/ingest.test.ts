@@ -597,7 +597,7 @@ describe("event ingest", () => {
   test("r-b770619c: orphan child from previous turn does not BG_DRAIN this live gen", async () => {
     // Real 09:03 explore jsonl never got turn_ended; 09:07 error applied;
     // 09:13 followup armed ba7ae966; 09:19 parent turn_ended success + matching
-    // stop was ignored because hasOpenSubagentTranscript scanned all history.
+    // v1.1: orphan child jsonl must not block parent completed stop.
     const G1 = "857428ca-cd4f-4685-8161-9c38bfd23183";
     const G2 = "ba7ae966-02ab-44c4-b411-90bfa9f91a0e";
     const orphan = "e4e91cbf-1b8f-4f92-9595-d1ce30665502";

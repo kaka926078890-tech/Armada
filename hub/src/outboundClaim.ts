@@ -2,7 +2,6 @@ import { hasImageMarkers, stripImageMarkers } from "../../extension/src/imageMar
 import { normalizePrompt } from "./concurrency";
 
 export const OUTBOUND_LIMIT = 8;
-export const QUEUE_DRAIN_MS = 120_000;
 
 export function extractUserText(raw: string): string {
   const q = raw.match(/<user_query>\s*([\s\S]*?)\s*<\/user_query>/);
