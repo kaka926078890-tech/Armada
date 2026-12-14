@@ -5,7 +5,7 @@ import { join } from "path";
 import { parseAttachmentIds } from "./blobs";
 import { ACTIVE_STATUSES } from "./concurrency";
 import {
-  composerBindAnchor, composerFeedWatches, composerTurnInFlight, cursorFromEmitted, HEADER_CREATED_SKEW_MS, matchComposer, pickLocalMachineId, planComposerTick,
+  composerBindAnchor, composerFeedWatches, composerTreeBusy, cursorFromEmitted, HEADER_CREATED_SKEW_MS, matchComposer, pickLocalMachineId, planComposerTick,
   readComposerHead, readComposerTurnInFlight, readComposerView, readHeaderCandidates, seedCursor, unlatchForStopResend,
   type ComposerCursor, type ComposerView,
 } from "./composerDb";
@@ -135,16 +135,6 @@ export function startComposerFeed(opts: {
     for (const run of runs) {
       const cid = run.conversation_id;
       if (!cid) continue;
-      // v1.1 R2：每拍读库；终态且父 composer in flight 立刻拉回 running（不靠 BSP 时序）。
-      if (opts.runs.reopenWhenComposerInFlight(run.id)) {
-        run.status = "running";
-        const latched = cursors.get(run.id);
-        // reopen 成功必须解开 stopped 闩，否则本轮结束后不再发 stop（假转圈）。
-        if (latched?.stopped) {
-          const u = unlatchForStopResend(latched, run.live_generation_id);
-          cursors.set(run.id, u.cursor);
-        }
-      }
       const head = readComposerHead(db, cid);
       if (!head) continue;
       let cur = cursors.get(run.id);
@@ -183,11 +173,16 @@ export function startComposerFeed(opts: {
         cur = { ...cur, stopped: false, stopResendCount: 0 };
         cursors.set(run.id, cur);
       }
-      // loading 并集：终态但父或 Task 子仍 inFlight → 拉回 running（读库视图，非 transcript 兜底）。
-      const dbBusy = composerTurnInFlight(snap) || children.some((c) => composerTurnInFlight(c));
+      // 单一入口：终态 ∧ 父∪子 busy → reopen + 武装 Cursor uuid（解闩，避免假转圈/假 loading）。
+      const dbBusy = composerTreeBusy(snap, children);
       if (dbBusy && ["completed", "error", "aborted", "cancelled", "unknown"].includes(run.status)) {
-        if (opts.runs.reopenWhenDbBusy(run.id)) {
+        if (opts.runs.reopenWhenDbBusy(run.id, {
+          busyConfirmed: true,
+          preferredGen: snap.generationId,
+        })) {
           run.status = "running";
+          const fresh = opts.runs.get(run.id) as { live_generation_id?: string | null } | null;
+          if (fresh) run.live_generation_id = fresh.live_generation_id ?? null;
           const latched = cursors.get(run.id) ?? cur;
           if (latched.stopped) {
             const u = unlatchForStopResend(latched, run.live_generation_id);

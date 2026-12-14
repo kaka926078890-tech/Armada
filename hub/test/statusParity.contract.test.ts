@@ -4,10 +4,10 @@
  */
 import { describe, expect, test } from "bun:test";
 import {
-  STOP_RESEND_MAX, composerTurnInFlight, emptyCursor, planComposerTick, unlatchForStopResend,
+  STOP_RESEND_MAX, composerTreeBusy, composerTurnInFlight, emptyCursor, planComposerTick, unlatchForStopResend,
   type ComposerBubble, type ComposerView,
 } from "../src/composerDb";
-import { decideStop } from "../src/generationOwnership";
+import { decideStop, retiredAfterRearm } from "../src/generationOwnership";
 import { ALERT_STATUSES, ALERT_TITLE, isAlertStatus, operatorNotifyKey } from "../src/alertNotify";
 import { LIVE_STATUSES } from "../src/runStatus";
 import * as webNotify from "../web/src/completionNotify";
@@ -200,5 +200,59 @@ describe("status parity contracts", () => {
     expect(isAlertStatus("completed")).toBe(true);
     expect(operatorNotifyKey({ alertPrompt: "a", prompt: "b" })).toBe("a\nb");
     expect(LIVE_STATUSES).toContain("running");
+  });
+
+  test("C7: Cursor-native continue — busy while ura+gen, idle stop completed for notify", () => {
+    const prior = emptyCursor();
+    prior.users = ["u1"];
+    prior.assistants = ["a1"];
+    prior.assistantText = { a1: "done" };
+    prior.generationId = "g-old";
+    prior.armedGen = "g-old";
+    prior.sawGeneration = true;
+    prior.livedGens = ["g-old"];
+    prior.stopped = true;
+
+    const midSnap = snap({
+      cid: "cid-nal",
+      status: "aborted",
+      generationId: "g-new",
+      unfinishedRunAt: 1_797_218_105_648,
+      bubbles: [
+        bubble({ id: "u1", type: 1, text: "old", requestId: "g-old" }),
+        bubble({ id: "a1", type: 2, text: "done", turnDurationMs: 10 }),
+        bubble({ id: "u2", type: 1, text: "continue in Cursor", requestId: "g-new" }),
+        bubble({ id: "a2", type: 2, text: "working…" }),
+      ],
+    });
+    expect(composerTreeBusy(midSnap, [])).toBe(true);
+    const mid = planComposerTick(midSnap, [], { ...prior, stopped: false }, "g-new");
+    expect(mid.events.find((e) => e.hook === "stop")).toBeUndefined();
+    expect(mid.cursor.stopped).toBe(false);
+
+    const doneSnap = snap({
+      cid: "cid-nal",
+      status: "aborted",
+      generationId: null,
+      unfinishedRunAt: null,
+      bubbles: [
+        bubble({ id: "u1", type: 1, text: "old", requestId: "g-old" }),
+        bubble({ id: "a1", type: 2, text: "done", turnDurationMs: 10 }),
+        bubble({ id: "u2", type: 1, text: "continue in Cursor", requestId: "g-new" }),
+        bubble({ id: "a2", type: 2, text: "finished answer", turnDurationMs: 20 }),
+      ],
+    });
+    expect(composerTreeBusy(doneSnap, [])).toBe(false);
+    const done = planComposerTick(doneSnap, [], mid.cursor, "g-new");
+    expect(done.events.find((e) => e.hook === "stop")?.payload.status).toBe("completed");
+    expect(done.cursor.stopped).toBe(true);
+  });
+
+  test("C8: reopen arm prefers Cursor uuid (lift out of retired); new operator key re-notifies", () => {
+    const prefer = "cccccccc-cccc-cccc-cccc-cccccccccccc";
+    const prev = "dddddddd-dddd-dddd-dddd-dddddddddddd";
+    expect(retiredAfterRearm([prefer, "other"], prefer, prev)).toEqual(["other", prev]);
+    expect(operatorNotifyKey({ alertPrompt: "round1", prompt: "p" }))
+      .not.toBe(operatorNotifyKey({ alertPrompt: "round2", prompt: "p" }));
   });
 });

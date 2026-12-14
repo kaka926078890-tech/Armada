@@ -787,43 +787,67 @@ export class RunService {
   }
 
   /**
-   * 终态之后再拉回 running，否则后续 stop 会在 onStopEvent 入口被丢掉。
-   * v1.1：只认「父 composer 此刻 in flight」（读库），不看文案、不武装 live。
-   * composer feed 每拍调用；ingest 里 beforeSubmitPrompt 也可触发（探针同源）。
+   * 终态 ∧ 读库 busy → running，并武装 live。
+   * - busyConfirmed：feed 已证实父∪子 inFlight；跳过 probe
+   * - 否则用 probe（ingest BSP）确认父 busy
+   * - preferredGen：Cursor chatGenerationUUID 优先；已有 live 保留；否则 hub_unarmed
    * cid 必须是本卡主人；操作员关闭的卡不复活。
    */
-  reopenWhenComposerInFlight(runId: string, eventCid?: unknown): boolean {
+  reopenWhenDbBusy(runId: string, opts?: {
+    eventCid?: unknown;
+    preferredGen?: string | null;
+    busyConfirmed?: boolean;
+  }): boolean {
     const run = this.get(runId);
     if (!run || run.end_reason === "OPERATOR_CLOSED") return false;
     if (!isStatus(run.status, TERMINAL_STATUSES)) return false;
     const owner = run.conversation_id ?? null;
     if (!owner) return false;
-    if (eventCid != null) {
-      const cid = typeof eventCid === "string" ? eventCid : null;
+    if (opts?.eventCid != null) {
+      const cid = typeof opts.eventCid === "string" ? opts.eventCid : null;
       if (!cid || cid !== owner) return false;
     }
-    if (!this.composerInFlight(run.machine_id, owner)) return false;
+    if (!opts?.busyConfirmed) {
+      if (!this.composerInFlight(run.machine_id, owner)) return false;
+    }
     this.setStatus(runId, "running", { ended_at: null, end_reason: null, started_at: Date.now() }, "extension");
-    this.audit("hub", "run.reopen.in_flight", runId, {});
-    return true;
-  }
-
-  /**
-   * 读库 busy（父或 Task 子 composerTurnInFlight）而卡已终态 → 拉回 running。
-   * 调用方已证实 db busy；此处不看 transcript。
-   */
-  reopenWhenDbBusy(runId: string): boolean {
-    const run = this.get(runId);
-    if (!run || run.end_reason === "OPERATOR_CLOSED") return false;
-    if (!isStatus(run.status, TERMINAL_STATUSES)) return false;
-    this.setStatus(runId, "running", { ended_at: null, end_reason: null, started_at: Date.now() }, "extension");
+    this.armLiveForReopen(runId, opts?.preferredGen);
     this.audit("hub", "run.reopen.db_busy", runId, {});
     return true;
   }
 
+  /** ingest BSP 入口：probe 确认父 busy 后走同一 reopen+武装。 */
+  reopenWhenComposerInFlight(runId: string, eventCid?: unknown): boolean {
+    return this.reopenWhenDbBusy(runId, { eventCid });
+  }
+
   reopenForOwnerGeneration(runId: string, hookEventName: string | null, payload: any, eventCid: unknown): boolean {
     if (hookEventName !== "beforeSubmitPrompt") return false;
-    return this.reopenWhenComposerInFlight(runId, eventCid);
+    return this.reopenWhenDbBusy(runId, {
+      eventCid,
+      preferredGen: payload?.generation_id ?? null,
+    });
+  }
+
+  /** reopen 后须有 live，否则 Cursor 收口 gen 易对不上、手机收不到 completed。 */
+  private armLiveForReopen(runId: string, preferredGen?: string | null): string | null {
+    const run = this.get(runId);
+    if (!run) return null;
+    const prefer = genOf(preferredGen);
+    const current = genOf(run.live_generation_id);
+    if (prefer) {
+      if (prefer === current) return prefer;
+      const retired = retiredAfterRearm(
+        this.retiredState(run).filter((id) => id !== prefer),
+        prefer,
+        current ?? "",
+      );
+      this.persistGeneration(runId, prefer, retired);
+      this.audit("hub", "GEN_ARMED", runId, { generation_id: prefer, source: "reopen_db_busy" });
+      return prefer;
+    }
+    if (current) return current;
+    return this.attachHubGeneration(runId, "hub_unarmed");
   }
 
   /**

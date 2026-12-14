@@ -17,28 +17,29 @@
 | 项 | 内容 |
 | --- | --- |
 | 问题 | 看板 busy/idle 仍被 generation 武装、`decideStop` 闸门、静默扫、协议/队列/子代理旁路左右；不是 Cursor 小豆子的薄映射。操作员要求：**完整按 Cursor，冗余/兜底/特殊逻辑都不应存在。** |
-| 核心方案 | **`runs.status` busy = 父∪未结束 Task 子的 `composerTurnInFlight`（generating/Ask/plan，或 Agents Window 的 `unfinishedRunAt`+live uuid）。双 idle → 立刻终态；直接 Cursor 续聊可 reopen 并在收口时通知手机。** 详情原样映射对话。完成通知按操作员轮次去重。按 §12 **拆除**静默扫、QUEUE/BG_DRAIN、文案三分、transcript reopen、裸 ura 粘滞等旁路。 |
-| 关键约束 | ① 不另造状态机与文案。② 一卡一 `conversation_id`。③ 收口 p95 ≤ 读库 2 周期（默认 ≤2s）；>3s 无协议托底算回归。④ 取消 = 代停 Cursor，**失败不先改卡**。⑤ Windows 库内 `aborted`+正文 → `completed`（跟 UI done）。⑥ generation / `STOP_*` **只审计，不否决已读到的 idle**。⑦ Task 子 busy 只认子 composer inFlight，不认 `closed` 粘滞 / 终态后再靠 transcript reopen。 |
-| 明确不做 | 进程/DOM 猜状态；任何静默时长结卡（含 `NO_ACTIVITY`、phantom/orphan/unstarted）；为协议句拖延收口；idle 时用协议 BSP 拉回 running；为 `STOP_UNARMED` 再叠「reopen 武装」补丁；用 `closed`/正文事件钉死父卡；关窗映射成 completed；推公司仓（除非点名）。 |
+| 核心方案 | **`runs.status` busy = `composerTreeBusy`（父∪Task 子 `composerTurnInFlight`：generating/Ask/plan，或 `unfinishedRunAt`+live uuid）。双 idle → 立刻终态。终态且仍 busy → 单一 `reopenWhenDbBusy`（武装 Cursor uuid / hub_unarmed），收口后按操作员轮次通知手机。** 详情原样映射。按 §12 **拆除**静默扫、QUEUE/BG_DRAIN、文案三分、transcript reopen、裸 ura 粘滞、双 reopen 入口等旁路。 |
+| 关键约束 | ① 不另造状态机与文案。② 一卡一 `conversation_id`。③ 收口 p95 ≤ 读库 2 周期（默认 ≤2s）；>3s 无协议托底算回归。④ 取消 = 代停 Cursor，**失败不先改卡**。⑤ Windows 库内 `aborted`+正文 → `completed`（跟 UI done）。⑥ 有 live 时迟到 RETIRED/MISMATCH 只审计 ignore；**无 live 时 retired stop 仍 apply**（避免假 loading）。⑦ Task 子 busy 只认子 inFlight；feed **一条** reopen 路径并同步武装 live。 |
+| 明确不做 | 进程/DOM 猜状态；任何静默时长结卡（含 `NO_ACTIVITY`、phantom/orphan/unstarted）；为协议句拖延收口；idle 时用协议 BSP 拉回 running；双入口 `reopenWhenComposerInFlight`+`reopenWhenDbBusy` 分叉；用 `closed`/正文事件钉死父卡；关窗映射成 completed；推公司仓（除非点名）。 |
 
 **备选（不选）：**
 
 | 方案 | 为什么不选 |
 | --- | --- |
-| 在 ownership / STOP_UNARMED 上继续打补丁（如 reopen 再武装） | 伺候旧闸门，不是跟小豆子；会再堆特殊路径 |
-| 保留 QUEUE_DRAIN / BG_DRAIN「等队列/子代理」 | 玻璃侧栏不因 queue/后台 shell 钉 busy；父卡只看父 composer |
+| reopen 不武装、靠 STOP_UNARMED 旁路糊弄 | 直接 Cursor 续聊后常见 retired stop；无 live 时虽可 apply，但 live 与 Cursor uuid 不对齐仍假 loading / 漏通知 |
+| 保留 QUEUE_DRAIN / BG_DRAIN「等队列/子代理」 | 玻璃侧栏不因 queue/后台 shell 钉 busy；父卡只看父∪Task 子 inFlight |
 | 保留 5 分钟静默扫作兜底 | 操作员明确禁止；读库挂了就暴露健康问题 |
+| feed 上双 reopen（父 probe + 后再 tree busy） | 解闩/武装时序分叉，易漏武装或重复路径 |
 
 **目标形态：**
 
 ```mermaid
 flowchart LR
-  A[读库父 inFlight] --> C{任一为真?}
-  B[读库 Task 子 inFlight] --> C
-  C -->|是| D["runs.status = running"]
+  A[父 composerTurnInFlight] --> C{composerTreeBusy?}
+  B[Task 子 inFlight] --> C
+  C -->|是且终态| D["reopenWhenDbBusy + 武装 live"]
   C -->|否| E[立刻 stop 终态]
   F[详情] --> G[事件原样含 subagent]
-  H["generation / STOP_*"] --> I[只审计 不否决]
+  H["有 live 时 RETIRED/MISMATCH"] --> I[只审计 ignore]
 ```
 
 ---
@@ -48,7 +49,7 @@ flowchart LR
 | # | 原始诉求 | 设计映射 |
 | --- | --- | --- |
 | R1 | 卡片运行结束跟随 Cursor | busy = `composerTurnInFlight`；灭则 stop |
-| R2 | Cursor 停了又跑，卡也跟随 | **本拍读到父（或 Task 子）又 in flight** 才 `running`（含 Agents Window：`aborted`+`unfinishedRunAt`）；不靠协议/通知文案白名单，不为过闸而武装 |
+| R2 | Cursor 停了又跑，卡也跟随 | **本拍 `composerTreeBusy`** 才 `running`（含 Agents Window：`aborted`+`unfinishedRunAt`+live uuid）；单一 `reopenWhenDbBusy` 并武装 Cursor uuid；不靠协议/文案白名单 |
 | R3 | 详情完整对照 Cursor | 主对话+思考+工具；纯 notification 折叠；协议句进时间线；subagent 可展开 |
 | R4 | 完成要通知；reopen 不重复吵 | 操作员轮次首次 completed 通知一次 |
 | R5 | 不另造状态机/文案 | 删静默文案与全部静默结卡；薄映射 |
@@ -262,7 +263,8 @@ idle 收口初版、删 `NO_ACTIVITY`/「已无活动」、通知去重、详情
 | 风险 | 影响 | 应对 | 状态 |
 | --- | --- | --- | --- |
 | 拆 QUEUE_DRAIN 后续发未注入就 completed | 操作员以为结束 | 出站失败走 outbound 状态/回填，**不**挡父卡 idle | 拆除时验收 |
-| 拆 BG_DRAIN 后父卡先完成、子代理仍跑 | 看板假完成（middleware `r-3acc473d`） | busy = 父∪子 `composerTurnInFlight`；终态且读库仍 busy 则 `reopenWhenDbBusy`（禁 transcript reopen / closed 粘滞） | 2026-12-14 修订 |
+| 拆 BG_DRAIN 后父卡先完成、子代理仍跑 | 看板假完成（middleware `r-3acc473d`） | `composerTreeBusy`；终态且仍 busy → 单一 `reopenWhenDbBusy`+武装（禁 transcript reopen / closed 粘滞） | 2026-12-14 修订 |
+| 直接 Cursor 续聊 reopen 后无 live | 假 loading / 手机漏 completed | reopen 优先武装 `chatGenerationUUID`；无 live 时 retired stop 仍 apply | 2026-12-14 一次做完 |
 | 删静默扫后扩展挂死永转 | 无自动收口 | 机器/扩展健康；不恢复静默扫 | 接受 |
 | applying 未进读库 | 短暂偏离 | v1.5 | 未决 |
 | 2026-09-04 ownership 文档仍写 gen 闸门 | 两套规格 | 本基准覆盖执行态；ownership 文档标注降级 | 拆除时改注 |
@@ -283,9 +285,10 @@ idle 收口初版、删 `NO_ACTIVITY`/「已无活动」、通知去重、详情
 
 1. 条文 ↔ 代码有据  
 2. 无静默结卡、无「已无活动」  
-3. idle 不被 QUEUE/BG/文案/STOP_UNARMED 留住  
-4. reopen 不靠武装补丁  
+3. idle 不被 QUEUE/BG/文案留住；无 live 时 retired stop 仍收口  
+4. reopen 单一路径 + 同步武装 Cursor uuid（契约 C7/C8）  
 5. 详情保真 + busy 可见  
+
 6. 指出任何自造状态机回归  
 
 ---
@@ -299,6 +302,7 @@ idle 收口初版、删 `NO_ACTIVITY`/「已无活动」、通知去重、详情
 | 2026-12-14 | §12.A：代码侧清掉 deferred-stop / QUEUE·BG 残骸（列可残留仅清理） |
 | 2026-12-14 | 工程化落地：RunService 拆 Outbound/Ask/ChatGPT；ALERT_* 单源；cancel_requested_at 持久化；probe 三态 null；陈旧 uuid+新用户不早停；契约测 `statusParity.contract.test.ts`。unstarted 不恢复静默扫——注入失败走扩展 `FOLLOWUP_NOT_STARTED` 回执。 |
 | 2026-12-14 | middleware：busy 改为父∪Task 子 inFlight；删除 transcript `reopenWhenOpenSubagent` 与 `closed` 挡停；`reopenWhenDbBusy` 仅在读库仍 busy 时拉回。 |
+| 2026-12-14 | **一次做完**：feed 去掉双 reopen；`reopenWhenDbBusy` 统一武装 live（优先 Cursor uuid）；`composerTreeBusy`；契约 C7/C8（直聊 busy→idle→completed、reopen arm、操作员轮次键）；`decideStop` 无 live 时 retired 仍 apply。 |
 
 ---
 

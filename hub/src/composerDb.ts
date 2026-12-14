@@ -534,6 +534,14 @@ export function composerTurnInFlight(snap: {
   return false;
 }
 
+/** 父∪Task 子 loading 并集；feed reopen / 收口共用。 */
+export function composerTreeBusy(
+  parent: Parameters<typeof composerTurnInFlight>[0],
+  children: readonly Parameters<typeof composerTurnInFlight>[0][],
+): boolean {
+  return composerTurnInFlight(parent) || children.some((c) => composerTurnInFlight(c));
+}
+
 function cursorHoldsThisTurn(snap: ComposerView, openReq: string, genChanged: boolean): boolean {
   if (!composerTurnInFlight(snap)) return false;
   const uuid = snap.generationId?.trim() || "";
