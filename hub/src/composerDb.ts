@@ -81,16 +81,40 @@ export type ComposerCursor = {
   stopped: boolean;
   /** Set when an idle composer has been fully emitted. Skips per-bubble reads. */
   idleKey: string;
+  /**
+   * decideStop ignore / reopen 后解闩次数。超过上限不再重发 stop，避免每秒刷事件。
+   * 本轮真正 lived（见过 generating）时清零。
+   */
+  stopResendCount: number;
   children: Record<string, ChildCursor>;
 };
+
+/** hub ignore 后允许再发 stop 的上限（约等于数秒，不是永久挂起）。 */
+export const STOP_RESEND_MAX = 3;
 
 export function emptyCursor(): ComposerCursor {
   return {
     users: [], thoughts: [], tools: [], assistants: [], assistantText: {},
     generationId: null, armedGen: null, sawGeneration: false, livedGens: [],
     abortSeen: false, stopped: false,
-    idleKey: "", children: {},
+    idleKey: "", stopResendCount: 0, children: {},
   };
+}
+
+/** feed：ignore/reopen 后解闩；超限则保持 stopped，下一拍跳过重发。 */
+export function unlatchForStopResend(
+  cursor: ComposerCursor,
+  liveGen: string | null,
+): { cursor: ComposerCursor; allowed: boolean } {
+  const next = { ...cursor };
+  if (next.stopResendCount >= STOP_RESEND_MAX) {
+    return { cursor: next, allowed: false };
+  }
+  next.stopped = false;
+  next.idleKey = "";
+  next.stopResendCount += 1;
+  if (liveGen) next.armedGen = liveGen;
+  return { cursor: next, allowed: true };
 }
 
 export function promptsMatch(runPrompt: string, bubble: string, attachmentCount = 0): boolean {
@@ -779,13 +803,16 @@ export function planComposerTick(
 ): { events: DbEvent[]; cursor: ComposerCursor } {
   const next = structuredClone(cursor);
   if (!Array.isArray(next.livedGens)) next.livedGens = [];
+  if (typeof next.stopResendCount !== "number") next.stopResendCount = 0;
   const events: DbEvent[] = [];
   const emit = (ev: DbEvent) => events.push(ev);
   const flushedNow = new Set<string>();
-  // livedGens 仅审计（曾见 generating）；收口不再要求 lived。
+  // livedGens：本 feed 见过 generating。uuid 清空收口要求本轮 lived（防陈旧壳误停）；
+  // 最终 aborted 闸在 uuidGone || lived。注释勿写成「收口完全不看 lived」。
   if (snap.status === "generating") {
     const live = snap.generationId?.trim();
     if (live && !next.livedGens.includes(live)) next.livedGens.push(live);
+    next.stopResendCount = 0;
   }
   const flushText = (b: ComposerBubble, gen: string | null): boolean => {
     const text = b.text.trim();

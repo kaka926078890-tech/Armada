@@ -6,7 +6,7 @@ import { parseAttachmentIds } from "./blobs";
 import { ACTIVE_STATUSES } from "./concurrency";
 import {
   composerBindAnchor, composerFeedWatches, cursorFromEmitted, HEADER_CREATED_SKEW_MS, matchComposer, pickLocalMachineId, planComposerTick,
-  readComposerHead, readComposerTurnInFlight, readComposerView, readHeaderCandidates, seedCursor,
+  readComposerHead, readComposerTurnInFlight, readComposerView, readHeaderCandidates, seedCursor, unlatchForStopResend,
   type ComposerCursor, type ComposerView,
 } from "./composerDb";
 import { ingestEvent } from "./ingest";
@@ -139,9 +139,8 @@ export function startComposerFeed(opts: {
         const latched = cursors.get(run.id);
         // reopen 成功必须解开 stopped 闩，否则本轮结束后不再发 stop（假转圈）。
         if (latched?.stopped) {
-          latched.stopped = false;
-          latched.idleKey = "";
-          cursors.set(run.id, latched);
+          const u = unlatchForStopResend(latched, run.live_generation_id);
+          cursors.set(run.id, u.cursor);
         }
       }
       const head = readComposerHead(db, cid);
@@ -197,17 +196,18 @@ export function startComposerFeed(opts: {
         });
       }
       // decideStop ignore（RETIRED/MISMATCH）后卡仍 active，但 cursor.stopped 已闩死。
-      // 解闩并用 hub live 重武装，下一拍可重发正确 generation 的 stop。
+      // 有界解闩 + hub live 重武装；超 STOP_RESEND_MAX 则放弃，避免每秒刷 stop。
       if (sentStop) {
         const after = opts.runs.get(run.id);
         if (after && (ACTIVE_STATUSES as readonly string[]).includes(after.status)) {
           const live = typeof after.live_generation_id === "string" ? after.live_generation_id : null;
           const unlocked = cursors.get(run.id);
           if (unlocked) {
-            unlocked.stopped = false;
-            unlocked.idleKey = "";
-            if (live) unlocked.armedGen = live;
-            cursors.set(run.id, unlocked);
+            const u = unlatchForStopResend(unlocked, live);
+            cursors.set(run.id, u.cursor);
+            if (!u.allowed) {
+              console.warn(`composer-db stop-resend giveup ${run.id} live=${live ?? ""}`);
+            }
           }
         }
       }

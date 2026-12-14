@@ -5,7 +5,7 @@ import { hostname, tmpdir } from "os";
 import { join } from "path";
 import { TRANSCRIPT_BIND_WINDOW_MS } from "../../extension/src/transcriptBind";
 import {
-  composerBindAnchor, composerErrorText, composerFeedWatches, composerTurnInFlight, cursorFromEmitted, dispatchUserText, emptyCursor, matchComposer, matchComposerByCreatedAt, parseComposer, planComposerTick, readComposerHead, readComposerView, readHeaderCandidates, seedCursor,
+  STOP_RESEND_MAX, composerBindAnchor, composerErrorText, composerFeedWatches, composerTurnInFlight, cursorFromEmitted, dispatchUserText, emptyCursor, matchComposer, matchComposerByCreatedAt, parseComposer, planComposerTick, readComposerHead, readComposerView, readHeaderCandidates, seedCursor, unlatchForStopResend,
   type ComposerBubble, type ComposerView,
 } from "../src/composerDb";
 import { createServer, type HubServer } from "../src/index";
@@ -227,6 +227,21 @@ describe("composer table plan", () => {
       { source: "db", hook: "afterAgentThought", payload: { text: "t", bubble_id: "s", generation_id: "g1" } },
     ]);
     expect(c.livedGens).toContain("g1");
+  });
+
+  test("unlatchForStopResend is bounded", () => {
+    let c = emptyCursor();
+    c.stopped = true;
+    for (let i = 0; i < STOP_RESEND_MAX; i++) {
+      const u = unlatchForStopResend(c, "live-g");
+      expect(u.allowed).toBe(true);
+      expect(u.cursor.stopped).toBe(false);
+      expect(u.cursor.armedGen).toBe("live-g");
+      c = { ...u.cursor, stopped: true };
+    }
+    const denied = unlatchForStopResend(c, "live-g");
+    expect(denied.allowed).toBe(false);
+    expect(denied.cursor.stopResendCount).toBe(STOP_RESEND_MAX);
   });
 
   // Orphan loading after the gen lived as generating: sidebar idle → still close.
