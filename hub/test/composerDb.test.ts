@@ -1235,6 +1235,39 @@ describe("composer table plan", () => {
     expect(events.some((e) => e.hook === "stop")).toBe(false);
   });
 
+  // r-6aeaa533 中途插话：running 时 steer 用户气泡 requestId 为空，Cursor 已 completed。
+  // 旧 idleBeforeStart 只看 openReq → 永久挡停；须认 hub live ∈ livedGens。
+  test("mid-turn steer with empty requestId still stops when Cursor completed and live lived", () => {
+    const live = "ed35fc6f-1111-1111-1111-111111111111";
+    const prior = emptyCursor();
+    prior.users = ["u1"];
+    prior.assistants = ["a1"];
+    prior.assistantText = { a1: "partial" };
+    prior.thoughts = ["th"];
+    prior.generationId = live;
+    prior.armedGen = live;
+    prior.sawGeneration = true;
+    prior.livedGens = [live];
+    prior.stopped = false;
+    const { events, cursor } = planComposerTick(snap({
+      cid: "cid-1",
+      status: "completed",
+      generationId: null,
+      bubbles: [
+        bubble({ id: "u1", type: 1, text: "动手", requestId: live }),
+        bubble({ id: "th", thinking: "thinking" }),
+        bubble({ id: "a1", type: 2, text: "partial answer" }),
+        bubble({ id: "u2", type: 1, text: "我插一句：逻辑要拆开", requestId: "" }),
+        bubble({ id: "a2", type: 2, text: "final", turnDurationMs: 50 }),
+      ],
+    }), [], prior, live);
+    expect(events.find((e) => e.hook === "stop")?.payload).toMatchObject({
+      status: "completed",
+      generation_id: live,
+    });
+    expect(cursor.stopped).toBe(true);
+  });
+
   // Steer follow-up has no requestId. Status is already completed and the uuid is
   // cleared, so the sidebar dot is idle. The stop must carry the armed generation
   // or decideStop drops STOP_NO_GEN and the card stays running. Win and Mac share this tick.

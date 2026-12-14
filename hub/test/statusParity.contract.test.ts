@@ -4,7 +4,8 @@
  */
 import { describe, expect, test } from "bun:test";
 import {
-  STOP_RESEND_MAX, composerTreeBusy, composerTurnInFlight, emptyCursor, planComposerTick, unlatchForStopResend,
+  STOP_RESEND_MAX, composerTreeBusy, composerTurnInFlight, emptyCursor, planComposerTick,
+  shouldHoldStopBeforeTurnLived, unlatchForStopResend,
   type ComposerBubble, type ComposerView,
 } from "../src/composerDb";
 import { shouldAdoptComposer } from "../src/composerAdopt";
@@ -266,5 +267,60 @@ describe("status parity contracts", () => {
       isSubagent: true, alreadyBound: false, workspaceOpen: true,
       pendingDispatchInWorkspace: false, busy: true, firstUserText: "hi",
     })).toBe(false);
+  });
+
+  test("C10: hold stop only before turn lived; empty openReq uses hub live not stale armedGen", () => {
+    const base = {
+      freshWork: false, settledOk: false, turnError: false, status: "completed",
+    };
+    // 先复述：新 requestId 尚未 lived → 挡停
+    expect(shouldHoldStopBeforeTurnLived({
+      ...base, openReq: "gen-2", livedGens: ["gen-1"], liveGenerationId: "hub-live",
+    })).toBe(true);
+    // 本轮 requestId 已 lived → 放行
+    expect(shouldHoldStopBeforeTurnLived({
+      ...base, openReq: "gen-2", livedGens: ["gen-1", "gen-2"], liveGenerationId: "gen-2",
+    })).toBe(false);
+    // 中途 steer 空 requestId + hub live 已 lived → 放行（不得永久转圈）
+    expect(shouldHoldStopBeforeTurnLived({
+      ...base, openReq: "", livedGens: ["ed35-live"], liveGenerationId: "ed35-live",
+    })).toBe(false);
+    // 终态壳上新空句、无 hub live lived → 仍挡（防一发送就结束）
+    expect(shouldHoldStopBeforeTurnLived({
+      ...base, openReq: "", livedGens: ["gen-1"], liveGenerationId: null,
+    })).toBe(true);
+  });
+
+  test("C10b: mid-steer empty requestId then Cursor completed must stop on hub live", () => {
+    const live = "ed35fc6f-aaaa-aaaa-aaaa-aaaaaaaaaaaa";
+    const prior = emptyCursor();
+    prior.users = ["u1", "u2"];
+    prior.assistants = ["a1", "t1"];
+    prior.assistantText = { a1: "working", t1: "tool done" };
+    prior.thoughts = ["th1"];
+    prior.tools = ["tool1"];
+    prior.generationId = live;
+    prior.armedGen = live;
+    prior.sawGeneration = true;
+    prior.livedGens = [live];
+    prior.stopped = false;
+    const { events, cursor } = planComposerTick(snap({
+      cid: "cid-nal",
+      status: "completed",
+      generationId: null,
+      bubbles: [
+        bubble({ id: "u1", type: 1, text: "动手", requestId: live }),
+        bubble({ id: "th1", thinking: "…" }),
+        bubble({ id: "tool1", toolName: "Shell", toolStatus: "completed", toolInput: { command: "x" } }),
+        bubble({ id: "a1", type: 2, text: "working", turnDurationMs: 10 }),
+        bubble({ id: "u2", type: 1, text: "我插一句…", requestId: "" }),
+        bubble({ id: "t1", type: 2, text: "tool done", turnDurationMs: 20 }),
+      ],
+    }), [], prior, live);
+    expect(events.find((e) => e.hook === "stop")?.payload).toMatchObject({
+      status: "completed",
+      generation_id: live,
+    });
+    expect(cursor.stopped).toBe(true);
   });
 });

@@ -542,6 +542,32 @@ export function composerTreeBusy(
   return composerTurnInFlight(parent) || children.some((c) => composerTurnInFlight(c));
 }
 
+/**
+ * uuid 已空且 Cursor 未握着时，是否仍应暂缓 stop。
+ * true = 挡停（新轮还没 lived，防陈旧 completed 壳误收口）；
+ * false = 允许 stop（含：中途 steer 空 requestId，但 hub live 已 lived）。
+ *
+ * 空 openReq 只认 liveGenerationId ∈ livedGens，不认旧 armedGen，
+ * 否则终态壳上新插一句空 requestId 会立刻误停。
+ */
+export function shouldHoldStopBeforeTurnLived(input: {
+  openReq: string;
+  livedGens: readonly string[];
+  liveGenerationId?: string | null;
+  freshWork: boolean;
+  settledOk: boolean;
+  turnError: boolean;
+  status: string;
+}): boolean {
+  if (input.freshWork || input.settledOk || input.turnError) return false;
+  if (input.status === "aborted" || input.status === "error") return false;
+  const openReq = input.openReq.trim();
+  if (openReq) return !input.livedGens.includes(openReq);
+  const live = (input.liveGenerationId ?? "").trim();
+  if (live && input.livedGens.includes(live)) return false;
+  return true;
+}
+
 function cursorHoldsThisTurn(snap: ComposerView, openReq: string, genChanged: boolean): boolean {
   if (!composerTurnInFlight(snap)) return false;
   const uuid = snap.generationId?.trim() || "";
@@ -1224,15 +1250,18 @@ export function planComposerTick(
     // A newer user with no new body has not finished, so that status must not close it.
     // A step that already recorded turnDurationMs is this turn's reply, even if that
     // text was flushed on an earlier tick.
-    // v1.1：删除「uuid 空仍提前 return」；下面 idleBeforeStart 仍避免未开轮误收。
-    // r-e07d45c5 / r-6aeaa533: 新用户落库后 status 常仍是上一轮 completed/none，
-    // 或 armedGen 仍是旧 gen。第二轮起 cursor.generationId 已非空，旧 idleBeforeStart
-    // 恒 false → 同拍误发 stop:completed（seq1400 BSP「先复述」后 2s 就 stop）。
-    // 本轮键 = 最新用户 requestId；没有才退当前 uuid。禁止用「残留旧 uuid ∈ lived」冒充本轮 lived。
-    const turnKey = openReq || (snap.generationId?.trim() || "");
-    const thisTurnLived = !!(turnKey && next.livedGens.includes(turnKey));
-    const idleBeforeStart = !freshWork && !settled.ok && !turnError && !thisTurnLived
-      && snap.status !== "aborted" && snap.status !== "error";
+    // 防 r-6aeaa533 误早停：新用户落在上一轮 completed 壳、本轮尚未 lived → 暂缓 stop。
+    // 中途 steer 常空 requestId：若仍只看 openReq，Cursor 已 completed 也会被永久挡住。
+    // 空 openReq 时改认 hub live ∈ livedGens（见 shouldHoldStopBeforeTurnLived）。
+    const idleBeforeStart = shouldHoldStopBeforeTurnLived({
+      openReq,
+      livedGens: next.livedGens,
+      liveGenerationId,
+      freshWork,
+      settledOk: settled.ok,
+      turnError: !!turnError,
+      status: snap.status,
+    });
     if (!idleBeforeStart) {
       for (const b of owned.slice) flushText(b, next.generationId);
       // Cursor leaves composer status at "aborted" after a normal Windows turn.

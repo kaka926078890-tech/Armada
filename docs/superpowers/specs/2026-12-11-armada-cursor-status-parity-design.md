@@ -304,6 +304,7 @@ idle 收口初版、删 `NO_ACTIVITY`/「已无活动」、通知去重、详情
 | 2026-12-14 | middleware：busy 改为父∪Task 子 inFlight；删除 transcript `reopenWhenOpenSubagent` 与 `closed` 挡停；`reopenWhenDbBusy` 仅在读库仍 busy 时拉回。 |
 | 2026-12-14 | **一次做完**：feed 去掉双 reopen；`reopenWhenDbBusy` 统一武装 live（优先 Cursor uuid）；`composerTreeBusy`；契约 C7/C8（直聊 busy→idle→completed、reopen arm、操作员轮次键）；`decideStop` 无 live 时 retired 仍 apply。 |
 | 2026-12-14 | Cursor 主对话已开跑且未挂卡 → 自动收养：`composerAdopt.ts`（规则/扫库）与 `adoptFromCursorComposer`（落库）分离；feed 编排；子代理不建卡；不回扫历史；契约 C9。 |
+| 2026-12-14 | 中途 steer 空 requestId：`shouldHoldStopBeforeTurnLived` — 空 openReq 认 hub live ∈ livedGens 放行 stop；未 lived 仍挡误早停；契约 C10。 |
 
 ---
 
