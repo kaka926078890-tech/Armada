@@ -180,6 +180,19 @@ export function startComposerFeed(opts: {
       const planned = planComposerTick(snap, children, cur, run.live_generation_id);
       planned.cursor.idleKey = !head.generationId && planned.cursor.stopped ? head.idleKey : "";
       cursors.set(run.id, planned.cursor);
+      // 终态后仍有未 turn_ended 的子代理正文 → 先拉回 running，再 ingest。
+      const subagentOpen = planned.events.some((ev) =>
+        ev.source === "subagent-transcript" && (ev.payload as { type?: unknown })?.type !== "turn_ended");
+      if (subagentOpen && ["completed", "error", "aborted", "cancelled", "unknown"].includes(run.status)) {
+        if (opts.runs.reopenWhenOpenSubagent(run.id)) {
+          run.status = "running";
+          const latched = cursors.get(run.id);
+          if (latched?.stopped) {
+            const u = unlatchForStopResend(latched, run.live_generation_id);
+            cursors.set(run.id, u.cursor);
+          }
+        }
+      }
       let sentStop = false;
       for (const ev of planned.events) {
         if (ev.hook === "stop") {

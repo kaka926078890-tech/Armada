@@ -975,7 +975,9 @@ export function planComposerTick(
     // 新用户切轮时 closeGen 若已是未 lived 的 open uuid，会把续聊当场收成 aborted。
     // 上一拍 cursor 已 stopped：新用户只是开新轮，禁止再给旧 closeGen 发 stop
     // （uuid 仍挂旧 gen 时会误 completed / STOP_GEN_RETIRED）。
-    if ((stopForNewUser || flushed) && !composerTurnInFlight(snap) && !(cursor.stopped && stopForNewUser)) {
+    // 子代理尚未 closed：不切父 stop（children 循环在后，这里看 cursor 快照）。
+    const priorOpenChildren = Object.values(next.children).some((c) => !c.closed);
+    if ((stopForNewUser || flushed) && !composerTurnInFlight(snap) && !(cursor.stopped && stopForNewUser) && !priorOpenChildren) {
       const closeGen = next.armedGen || priorGen;
       const openGen = (snap.generationId || "").trim();
       const freshOpen = !!(openGen && closeGen === openGen && !next.livedGens.includes(openGen)
@@ -1113,12 +1115,15 @@ export function planComposerTick(
     }
   }
 
-  // v1.1：子代理事件仍写入详情；不再用 childBusy 挡住父卡 stop。
+  // 子代理仍写入详情。父卡 stop：有未关闭子代理则推迟（middleware Task 长跑；
+  // v1.1 曾「接受父先完成」，实操看板假完成，此处收回）。
   for (const child of children) {
     const cur = childOf(next, child.cid);
     const released = childReleaseStatus(snap, child.cid);
+    let grew = false;
     for (const b of child.bubbles) {
       if (b.type !== 2 || !b.text.trim() || cur.texts.includes(b.text)) continue;
+      grew = true;
       cur.texts.push(b.text);
       emit({
         source: "subagent-transcript",
@@ -1133,8 +1138,12 @@ export function planComposerTick(
       });
     }
     const sawWork = cur.texts.length > 0 || !!child.generationId;
-    const selfDone = !child.generationId && (
-      doneStatus(child.status) || (sawWork && (child.status === "aborted" || child.status === "error"))
+    // 本拍还在长正文：不算结束。idle 且 aborted/completed/error（uuid 可残留）才闭。
+    const selfDone = sawWork && !grew && !composerTurnInFlight(child) && (
+      doneStatus(child.status)
+      || child.status === "aborted"
+      || child.status === "error"
+      || !child.generationId
     );
     if (!cur.closed && (released || selfDone)) {
       cur.closed = true;
@@ -1152,6 +1161,8 @@ export function planComposerTick(
     }
     next.children[child.cid] = cur;
   }
+  const openChildren = Object.values(next.children).some((c) => !c.closed)
+    || children.some((c) => composerTurnInFlight(c));
 
   // An already-flushed step can still be growing. Emit the longer text on this
   // tick, including after the card has stopped, so the detail is not stuck on
@@ -1175,8 +1186,8 @@ export function planComposerTick(
   const heldByCursor = cursorHoldsThisTurn(snap, openReq, genChanged);
   if (snap.generationId) next.abortSeen = false;
   else if (uuidCleared && snap.status === "aborted") next.abortSeen = true;
-  // v1.1：无 abortHold / childBusy / heldForContinuation。idle 且 Cursor 未握着则收口。
-  if (uuidCleared && !heldByCursor && !next.stopped) {
+  // idle 且 Cursor 未握着则收口；未关闭的 Task 子代理仍挡父 stop。
+  if (uuidCleared && !heldByCursor && !next.stopped && !openChildren) {
     const owned = turnSlice(snap.bubbles, next.generationId);
     const earlierHasBody = owned.owner > 0 && snap.bubbles.slice(0, owned.owner).some(bubbleIsBody);
     const freshWork = owned.slice.some((b) => bubbleIsBody(b) && !bodyAlreadyEmitted(b, cursor));
@@ -1249,8 +1260,8 @@ export function planComposerTick(
         && !next.livedGens.includes(openReq));
       for (const b of settled.slice) flushText(b, ownerGen);
       // 正文可以先出来。Cursor 还握着这一轮时不收口，等它自己清掉生成号或队列。
-      if (heldByCursor || staleUuidNewUser) {
-        if (staleUuidNewUser) { /* keep next.stopped false */ }
+      if (heldByCursor || staleUuidNewUser || openChildren) {
+        if (staleUuidNewUser || openChildren) { /* keep next.stopped false */ }
         else return { events, cursor: next };
       } else {
         next.stopped = true;
@@ -1274,6 +1285,7 @@ export function planComposerTick(
   if (
     !next.stopped && next.sawGeneration
     && !composerTurnInFlight(snap)
+    && !openChildren
     && (snap.status === "aborted" || snap.status === "error")
   ) {
     const gen = snap.generationId ?? next.generationId;

@@ -953,8 +953,8 @@ describe("composer table plan", () => {
     expect(events.find((e) => e.payload.type === "turn_ended")?.payload.status).toBe("error");
   });
 
-  // v1.1: 子代理 uuid 不挡父卡；父 composer idle 即 stop。
-  test("parent stops even while the child still has its own uuid", () => {
+  // 2026-12-14：middleware 假完成 — 子代理仍 generating/未 closed 时父卡不得 stop。
+  test("parent does not stop while the child still has its own uuid", () => {
     const parent = snap({
       cid: "parent",
       status: "completed",
@@ -967,6 +967,7 @@ describe("composer table plan", () => {
     });
     const child = snap({
       cid: "child",
+      status: "generating",
       generationId: "child-gen",
       bubbles: [bubble({ id: "c", type: 2, text: "working" })],
     });
@@ -975,8 +976,9 @@ describe("composer table plan", () => {
       status: "generating",
       bubbles: [bubble({ id: "u", type: 1, text: "go" })],
     }), [], emptyCursor()).cursor;
-    const { events } = planComposerTick(parent, [child], armed);
-    expect(events.some((e) => e.hook === "stop")).toBe(true);
+    const { events, cursor } = planComposerTick(parent, [child], armed);
+    expect(events.some((e) => e.hook === "stop")).toBe(false);
+    expect(cursor.stopped).toBe(false);
     expect(events.some((e) => e.hook === "subagentStart")).toBe(true);
     expect(events.some((e) => e.source === "subagent-transcript" && e.payload.role === "assistant")).toBe(true);
   });

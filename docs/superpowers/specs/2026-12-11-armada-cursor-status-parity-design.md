@@ -261,7 +261,7 @@ idle 收口初版、删 `NO_ACTIVITY`/「已无活动」、通知去重、详情
 | 风险 | 影响 | 应对 | 状态 |
 | --- | --- | --- | --- |
 | 拆 QUEUE_DRAIN 后续发未注入就 completed | 操作员以为结束 | 出站失败走 outbound 状态/回填，**不**挡父卡 idle | 拆除时验收 |
-| 拆 BG_DRAIN 后父卡先完成、子代理仍跑 | 详情仍可见子线程 | 接受；与 Cursor 列表一致 | 接受 |
+| 拆 BG_DRAIN 后父卡先完成、子代理仍跑 | 看板假完成（middleware `r-3acc473d`） | **收回**：未 `closed` 的 Task 子代理挡父 stop；终态仍涌入子 transcript 则 `reopenWhenOpenSubagent` | 2026-12-14 修订 |
 | 删静默扫后扩展挂死永转 | 无自动收口 | 机器/扩展健康；不恢复静默扫 | 接受 |
 | applying 未进读库 | 短暂偏离 | v1.5 | 未决 |
 | 2026-09-04 ownership 文档仍写 gen 闸门 | 两套规格 | 本基准覆盖执行态；ownership 文档标注降级 | 拆除时改注 |

@@ -893,6 +893,19 @@ export class RunService {
     return true;
   }
 
+  /**
+   * 终态卡仍涌入未结束的 subagent transcript（父 glass 已灭、Task 还在写）：
+   * 拉回 running。middleware 假完成用。
+   */
+  reopenWhenOpenSubagent(runId: string): boolean {
+    const run = this.get(runId);
+    if (!run || run.end_reason === "OPERATOR_CLOSED") return false;
+    if (!isStatus(run.status, TERMINAL_STATUSES)) return false;
+    this.setStatus(runId, "running", { ended_at: null, end_reason: null, started_at: Date.now() }, "extension");
+    this.audit("hub", "run.reopen.subagent", runId, {});
+    return true;
+  }
+
   reopenForOwnerGeneration(runId: string, hookEventName: string | null, payload: any, eventCid: unknown): boolean {
     if (hookEventName !== "beforeSubmitPrompt") return false;
     return this.reopenWhenComposerInFlight(runId, eventCid);
