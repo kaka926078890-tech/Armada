@@ -238,7 +238,12 @@ describe("composer table plan", () => {
     expect(composerTurnInFlight({
       status: "aborted",
       unfinishedRunAt: 1_700_000_000_000,
+      generationId: "live-gen",
     })).toBe(true);
+    expect(composerTurnInFlight({
+      status: "aborted",
+      unfinishedRunAt: 1_700_000_000_000,
+    })).toBe(false);
     expect(composerTurnInFlight({ status: "generating" })).toBe(true);
   });
 

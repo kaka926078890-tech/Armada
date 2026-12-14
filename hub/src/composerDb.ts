@@ -509,8 +509,10 @@ function doneStatus(status: string): boolean {
 /**
  * Cursor loading / glass busy：
  * - `generating` / Ask / plan
- * - Agents Window：status 常停在 `aborted`，但会写 `unfinishedRunAt`（真 busy）
- * 不认：残留 chatGenerationUUID、queueItems、纯 aborted/error 无 unfinishedRunAt。
+ * - Agents Window：status 常停在 `aborted`，但 `unfinishedRunAt` **且**仍有 live
+ *   `chatGenerationUUID` 时算 busy（直接 Cursor 续聊可 reopen / 收完成通知）
+ * 不认：裸 unfinishedRunAt（旧 Task 子会粘数年）、裸 uuid、queueItems、
+ * 纯 aborted/error。
  */
 export function composerTurnInFlight(snap: {
   status: string;
@@ -521,8 +523,10 @@ export function composerTurnInFlight(snap: {
   unfinishedRunAt?: number | null;
   bubbles?: readonly ComposerBubble[];
 }): boolean {
-  // NAL：直接在 Cursor 续聊时 status=aborted 但 unfinishedRunAt 仍在 → 卡片须 running。
-  if (typeof snap.unfinishedRunAt === "number" && snap.unfinishedRunAt > 0) return true;
+  const ura = typeof snap.unfinishedRunAt === "number" && snap.unfinishedRunAt > 0;
+  const liveGen = !!(snap.generationId && String(snap.generationId).trim());
+  // NAL 直接续聊：aborted + ura + live uuid。无 uuid 的 ura 是粘滞，不当 busy。
+  if (ura && liveGen && snap.status !== "completed") return true;
   if (snap.status === "aborted" || snap.status === "error") return false;
   if (snap.status === "generating") return true;
   if (snap.hasBlockingPendingActions) return true;
@@ -780,8 +784,12 @@ export function readComposerTurnInFlight(db: Kv, cid: string): boolean {
     const status = typeof o.status === "string" ? o.status : "";
     const unfinishedRaw = o.unfinishedRunAt;
     const unfinishedRunAt = typeof unfinishedRaw === "number" && unfinishedRaw > 0 ? unfinishedRaw : null;
+    const gen = typeof o.chatGenerationUUID === "string" && o.chatGenerationUUID.trim()
+      ? o.chatGenerationUUID.trim()
+      : null;
     return composerTurnInFlight({
       status,
+      generationId: gen,
       hasBlockingPendingActions: o.hasBlockingPendingActions === true,
       hasPendingPlan: o.hasPendingPlan === true,
       unfinishedRunAt,

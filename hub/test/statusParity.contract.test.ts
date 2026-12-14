@@ -25,14 +25,18 @@ function snap(partial: Partial<ComposerView> & { cid: string }): ComposerView {
 }
 
 describe("status parity contracts", () => {
-  test("C1: busy when generating / Ask / plan / unfinishedRunAt; bare aborted idle", () => {
+  test("C1: busy when generating / Ask / plan / (ura+live gen); sticky ura alone idle", () => {
     expect(composerTurnInFlight({ status: "generating" })).toBe(true);
     expect(composerTurnInFlight({ status: "none", hasBlockingPendingActions: true })).toBe(true);
     expect(composerTurnInFlight({ status: "none", hasPendingPlan: true })).toBe(true);
     expect(composerTurnInFlight({ status: "aborted", hasBlockingPendingActions: true })).toBe(false);
     expect(composerTurnInFlight({ status: "completed", generationId: "uuid-left" })).toBe(false);
-    // Agents Window：status=aborted 但 unfinishedRunAt 仍在 → 直接 Cursor 续聊须 busy。
-    expect(composerTurnInFlight({ status: "aborted", unfinishedRunAt: 1_797_218_105_648 })).toBe(true);
+    // NAL 直接续聊：aborted + ura + live uuid → busy（手机可收到后续 completed）。
+    expect(composerTurnInFlight({
+      status: "aborted", unfinishedRunAt: 1_797_218_105_648, generationId: "live",
+    })).toBe(true);
+    // 旧 Task 子粘滞 ura、无 live uuid → 不得钉父卡。
+    expect(composerTurnInFlight({ status: "aborted", unfinishedRunAt: 1_796_966_143_526 })).toBe(false);
     expect(composerTurnInFlight({ status: "aborted", unfinishedRunAt: null, generationId: "uuid" })).toBe(false);
   });
 
