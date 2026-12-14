@@ -971,13 +971,12 @@ export function planComposerTick(
       if (flushText(b, priorGen) || flushedNow.has(b.id)) flushed = true;
     }
     const stopForNewUser = newUserAt > 0;
-    // v1.1：子代理不挡父收口；文案三分删除。只认 composerTurnInFlight。
+    // busy = 父∪Task 子 composerTurnInFlight（loading 并集）。不认 closed 粘滞、不 reopen 兜底。
     // 新用户切轮时 closeGen 若已是未 lived 的 open uuid，会把续聊当场收成 aborted。
     // 上一拍 cursor 已 stopped：新用户只是开新轮，禁止再给旧 closeGen 发 stop
     // （uuid 仍挂旧 gen 时会误 completed / STOP_GEN_RETIRED）。
-    // 子代理尚未 closed：不切父 stop（children 循环在后，这里看 cursor 快照）。
-    const priorOpenChildren = Object.values(next.children).some((c) => !c.closed);
-    if ((stopForNewUser || flushed) && !composerTurnInFlight(snap) && !(cursor.stopped && stopForNewUser) && !priorOpenChildren) {
+    const childBusy = children.some((c) => composerTurnInFlight(c));
+    if ((stopForNewUser || flushed) && !composerTurnInFlight(snap) && !childBusy && !(cursor.stopped && stopForNewUser)) {
       const closeGen = next.armedGen || priorGen;
       const openGen = (snap.generationId || "").trim();
       const freshOpen = !!(openGen && closeGen === openGen && !next.livedGens.includes(openGen)
@@ -1115,8 +1114,8 @@ export function planComposerTick(
     }
   }
 
-  // 子代理仍写入详情。父卡 stop：有未关闭子代理则推迟（middleware Task 长跑；
-  // v1.1 曾「接受父先完成」，实操看板假完成，此处收回）。
+  // 子代理仍写入详情。父卡 stop 只看子 composerTurnInFlight（与 Cursor loading 同源），
+  // 不认 closed 粘滞，不用 transcript reopen。
   for (const child of children) {
     const cur = childOf(next, child.cid);
     const released = childReleaseStatus(snap, child.cid);
@@ -1138,7 +1137,7 @@ export function planComposerTick(
       });
     }
     const sawWork = cur.texts.length > 0 || !!child.generationId;
-    // 本拍还在长正文：不算结束。idle 且 aborted/completed/error（uuid 可残留）才闭。
+    // 本拍还在长正文：不算结束。idle 且 aborted/completed/error（uuid 可残留）才闭（仅详情 turn_ended）。
     const selfDone = sawWork && !grew && !composerTurnInFlight(child) && (
       doneStatus(child.status)
       || child.status === "aborted"
@@ -1161,8 +1160,7 @@ export function planComposerTick(
     }
     next.children[child.cid] = cur;
   }
-  const openChildren = Object.values(next.children).some((c) => !c.closed)
-    || children.some((c) => composerTurnInFlight(c));
+  const childBusy = children.some((c) => composerTurnInFlight(c));
 
   // An already-flushed step can still be growing. Emit the longer text on this
   // tick, including after the card has stopped, so the detail is not stuck on
@@ -1186,8 +1184,8 @@ export function planComposerTick(
   const heldByCursor = cursorHoldsThisTurn(snap, openReq, genChanged);
   if (snap.generationId) next.abortSeen = false;
   else if (uuidCleared && snap.status === "aborted") next.abortSeen = true;
-  // idle 且 Cursor 未握着则收口；未关闭的 Task 子代理仍挡父 stop。
-  if (uuidCleared && !heldByCursor && !next.stopped && !openChildren) {
+  // idle 且 Cursor 未握着则收口；Task 子仍 inFlight 则挡（loading 并集）。
+  if (uuidCleared && !heldByCursor && !next.stopped && !childBusy) {
     const owned = turnSlice(snap.bubbles, next.generationId);
     const earlierHasBody = owned.owner > 0 && snap.bubbles.slice(0, owned.owner).some(bubbleIsBody);
     const freshWork = owned.slice.some((b) => bubbleIsBody(b) && !bodyAlreadyEmitted(b, cursor));
@@ -1260,8 +1258,8 @@ export function planComposerTick(
         && !next.livedGens.includes(openReq));
       for (const b of settled.slice) flushText(b, ownerGen);
       // 正文可以先出来。Cursor 还握着这一轮时不收口，等它自己清掉生成号或队列。
-      if (heldByCursor || staleUuidNewUser || openChildren) {
-        if (staleUuidNewUser || openChildren) { /* keep next.stopped false */ }
+      if (heldByCursor || staleUuidNewUser || childBusy) {
+        if (staleUuidNewUser || childBusy) { /* keep next.stopped false */ }
         else return { events, cursor: next };
       } else {
         next.stopped = true;
@@ -1285,7 +1283,7 @@ export function planComposerTick(
   if (
     !next.stopped && next.sawGeneration
     && !composerTurnInFlight(snap)
-    && !openChildren
+    && !childBusy
     && (snap.status === "aborted" || snap.status === "error")
   ) {
     const gen = snap.generationId ?? next.generationId;

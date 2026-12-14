@@ -145,6 +145,41 @@ describe("status parity contracts", () => {
     expect(events.some((e) => e.source === "subagent-transcript")).toBe(true);
   });
 
+  test("C6b: idle Task child (even if closed sticky false) does not block parent stop", () => {
+    const parent = snap({
+      cid: "parent",
+      status: "aborted",
+      generationId: null,
+      subagentIds: ["child-1"],
+      bubbles: [
+        bubble({ id: "u", type: 1, text: "do ui", requestId: "g1" }),
+        bubble({ id: "a", type: 2, text: "delegating", turnDurationMs: 10, subagentComposerId: "child-1" }),
+      ],
+    });
+    const child: ComposerView = {
+      cid: "child-1",
+      status: "aborted",
+      generationId: "cg1",
+      subagentIds: [],
+      bubbles: [
+        bubble({ id: "c1", type: 2, text: "done text still growing in db…" }),
+      ],
+    };
+    const prior = emptyCursor();
+    prior.users = ["u"];
+    prior.assistants = ["a"];
+    prior.assistantText = { a: "delegating" };
+    prior.sawGeneration = true;
+    prior.livedGens = ["g1"];
+    prior.armedGen = "g1";
+    prior.generationId = "g1";
+    // closed 粘滞 false 也不得挡停——只认子 inFlight。
+    prior.children = { "child-1": { texts: ["earlier"], closed: false } };
+    const { events, cursor } = planComposerTick(parent, [child], prior);
+    expect(events.find((e) => e.hook === "stop")?.payload.status).toBe("completed");
+    expect(cursor.stopped).toBe(true);
+  });
+
   test("C5: alert constants are single-sourced across hub/web and relay", () => {
     expect([...webNotify.ALERT_STATUSES]).toEqual([...ALERT_STATUSES]);
     expect([...relayNotify.ALERT_STATUSES]).toEqual([...ALERT_STATUSES]);

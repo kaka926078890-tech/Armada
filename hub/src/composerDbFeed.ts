@@ -5,7 +5,7 @@ import { join } from "path";
 import { parseAttachmentIds } from "./blobs";
 import { ACTIVE_STATUSES } from "./concurrency";
 import {
-  composerBindAnchor, composerFeedWatches, cursorFromEmitted, HEADER_CREATED_SKEW_MS, matchComposer, pickLocalMachineId, planComposerTick,
+  composerBindAnchor, composerFeedWatches, composerTurnInFlight, cursorFromEmitted, HEADER_CREATED_SKEW_MS, matchComposer, pickLocalMachineId, planComposerTick,
   readComposerHead, readComposerTurnInFlight, readComposerView, readHeaderCandidates, seedCursor, unlatchForStopResend,
   type ComposerCursor, type ComposerView,
 } from "./composerDb";
@@ -164,8 +164,9 @@ export function startComposerFeed(opts: {
           })));
         }
       }
-      const openChild = !!cur && Object.values(cur.children).some((c) => !c.closed);
-      if (cur && !head.generationId && cur.stopped && !openChild && cur.idleKey === head.idleKey) continue;
+      // 有过子代理记录时仍要读库看子 inFlight；勿用 closed 粘滞跳过。
+      const trackedKids = !!cur && Object.keys(cur.children).length > 0;
+      if (cur && !head.generationId && cur.stopped && !trackedKids && cur.idleKey === head.idleKey) continue;
       const snap = readComposerView(db, cid);
       if (!snap) continue;
       const children: ComposerView[] = [];
@@ -177,14 +178,10 @@ export function startComposerFeed(opts: {
         const n = opts.hub.query("SELECT COUNT(*) AS n FROM run_events WHERE run_id=?1").get(run.id) as { n: number };
         cur = seedCursor(snap, children, n.n);
       }
-      const planned = planComposerTick(snap, children, cur, run.live_generation_id);
-      planned.cursor.idleKey = !head.generationId && planned.cursor.stopped ? head.idleKey : "";
-      cursors.set(run.id, planned.cursor);
-      // 终态后仍有未 turn_ended 的子代理正文 → 先拉回 running，再 ingest。
-      const subagentOpen = planned.events.some((ev) =>
-        ev.source === "subagent-transcript" && (ev.payload as { type?: unknown })?.type !== "turn_ended");
-      if (subagentOpen && ["completed", "error", "aborted", "cancelled", "unknown"].includes(run.status)) {
-        if (opts.runs.reopenWhenOpenSubagent(run.id)) {
+      // loading 并集：终态但父或 Task 子仍 inFlight → 拉回 running（读库视图，非 transcript 兜底）。
+      const dbBusy = composerTurnInFlight(snap) || children.some((c) => composerTurnInFlight(c));
+      if (dbBusy && ["completed", "error", "aborted", "cancelled", "unknown"].includes(run.status)) {
+        if (opts.runs.reopenWhenDbBusy(run.id)) {
           run.status = "running";
           const latched = cursors.get(run.id);
           if (latched?.stopped) {
@@ -193,6 +190,9 @@ export function startComposerFeed(opts: {
           }
         }
       }
+      const planned = planComposerTick(snap, children, cur, run.live_generation_id);
+      planned.cursor.idleKey = !head.generationId && planned.cursor.stopped ? head.idleKey : "";
+      cursors.set(run.id, planned.cursor);
       let sentStop = false;
       for (const ev of planned.events) {
         if (ev.hook === "stop") {

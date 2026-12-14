@@ -68,4 +68,35 @@ describe("known counterexample evidence", () => {
     const { events } = planComposerTick(parent, [child], prior);
     expect(events.find((e) => e.hook === "stop")).toBeUndefined();
   });
+
+  test("X5: aborted Task child does not pin parent via closed sticky (no reopen兜底)", async () => {
+    const { planComposerTick, emptyCursor } = await import("../src/composerDb");
+    type Bubble = import("../src/composerDb").ComposerBubble;
+    type View = import("../src/composerDb").ComposerView;
+    const bubble = (p: Partial<Bubble> & { id: string }): Bubble => ({
+      type: 2, text: "", thinking: "", toolName: "", toolStatus: "", subagentComposerId: "", requestId: "", ...p,
+    });
+    const parent: View = {
+      cid: "p", status: "aborted", generationId: null, subagentIds: ["c"],
+      bubbles: [
+        bubble({ id: "u", type: 1, text: "go", requestId: "g1" }),
+        bubble({ id: "a", type: 2, text: "ok", turnDurationMs: 1, subagentComposerId: "c" }),
+      ],
+    };
+    const child: View = {
+      cid: "c", status: "aborted", generationId: "cg", subagentIds: [],
+      bubbles: [bubble({ id: "t", type: 2, text: "leftover growth" })],
+    };
+    const prior = emptyCursor();
+    prior.sawGeneration = true;
+    prior.livedGens = ["g1"];
+    prior.armedGen = "g1";
+    prior.users = ["u"];
+    prior.assistants = ["a"];
+    prior.assistantText = { a: "ok" };
+    prior.children = { c: { texts: ["old"], closed: false } };
+    const { events, cursor } = planComposerTick(parent, [child], prior);
+    expect(events.find((e) => e.hook === "stop")?.payload.status).toBe("completed");
+    expect(cursor.stopped).toBe(true);
+  });
 });
