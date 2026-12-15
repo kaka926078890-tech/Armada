@@ -549,6 +549,9 @@ export function composerTreeBusy(
  *
  * 空 openReq 只认 liveGenerationId ∈ livedGens，不认旧 armedGen，
  * 否则终态壳上新插一句空 requestId 会立刻误停。
+ *
+ * live 已签发但尚未 lived：即便 openReq 是上一轮已 lived 的号也要挡
+ * （Windows hub 续聊刚签发、Cursor 还在上一轮 completed 壳上）。
  */
 export function shouldHoldStopBeforeTurnLived(input: {
   openReq: string;
@@ -562,8 +565,9 @@ export function shouldHoldStopBeforeTurnLived(input: {
   if (input.freshWork || input.settledOk || input.turnError) return false;
   if (input.status === "aborted" || input.status === "error") return false;
   const openReq = input.openReq.trim();
-  if (openReq) return !input.livedGens.includes(openReq);
   const live = (input.liveGenerationId ?? "").trim();
+  if (live && !input.livedGens.includes(live)) return true;
+  if (openReq) return !input.livedGens.includes(openReq);
   if (live && input.livedGens.includes(live)) return false;
   return true;
 }
@@ -1273,10 +1277,13 @@ export function planComposerTick(
         : snap.status === "aborted" ? "aborted"
         : "completed";
       if (!next.armedGen) next.armedGen = openReq || liveGenerationId || snap.lastGenerationId || null;
-      // 无 openReq 时优先 hub live，避免 armedGen 已 retire 导致 STOP_GEN_RETIRED 后闩死。
-      const closeGen = openReq
-        ? (next.armedGen || next.generationId)
-        : (liveGenerationId || next.armedGen || next.generationId);
+      // uuid 已空：决定权在 hub live（decideStop 对 live）。openReq/armedGen 若已 retire，
+      // 盖上它们会 STOP_GEN_RETIRED，卡片停在运行中（r-6fcfec37）。
+      const live = (liveGenerationId ?? "").trim() || null;
+      const closeGen = live
+        || (openReq ? (next.armedGen || next.generationId) : null)
+        || next.armedGen
+        || next.generationId;
       next.stopped = true;
       emit({
         source: "db",

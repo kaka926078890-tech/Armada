@@ -55,6 +55,7 @@ Armada 按 **面** 发版：扩展、桌面、iOS、Android 可以不同号。RE
 
 ### 修复
 
+- `r-6fcfec37`（Windows 续聊卡死运行中）：同拍协议 BSP 把 live 推走并 retire 了 openReq，idle stop 仍盖 openReq → `STOP_GEN_RETIRED`。`onStopEvent` 在 live 已见且非操作员 BSP 武装时按 live 收口（`STOP_STAMP_REPAIR`）；hub 启动 `reconcileRetiredIdleStops` 收已卡住的卡。uuid 清空 stop 优先盖 `liveGenerationId`；`shouldHoldStopBeforeTurnLived` 在 live 未 lived 时挡停（保护刚续聊）。不改 `decideStop` 出口表；sidecar `STOP_GEN_MISMATCH` 仍 ignore。中台 overlay 即可清这张卡，不必重装 Windows 扩展。
 - 中途 steer 空 `requestId` 后 Cursor 已 completed：`shouldHoldStopBeforeTurnLived` 在 openReq 空时认 hub live ∈ livedGens，不再永久 `idleBeforeStart`；终态壳上未 lived 的空句仍挡停（防一发送就结束）。契约 C10。
 - Cursor 直接开跑、Armada 尚无卡：`composerAdopt`（门闩+扫候选人）与 `RunService.adoptFromCursorComposer`（落库）分开；feed 只编排。主对话 busy 且未绑才建 running 卡，子代理不建；同区有待绑派发本拍让路。不回扫历史。契约 C9。
 - 执行态一次做完：feed 单一 `reopenWhenDbBusy`（父∪子 `composerTreeBusy`）并武装 Cursor `chatGenerationUUID`；去掉早期 `reopenWhenComposerInFlight` 分叉。契约 C7/C8 覆盖直聊开跑→收口→通知键。无 live 时 retired stop 仍 apply。

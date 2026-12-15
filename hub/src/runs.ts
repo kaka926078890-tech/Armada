@@ -35,7 +35,7 @@ import { collisionKey, hasImageMarkers, stripImageMarkers } from "../../extensio
 import { BlobStore, parseAttachmentIds, type BlobMeta } from "./blobs";
 import { appendRetired, decideArm, decideStop, parseRetiredIds, retiredAfterRearm, isWindowsMachineOs, genOf, isResumeStallError } from "./generationOwnership";
 import { parsePendingAsk, isPlanAsk } from "./pendingAsk";
-import { isNotificationOnlyPrompt, operatorAlertPrompt } from "./outboundClaim";
+import { extractUserText, isCursorProtocolUser, isNotificationOnlyPrompt, operatorAlertPrompt } from "./outboundClaim";
 
 import { parseChatgptRoot } from "./chatgptDesktop";
 import { OutboundStore } from "./runsOutbound";
@@ -941,6 +941,47 @@ export class RunService {
     return true;
   }
 
+  /**
+   * composer idle 合成 stop 盖了已 retire 的 openReq，decideStop 记 STOP_GEN_RETIRED。
+   * 仅当 live 已出现在事件里、且不是操作员 BSP 武装的新轮（协议/通知抢走 live）才按 live 收口。
+   * 操作员「下一轮」BSP 之后迟到的旧 stop 仍 ignore（resume-stall 单测）。
+   * hub 刚签发、事件里还没有的 live（续聊竞态）不修。
+   * 不修 STOP_GEN_MISMATCH（sidecar 并行 gen）。
+   */
+  private shouldRepairRetiredIdleStop(
+    runId: string,
+    live: string | null,
+    payload: { status?: unknown },
+  ): boolean {
+    const s = payload?.status;
+    if (s !== "completed" && s !== "success" && s !== "aborted" && s !== "error") return false;
+    if (!live) return false;
+    const rows = this.db.query(
+      `SELECT payload FROM run_events WHERE run_id=?1 AND hook_event_name='beforeSubmitPrompt'
+       AND json_extract(payload, '$.generation_id')=?2 ORDER BY seq DESC LIMIT 8`,
+    ).all(runId, live) as { payload: string }[];
+    if (!rows.length) {
+      const seen = this.db.query(
+        `SELECT 1 AS n FROM run_events WHERE run_id=?1 AND json_extract(payload, '$.generation_id')=?2 LIMIT 1`,
+      ).get(runId, live) as { n: number } | null;
+      return !!seen;
+    }
+    for (const row of rows) {
+      let prompt: unknown;
+      try {
+        prompt = (JSON.parse(row.payload) as { prompt?: unknown }).prompt;
+      } catch {
+        continue;
+      }
+      if (typeof prompt !== "string") continue;
+      if (isNotificationOnlyPrompt(prompt)) continue;
+      const text = extractUserText(prompt);
+      if (text && isCursorProtocolUser(text)) continue;
+      if (text) return false;
+    }
+    return true;
+  }
+
   onStopEvent(runId: string, payload: any) {
     const run = this.get(runId);
     if (!run) return;
@@ -948,23 +989,36 @@ export class RunService {
     const recoverable = this.isFalseBindTimeout(run) || this.isFalseDispatchTimeout(run) || this.isRecoverableResumeStall(run, payload);
     if (!(ACTIVE_STATUSES as readonly string[]).includes(run.status) && !recoverable) return;
     const retired = this.retiredState(run);
+    let stopPayload = payload;
     const d = decideStop({
-      stopCid: payload?.conversation_id,
+      stopCid: stopPayload?.conversation_id,
       runConversationId: run.conversation_id,
-      stopGenerationId: payload?.generation_id,
+      stopGenerationId: stopPayload?.generation_id,
       liveGenerationId: run.live_generation_id ?? null,
       hasHubFollowup: this.hasHubFollowup(runId),
       retired,
-      stopStatus: payload?.status,
+      stopStatus: stopPayload?.status,
     });
     if (d.action === "ignore") {
       // 迟到的旧 gen / 串 cid：只审计，不改卡（避免砍掉正在跑的续聊）。
-      this.audit("hub", d.audit, runId, { live: run.live_generation_id ?? null, stop: payload?.generation_id ?? null });
-      return;
+      this.audit("hub", d.audit, runId, { live: run.live_generation_id ?? null, stop: stopPayload?.generation_id ?? null });
+      const live = genOf(run.live_generation_id);
+      if (d.audit === "STOP_GEN_RETIRED" && this.shouldRepairRetiredIdleStop(runId, live, stopPayload)) {
+        this.audit("hub", "STOP_STAMP_REPAIR", runId, {
+          live,
+          stop: stopPayload?.generation_id ?? null,
+          was: d.audit,
+        });
+        stopPayload = { ...stopPayload, generation_id: live };
+      } else {
+        return;
+      }
     }
     if (d.audit === "STOP_NO_GEN_INITIAL") this.audit("hub", "STOP_NO_GEN_INITIAL", runId, {});
-    else if (d.audit) this.audit("hub", d.audit, runId, { live: run.live_generation_id ?? null, stop: payload?.generation_id ?? null });
-    const s = payload?.status;
+    else if (d.action !== "ignore" && d.audit) {
+      this.audit("hub", d.audit, runId, { live: run.live_generation_id ?? null, stop: stopPayload?.generation_id ?? null });
+    }
+    const s = stopPayload?.status;
     const wasCancel = this.wasCancelRequested(run);
     const abortive = s === "aborted" || s === "error" || wasCancel;
     if (abortive) {
@@ -980,21 +1034,69 @@ export class RunService {
     } else if (s === "error") {
       if (wasCancel) {
         this.setStatus(runId, "cancelled", { end_reason: "cancelled" }, "extension");
-      } else if (this.isUserAbort(payload)) {
+      } else if (this.isUserAbort(stopPayload)) {
         this.setStatus(runId, "aborted", { end_reason: "aborted" }, "extension");
       } else {
-        this.setStatus(runId, "error", { end_reason: payload?.error ?? "error" }, "extension");
+        this.setStatus(runId, "error", { end_reason: stopPayload?.error ?? "error" }, "extension");
       }
     } else {
       return;
     }
     const keepLive = s === "error"
-      && isResumeStallError(payload?.error)
+      && isResumeStallError(stopPayload?.error)
       && !wasCancel
-      && !this.isUserAbort(payload);
+      && !this.isUserAbort(stopPayload);
     if (!keepLive) this.persistGeneration(runId, null, appendRetired(retired, run.live_generation_id));
     this.clearCancelRequested(runId);
     this.promoteNextQueued(run.machine_id);
+  }
+
+  /**
+   * hub 重启后：仍 running、末次 composer idle stop 被 STOP_GEN_RETIRED 丢掉、
+   * 且 live 已在事件里出现过、stop 之后没有新的 BSP/工具/回复 → 按 live 再收一次
+   * （r-6fcfec37；Windows 扩展无解闩重发，不能等重发）。
+   */
+  reconcileRetiredIdleStops(): number {
+    const rows = this.db.query(
+      `SELECT id FROM runs WHERE status IN (${sqlStatusIn(ACTIVE_STATUSES)}) AND live_generation_id IS NOT NULL`,
+    ).all() as { id: string }[];
+    let n = 0;
+    for (const { id } of rows) {
+      const stop = this.db.query(
+        `SELECT seq, payload FROM run_events WHERE run_id=?1 AND hook_event_name='stop' ORDER BY seq DESC LIMIT 1`,
+      ).get(id) as { seq: number; payload: string } | null;
+      if (!stop) continue;
+      const later = this.db.query(
+        `SELECT 1 AS n FROM run_events WHERE run_id=?1 AND seq>?2 AND hook_event_name IN (
+           'beforeSubmitPrompt','preToolUse','afterAgentThought','afterAgentResponse'
+         ) LIMIT 1`,
+      ).get(id, stop.seq) as { n: number } | null;
+      if (later) continue;
+      let payload: { status?: unknown; generation_id?: unknown; conversation_id?: unknown };
+      try {
+        payload = JSON.parse(stop.payload) as typeof payload;
+      } catch {
+        continue;
+      }
+      const run = this.get(id);
+      if (!run) continue;
+      const retired = this.retiredState(run);
+      const d = decideStop({
+        stopCid: payload.conversation_id,
+        runConversationId: run.conversation_id,
+        stopGenerationId: payload.generation_id,
+        liveGenerationId: run.live_generation_id ?? null,
+        hasHubFollowup: this.hasHubFollowup(id),
+        retired,
+        stopStatus: payload.status,
+      });
+      if (d.action !== "ignore" || d.audit !== "STOP_GEN_RETIRED") continue;
+      const live = genOf(run.live_generation_id);
+      if (!this.shouldRepairRetiredIdleStop(id, live, payload)) continue;
+      this.onStopEvent(id, payload);
+      n += 1;
+    }
+    return n;
   }
 
   /** 空转已写成 error 且 live 还在。两边 generation 都非空才放行，空对空不进 STOP_NO_GEN_INITIAL。 */

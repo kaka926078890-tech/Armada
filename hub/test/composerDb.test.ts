@@ -1235,6 +1235,40 @@ describe("composer table plan", () => {
     expect(events.some((e) => e.hook === "stop")).toBe(false);
   });
 
+  // r-6fcfec37：uuid 已空时 stop 须盖 hub live，不能盖已 retire 的 openReq。
+  test("r-6fcfec37: idle stop stamps liveGenerationId not a stale openReq", () => {
+    const openReq = "6ccc749b-eeda-41f8-9e55-d1b0ad5e8493";
+    const live = "224c5b33-e778-4d1d-a017-f8f4cd2f073b";
+    const prior = emptyCursor();
+    prior.users = ["u-open", "u-live"];
+    prior.assistants = ["a1"];
+    prior.assistantText = { a1: "done" };
+    prior.generationId = live;
+    prior.armedGen = openReq;
+    prior.sawGeneration = true;
+    prior.livedGens = [openReq, live];
+    prior.stopped = false;
+    const { events } = planComposerTick(snap({
+      cid: "cid-1",
+      status: "completed",
+      generationId: null,
+      bubbles: [
+        bubble({ id: "u-open", type: 1, text: "这个问题得处理一下", requestId: openReq }),
+        bubble({ id: "a1", type: 2, text: "done", turnDurationMs: 10 }),
+        bubble({
+          id: "u-live",
+          type: 1,
+          text: "<timestamp>t</timestamp>\n<system_notification>task done</system_notification>\n<user_query>Briefly inform the user about the task result and perform any follow-up actions (if needed).</user_query>",
+          requestId: live,
+        }),
+      ],
+    }), [], prior, live);
+    expect(events.find((e) => e.hook === "stop")?.payload).toMatchObject({
+      status: "completed",
+      generation_id: live,
+    });
+  });
+
   // r-6aeaa533 中途插话：running 时 steer 用户气泡 requestId 为空，Cursor 已 completed。
   // 旧 idleBeforeStart 只看 openReq → 永久挡停；须认 hub live ∈ livedGens。
   test("mid-turn steer with empty requestId still stops when Cursor completed and live lived", () => {

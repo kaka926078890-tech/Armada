@@ -1476,6 +1476,61 @@ describe("event ingest", () => {
     ws.close();
   });
 
+  // r-6fcfec37：同拍协议 BSP 把 live 推到新号并 retire openReq，idle stop 仍盖 openReq →
+  // STOP_GEN_RETIRED。live 已在事件里出现过时按 live 收口（不改 decideStop 出口表）。
+  test("r-6fcfec37: retired idle stop repairs to seen live and completes", async () => {
+    const { ws, api, runId } = await startBoundRun();
+    const openReq = "6ccc749b-eeda-41f8-9e55-d1b0ad5e8493";
+    const live = "224c5b33-e778-4d1d-a017-f8f4cd2f073b";
+    ws.send(JSON.stringify(ev(runId, 1, "beforeSubmitPrompt", {
+      conversation_id: "cid-1", generation_id: openReq, prompt: "这个问题得处理一下",
+    })));
+    ws.send(JSON.stringify(ev(runId, 2, "beforeSubmitPrompt", {
+      conversation_id: "cid-1",
+      generation_id: live,
+      prompt: "<timestamp>t</timestamp>\n<system_notification>done</system_notification>\n<user_query>Briefly inform the user about the task result and perform any follow-up actions (if needed).</user_query>",
+    })));
+    await new Promise((r) => setTimeout(r, 80));
+    expect(((await (await api(`/api/runs/${runId}`)).json()) as any).live_generation_id).toBe(live);
+    ws.send(JSON.stringify(ev(runId, 3, "stop", {
+      conversation_id: "cid-1", generation_id: openReq, status: "completed",
+    })));
+    await new Promise((r) => setTimeout(r, 120));
+    const after = (await (await api(`/api/runs/${runId}`)).json()) as any;
+    expect(after.status).toBe("completed");
+    expect(auditCount(runId, "STOP_GEN_RETIRED")).toBe(1);
+    expect(auditCount(runId, "STOP_STAMP_REPAIR")).toBe(1);
+    ws.close();
+  });
+
+  // hub 刚签发的 live 还没进 run_events：RETIRED stop 不得修理，否则续聊竞态被提前收口。
+  test("r-6fcfec37: retired stop does not repair unseen hub live", async () => {
+    const { ws, api, runId } = await startBoundRun();
+    const prev = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa";
+    const hubLive = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb";
+    ws.send(JSON.stringify(ev(runId, 1, "beforeSubmitPrompt", {
+      conversation_id: "cid-1", generation_id: prev, prompt: "上一轮",
+    })));
+    ws.send(JSON.stringify(ev(runId, 2, "stop", {
+      conversation_id: "cid-1", generation_id: prev, status: "completed",
+    })));
+    await new Promise((r) => setTimeout(r, 80));
+    hub!.db.query(
+      `UPDATE runs SET status='running', ended_at=NULL, end_reason=NULL,
+       live_generation_id=?1, retired_generation_ids=?2 WHERE id=?3`,
+    ).run(hubLive, JSON.stringify([prev]), runId);
+    ws.send(JSON.stringify(ev(runId, 3, "stop", {
+      conversation_id: "cid-1", generation_id: prev, status: "completed",
+    })));
+    await new Promise((r) => setTimeout(r, 120));
+    const after = (await (await api(`/api/runs/${runId}`)).json()) as any;
+    expect(after.status).toBe("running");
+    expect(after.live_generation_id).toBe(hubLive);
+    expect(auditCount(runId, "STOP_GEN_RETIRED")).toBeGreaterThanOrEqual(1);
+    expect(auditCount(runId, "STOP_STAMP_REPAIR")).toBe(0);
+    ws.close();
+  });
+
   test("sidecar stop after live afterAgentResponse is ignored (Cursor 3.18 background gen)", async () => {
     const { ws, api, runId } = await startBoundRun();
     const live = "c65e24cc-3c30-4b57-8dc1-45b2b78b9a4d";

@@ -18,7 +18,7 @@ describe("known counterexample evidence", () => {
     expect(last.cursor.stopped).toBe(true);
   });
 
-  test("X2: STOP_GEN_MISMATCH still ignores — idle composer stop with wrong gen does not close the card", () => {
+  test("X2: STOP_GEN_MISMATCH still ignores in decideStop — onStopEvent does not repair mismatch (sidecar)", () => {
     const d = decideStop({
       stopCid: "cid",
       runConversationId: "cid",

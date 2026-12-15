@@ -531,6 +531,9 @@ export function createServer(opts: { port?: number; hostname?: string; home?: st
 
   blobs.sweep();
   const composerFeed = startComposerFeed({ hub: db, runs, sse, registry, cursorPath: opts.composerCursorPath });
+  // Windows 扩展无 stop 解闩；hub 重启后把已 IGNORE 的 idle RETIRED stop 按 live 收口。
+  const repaired = runs.reconcileRetiredIdleStops();
+  if (repaired > 0) console.log(`hub reconcile retired-idle stops: ${repaired}`);
   const sweepTimer = setInterval(() => {
     registry.sweep();
     runs.sweepTimeouts();

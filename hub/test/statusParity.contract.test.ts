@@ -289,6 +289,10 @@ describe("status parity contracts", () => {
     expect(shouldHoldStopBeforeTurnLived({
       ...base, openReq: "", livedGens: ["gen-1"], liveGenerationId: null,
     })).toBe(true);
+    // Windows 续聊：openReq 仍是上一轮已 lived，hub live 尚未 lived → 挡（防提前收口）
+    expect(shouldHoldStopBeforeTurnLived({
+      ...base, openReq: "gen-1", livedGens: ["gen-1"], liveGenerationId: "hub-live",
+    })).toBe(true);
   });
 
   test("C10b: mid-steer empty requestId then Cursor completed must stop on hub live", () => {
