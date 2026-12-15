@@ -55,43 +55,46 @@ function imageWaitMs(byteLength: number): number {
   return 700 + extra;
 }
 
-function fileMentionText(files: CommandAttachment[]): string {
-  return files.map((f) => `@${f.relPath.replace(/\\/g, "/")}`).join(" ");
-}
+/** 这条对话的 context 在创建时被不完整的 partialState 换掉，`fileSelections` 不是数组。 */
+export const FILE_SELECTIONS_MISSING = "FILE_SELECTIONS_MISSING";
 
-/** Cursor 3.3x `addfilestocomposer` does `[...M,...T]` with no `M=[]` (folderSelections has it). */
+/** Cursor 3.3x `addfilestocomposer` does `[...D,...T]` with no default (folderSelections has one). */
 function isMissingFileSelectionsError(err: unknown): boolean {
   const msg = err instanceof Error ? err.message : String(err);
   return /is not iterable/i.test(msg);
 }
 
-async function addFilesOrMentionFallback(
+/**
+ * 把文件挂进当前 composer 的 `fileSelections`。
+ * 命令成功时自己写入芯片，并把 `@相对路径` 放进 composer 文本，不打开 @ 菜单。
+ * 字段不是数组时命令会抛，再贴 `@` 只会让回车变成“接受补全”。这里直接失败。
+ */
+async function addFilesToComposer(
   deps: {
     executeCommand: (command: string, ...args: unknown[]) => Promise<unknown>;
     uriFile: (path: string) => unknown;
     log?: (message: string) => void;
   },
   files: CommandAttachment[],
-): Promise<"chips" | "mentions"> {
-  if (files.length === 0) return "chips";
-  try {
-    for (const file of files) {
+): Promise<{ ok: true } | { ok: false; reason: typeof FILE_SELECTIONS_MISSING }> {
+  for (const file of files) {
+    try {
       await deps.executeCommand(COMPOSER_ADD_FILES, deps.uriFile(file.absPath), { useExactResource: true });
+    } catch (err) {
+      if (!isMissingFileSelectionsError(err)) throw err;
+      const msg = err instanceof Error ? err.message : String(err);
+      deps.log?.(`addfilestocomposer fileSelections is not an array (${msg})`);
+      return { ok: false, reason: FILE_SELECTIONS_MISSING };
     }
-    return "chips";
-  } catch (err) {
-    if (!isMissingFileSelectionsError(err)) throw err;
-    deps.log?.(
-      `addfilestocomposer fileSelections missing (${err instanceof Error ? err.message : String(err)}); paste @mentions instead`,
-    );
-    return "mentions";
   }
+  return { ok: true };
 }
 
 /**
  * 同一条对话续聊。先把目标窗抢回键盘焦点（生产包按键路径会复用工作区），再打开绑定 composer 并确认
  * 选中的就是这个 conversationId，然后才全选删掉草稿、粘贴并回车。
  * 抢不回目标窗、或确认不了已打开绑定会话，就不清空、不粘贴、不回车。图片用系统粘贴，文件用 addfilestocomposer。不打开 9222，不新开对话。
+ * 提交回车紧挨在 `composer.focusComposer` 之后。抬窗若发生，必须在这次聚焦之前。
  */
 export async function submitFollowupByKeys(
   deps: FollowupDeps,
@@ -156,23 +159,13 @@ export async function submitFollowupByKeys(
   }
 
   if (files.length) {
-    const mode = await addFilesOrMentionFallback(deps, files);
-    if (mode === "mentions") {
-      const mention = fileMentionText(files);
-      if (mention) {
-        await deps.executeCommand(COMPOSER_FOCUS, input.conversationId);
-        await deps.writeText(mention);
-        if (deps.focusWindow) await deps.focusWindow();
-        await deps.paste();
-        await deps.sleep(150);
-      }
-    } else {
-      await deps.executeCommand(COMPOSER_FOCUS, input.conversationId);
-      await deps.sleep(150);
-    }
+    const added = await addFilesToComposer(deps, files);
+    if (!added.ok) return added;
+    await deps.sleep(150);
   }
   if (input.shouldAbort?.()) return { ok: false, reason: "CANCELLED" };
   if (deps.focusWindow) await deps.focusWindow();
+  await deps.executeCommand(COMPOSER_FOCUS, input.conversationId);
   await deps.enter();
   return { ok: true };
 }
@@ -227,21 +220,16 @@ export async function submitFollowupInProcess(
   await deps.sleep(200);
   if (input.shouldAbort?.()) return { ok: false, reason: "CANCELLED" };
 
-  let submitPrompt = prompt;
   if (files.length) {
-    const mode = await addFilesOrMentionFallback(deps, files);
-    if (mode === "mentions") {
-      const mention = fileMentionText(files);
-      submitPrompt = [prompt, mention].filter(Boolean).join("\n");
-    } else {
-      await deps.sleep(150);
-    }
+    const added = await addFilesToComposer(deps, files);
+    if (!added.ok) return added;
+    await deps.sleep(150);
   }
   if (input.shouldAbort?.()) return { ok: false, reason: "CANCELLED" };
 
   return deps.submitOpenedComposer({
     conversationId: input.conversationId,
-    prompt: submitPrompt,
+    prompt,
     ...(attachments.length ? { attachments } : {}),
   });
 }

@@ -661,12 +661,12 @@ describe("Executor dirty composer", () => {
     expect(args.partialState.context?.selectedImages?.[0]?.path).toBe("C:/ws/a.png");
   });
 
-  test("composer.createNew image-only context still includes empty code selections", () => {
+  test("composer.createNew image-only context keeps fileSelections an array", () => {
     const args = composerCreateNewArgs("see", [
       { kind: "image", absPath: "C:/ws/a.png", relPath: ".armada/inbox/r/a.png" },
     ]);
     expect(args.partialState.context?.selections).toEqual([]);
-    expect(args.partialState.context?.fileSelections).toBeUndefined();
+    expect(args.partialState.context?.fileSelections).toEqual([]);
     expect(args.partialState.context?.selectedImages?.[0]?.path).toBe("C:/ws/a.png");
   });
 

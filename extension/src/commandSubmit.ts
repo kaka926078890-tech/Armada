@@ -15,8 +15,11 @@ export type CommandAttachment = {
 /**
  * 新对话一次提交。partialState 进新建 composer，autoSubmit 会把
  * context.selectedImages / fileSelections 抄进这条用户消息再提交。
- * Cursor 3.32 的 `_gatherCodeSelections` 直接对 `context.selections` 做 map。
- * 这个字段缺了时，带附件的提交在出网前抛 TypeError，对话变成 aborted。
+ * Cursor 新建对象先放 `context: Fm()`，`fileSelections` 初始是 `[]`。
+ * `partialState.context` 会整份换掉这份默认值，不是按字段合并。
+ * Cursor 3.32 的 `_gatherCodeSelections` 直接对 `context.selections` 做 map，缺了会在出网前抛 TypeError。
+ * `composer.addfilestocomposer` 对 `fileSelections` 做 `[...D, ...T]`，没有默认 `[]`（`folderSelections` 有）。
+ * 字段缺了就抛 `D is not iterable`。所以只要发出 context，这两个字段都必须是数组。
  */
 export function composerModelConfig(
   modelName: string,
@@ -43,7 +46,7 @@ export function composerCreateNewArgs(
     text: string;
     context?: {
       selections: [];
-      fileSelections?: { uri: object; uuid: string }[];
+      fileSelections: { uri: object; uuid: string }[];
       selectedImages?: { uuid: string; path: string; loadedAt: number }[];
     };
   };
@@ -55,15 +58,15 @@ export function composerCreateNewArgs(
   const text = [prompt.trim(), mention].filter(Boolean).join("\n");
   const context: {
     selections: [];
-    fileSelections?: { uri: object; uuid: string }[];
+    fileSelections: { uri: object; uuid: string }[];
     selectedImages?: { uuid: string; path: string; loadedAt: number }[];
-  } = { selections: [] };
-  if (files.length) {
-    context.fileSelections = files.map((f) => ({
+  } = {
+    selections: [],
+    fileSelections: files.map((f) => ({
       uri: f.uri ?? { scheme: "file", path: f.absPath, fsPath: f.absPath },
       uuid: crypto.randomUUID(),
-    }));
-  }
+    })),
+  };
   if (images.length) {
     context.selectedImages = images.map((img) => ({
       uuid: crypto.randomUUID(),

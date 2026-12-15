@@ -33,7 +33,7 @@ describe("submitFollowupByKeys", () => {
       uriFile: (path) => ({ fsPath: path }),
     }, { conversationId: "cid-1", prompt: "继续" });
     expect(result).toEqual({ ok: true });
-    expect(commands).toEqual([COMPOSER_OPEN, COMPOSER_FOCUS, COMPOSER_GET_ORDERED_SELECTED_IDS, COMPOSER_FOCUS]);
+    expect(commands).toEqual([COMPOSER_OPEN, COMPOSER_FOCUS, COMPOSER_GET_ORDERED_SELECTED_IDS, COMPOSER_FOCUS, COMPOSER_FOCUS]);
     expect(texts).toEqual(["继续"]);
     expect(keys).toEqual(["CLR", "V", "E"]);
     expect(order[0]).toBe("focus");
@@ -66,18 +66,15 @@ describe("submitFollowupByKeys", () => {
     expect(commands).not.toContain("composer.createNew");
   });
 
-  test("2026-12-08 Mac: first file followup pastes @mention when Cursor fileSelections spread throws", async () => {
-    // Cursor addfilestocomposer does [...M,...T] with no M=[] default (folderSelections has it).
-    // Live desk followup of 随缘小店.txt: key send failed: M is not iterable → FOLLOWUP_FAILED.
+  test("does not paste @ or press enter when fileSelections is not an array", async () => {
     const commands: string[] = [];
     const texts: string[] = [];
     const keys: string[] = [];
-    const logs: string[] = [];
     const result = await submitFollowupByKeys({
       executeCommand: async (command) => {
         commands.push(command);
         if (command === COMPOSER_GET_ORDERED_SELECTED_IDS) return ["c6c1105e-bec9-4508-ae0e-4e50aed9ac94"];
-        if (command === COMPOSER_ADD_FILES) throw new TypeError("M is not iterable");
+        if (command === COMPOSER_ADD_FILES) throw new TypeError("D is not iterable");
       },
       writeText: async (text) => { texts.push(text); },
       writeImage: async () => {},
@@ -87,7 +84,6 @@ describe("submitFollowupByKeys", () => {
       enter: async () => { keys.push("E"); },
       sleep: async () => {},
       uriFile: (path) => ({ fsPath: path }),
-      log: (m) => logs.push(m),
     }, {
       conversationId: "c6c1105e-bec9-4508-ae0e-4e50aed9ac94",
       prompt: "测试任务：简单总结一下文件内容，不超过五十个字",
@@ -97,14 +93,12 @@ describe("submitFollowupByKeys", () => {
         relPath: ".armada/inbox/r-1c8dc052/随缘小店.txt",
       }],
     });
-    expect(result).toEqual({ ok: true });
+    expect(result).toEqual({ ok: false, reason: "FILE_SELECTIONS_MISSING" });
+    expect(texts).toEqual(["测试任务：简单总结一下文件内容，不超过五十个字"]);
+    expect(texts.some((text) => text.includes("@"))).toBe(false);
+    expect(keys).toEqual(["CLR", "V"]);
     expect(commands).toContain(COMPOSER_ADD_FILES);
-    expect(texts).toEqual([
-      "测试任务：简单总结一下文件内容，不超过五十个字",
-      "@.armada/inbox/r-1c8dc052/随缘小店.txt",
-    ]);
-    expect(keys).toEqual(["CLR", "V", "V", "E"]);
-    expect(logs.some((m) => /fileSelections|not iterable|mention/i.test(m))).toBe(true);
+    expect(commands).not.toContain("composer.createNew");
   });
 
   test("does not open the composer or send keys when the target window cannot be locked", async () => {
@@ -186,7 +180,7 @@ describe("submitFollowupByKeys", () => {
     });
     expect(result).toEqual({ ok: true });
     expect(commands.map((row) => row[0])).toEqual([
-      COMPOSER_OPEN, COMPOSER_FOCUS, COMPOSER_GET_ORDERED_SELECTED_IDS, SWITCH_TO_MODEL_SLUG, SWITCH_TO_MODEL, COMPOSER_FOCUS,
+      COMPOSER_OPEN, COMPOSER_FOCUS, COMPOSER_GET_ORDERED_SELECTED_IDS, SWITCH_TO_MODEL_SLUG, SWITCH_TO_MODEL, COMPOSER_FOCUS, COMPOSER_FOCUS,
     ]);
     expect(commands[3]?.[1]).toEqual(modelSlugArgs("grok-4.6", [{ id: "fast", value: "false" }]));
     expect(commands[4]?.slice(1)).toEqual(["grok-4.7", "composer"]);

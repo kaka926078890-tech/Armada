@@ -83,6 +83,19 @@ Armada 按 **面** 发版：扩展、桌面、iOS、Android 可以不同号。RE
 
 ---
 
+## 2026-12-15 — 扩展 0.4.106 · iOS TF 59 · Android 0.1.36 · 桌面 0.1.0
+
+### 修复
+
+- 新建对话只要带上 `context`，`fileSelections` 就一定是数组。Cursor 用 `partialState.context` 整份换掉默认 `Fm()`（里面本来有 `fileSelections: []`）。只带图片时这个字段被丢掉，之后 `composer.addfilestocomposer` 对它做 `[...D, ...T]` 且没有默认值，抛 `D is not iterable`。
+- 续聊文件只走这条命令。命令成功时自己写入文件芯片，不打开 `@` 菜单。然后聚焦 composer，回车一次。已经缺这个字段的旧对话不再改贴 `@路径`（那次回车只接受补全、不提交），直接拒绝 `FILE_SELECTIONS_MISSING`。
+
+### 操作员注意
+
+扩展装 **0.4.106**。同号 **0.4.105** 不会覆盖。中台须是含 `REQUIRED_EXTENSION_VERSION=0.4.106` 的包装 hub，覆盖安装后空闲 Reload。桌面仍是 **0.1.0**。iOS 仍是 TestFlight **59**。Android 仍是 **0.1.36**。这一轮不用升手机和中转。缺 `fileSelections` 的旧对话，带文件的续聊会拒绝；这版之后新开的对话可以续聊带文件。
+
+---
+
 ## 2026-12-08 — 扩展 0.4.105 · iOS TF 59 · Android 0.1.36 · 桌面 0.1.0
 
 ### 修复

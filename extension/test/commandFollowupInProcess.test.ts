@@ -42,8 +42,7 @@ describe("submitFollowupInProcess", () => {
     expect(commands.map((row) => row[0])).not.toContain(COMPOSER_FOCUS);
   });
 
-  test("2026-12-08 Mac: first file followup keeps going when addfilestocomposer throws M is not iterable", async () => {
-    const commands: unknown[][] = [];
+  test("does not submit when fileSelections is not an array", async () => {
     const submits: unknown[] = [];
     const file = {
       kind: "file" as const,
@@ -51,20 +50,15 @@ describe("submitFollowupInProcess", () => {
       relPath: ".armada/inbox/r-1c8dc052/随缘小店.txt",
     };
     const result = await submitFollowupInProcess({
-      executeCommand: async (command, ...args) => {
-        commands.push([command, ...args]);
-        if (command === COMPOSER_ADD_FILES) throw new TypeError("M is not iterable");
+      executeCommand: async (command) => {
+        if (command === COMPOSER_ADD_FILES) throw new TypeError("D is not iterable");
       },
       sleep: async () => {},
       uriFile: (path) => ({ fsPath: path }),
       submitOpenedComposer: async (input) => { submits.push(input); return { ok: true }; },
     }, { conversationId: "cid-9", prompt: "看文件", attachments: [file] });
-    expect(result).toEqual({ ok: true });
-    expect(submits).toEqual([{
-      conversationId: "cid-9",
-      prompt: "看文件\n@.armada/inbox/r-1c8dc052/随缘小店.txt",
-      attachments: [file],
-    }]);
+    expect(result).toEqual({ ok: false, reason: "FILE_SELECTIONS_MISSING" });
+    expect(submits).toEqual([]);
   });
 
   test("pins the model on the open composer before submitting", async () => {
