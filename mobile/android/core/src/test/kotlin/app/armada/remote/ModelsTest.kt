@@ -229,7 +229,7 @@ class ModelsTest {
     @Test
     fun keepListBodiesRetainsLocalFinalText() {
         val prior = listOf(run("completed", finalText = "FULL"))
-        val incoming = listOf(run("completed", finalText = null))
+        val incoming = listOf(run("completed", finalText = null).copy(hasFinalText = true))
         assertEquals("FULL", keepListBodies(incoming, prior).single().finalText)
     }
 
@@ -246,6 +246,25 @@ class ModelsTest {
         val prior = run("running", finalText = "上一折")
         val incoming = run("completed", finalText = "新正文")
         assertEquals("新正文", coalesceFinalText(incoming, prior).finalText)
+    }
+
+    @Test
+    fun coalesceFinalTextDoesNotGluePriorWhenTerminalDeniesBody() {
+        val prior = run("completed", finalText = "上一折").copy(hasFinalText = true)
+        val cleared = run("completed", finalText = null).copy(hasFinalText = false)
+        assertEquals(null, coalesceFinalText(cleared, prior).finalText)
+        val stripped = run("completed", finalText = null).copy(hasFinalText = true)
+        assertEquals("上一折", coalesceFinalText(stripped, prior).finalText)
+    }
+
+    @Test
+    fun detailBodyCatchupContinuesWhileEmptyOrChanging() {
+        assertTrue(detailBodyCatchupShouldContinue(0, null, null))
+        assertTrue(detailBodyCatchupShouldContinue(0, null, ""))
+        assertTrue(detailBodyCatchupShouldContinue(1, "", "新正文"))
+        assertFalse(detailBodyCatchupShouldContinue(2, "新正文", "新正文"))
+        assertTrue(detailBodyCatchupShouldContinue(2, "旧", "新"))
+        assertFalse(detailBodyCatchupShouldContinue(DETAIL_BODY_CATCHUP_DELAYS_MS.lastIndex, "", ""))
     }
 
     @Test

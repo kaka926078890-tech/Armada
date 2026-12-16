@@ -4,7 +4,7 @@ import { tmpdir } from "os";
 import { join } from "path";
 import { createServer, type HubServer } from "../src/index";
 import { Database } from "bun:sqlite";
-import { latestThoughtProgress, liveIdsForRelayReconcile, loadEventsForSnap, loadRelayConfig, phoneProgressText, RELAY_DUMP_LIMIT, RELAY_RECENT_TERMINAL_MS, recentTerminalIdsForRelayReconcile, runIdsForRelayDump, runToSnap } from "../src/relayClient";
+import { latestThoughtProgress, liveIdsForRelayReconcile, loadEventsForSnap, loadRelayConfig, phoneProgressText, RELAY_DUMP_LIMIT, RELAY_RECENT_TERMINAL_MS, recentTerminalIdsForRelayReconcile, runIdsForRelayDump, runToSnap, statusFirstRunSnap } from "../src/relayClient";
 import { createRelayServer, type RelayServer } from "../../relay/src/server";
 import { encodeWorkspaceId } from "../../relay/src/uri";
 import type { RunEvent } from "../web/src/types";
@@ -71,6 +71,19 @@ describe("runToSnap", () => {
     expect(snap.status).toBe("completed");
     expect(snap.finalText).toBe("全文正文");
     expect(snap.canRetry).toBe(false);
+  });
+
+  test("status-first snap clears finalText so phones see a body edge", () => {
+    const run = { id: "r-1", machine_id: "m-1", workspace_root: "/ws/a", prompt: "hi", status: "completed", created_at: 1 };
+    const full = runToSnap(run, [ev({
+      seq: 1, source: "transcript",
+      payload: JSON.stringify({ role: "assistant", message: { content: [{ type: "text", text: "上一折" }] } }),
+    })]);
+    expect(full.finalText).toBe("上一折");
+    const status = statusFirstRunSnap(full);
+    expect(status.status).toBe("completed");
+    expect(status.finalText).toBeNull();
+    expect(Object.prototype.hasOwnProperty.call(status, "finalText")).toBe(true);
   });
 
   test("completed with tool_use on the assistant row stays completed", () => {

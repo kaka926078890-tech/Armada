@@ -183,6 +183,12 @@ export function loadEventsForSnap(status: string): boolean {
   return (TERMINAL_STATUSES as readonly string[]).includes(status) || status === "unknown";
 }
 
+/** Status-first relay snap: move the column, clear body so phones see hasFinalText flip. */
+export function statusFirstRunSnap(snap: RunSnap): RunSnap {
+  const { finalText: _body, ...rest } = snap;
+  return { ...rest, finalText: null };
+}
+
 /** Matches relay GET /mobile/runs page size so a reconnect can fully replace the operator list. */
 export const RELAY_DUMP_LIMIT = 50;
 
@@ -375,8 +381,10 @@ export function startRelayClient(opts: {
   };
 
   /**
-   * `status` sends the column immediately and leaves finalText off the snap.
-   * Terminal cards then schedule a full snap; that scan must not sit in front of the phone.
+   * `status` sends the column immediately and clears finalText (explicit null).
+   * Omitting the field would keep the previous turn's body on relay, so hasFinalText
+   * stayed true and the phone never re-GETed the new reply. Terminal cards then
+   * schedule a full snap; that scan must not sit in front of the phone.
    */
   const pushRun = (runId: string, mode: "full" | "status" = "full") => {
     const row = opts.runs.get(runId);
@@ -385,8 +393,7 @@ export function startRelayClient(opts: {
     const needsBody = loadEventsForSnap(status);
     const progress = latestThoughtProgress(opts.db, row);
     if (mode === "status" && needsBody) {
-      const { finalText: _body, ...statusSnap } = runToSnap(row, [], progress);
-      send({ type: "snap.run", run: statusSnap });
+      send({ type: "snap.run", run: statusFirstRunSnap(runToSnap(row, [], progress)) });
       schedulePush(runId);
       return;
     }

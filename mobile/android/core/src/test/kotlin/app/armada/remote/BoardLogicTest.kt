@@ -115,7 +115,7 @@ class BoardLogicTest {
     @Test
     fun applyStreamRunFollowupKeepsBodyUntilNewFinalText() {
         val start = BoardLists(
-            listOf(run("r1", false).copy(status = "completed", finalText = "上一折")),
+            listOf(run("r1", false).copy(status = "completed", finalText = "上一折", hasFinalText = true)),
             emptyList(),
             emptySet(),
             emptySet(),
@@ -124,7 +124,16 @@ class BoardLogicTest {
         assertEquals("上一折", live.runs.single().finalText)
         assertEquals("running", live.runs.single().status)
         assertEquals("续聊", live.runs.single().prompt)
-        val done = applyStreamRun(live, run("r1", false).copy(status = "completed", finalText = "新正文"))
+        val cleared = applyStreamRun(
+            live,
+            run("r1", false).copy(status = "completed", finalText = null, hasFinalText = false, prompt = "续聊"),
+        )
+        assertEquals(null, cleared.runs.single().finalText)
+        assertFalse(cleared.runs.single().hasFinalText)
+        val done = applyStreamRun(
+            cleared,
+            run("r1", false).copy(status = "completed", finalText = "新正文", hasFinalText = true, prompt = "续聊"),
+        )
         assertEquals("新正文", done.runs.single().finalText)
     }
 

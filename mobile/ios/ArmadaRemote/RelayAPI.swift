@@ -507,10 +507,25 @@ func applyMarkAllRead(readAt: [String: Double], runs: [RunDTO], nowMs: Double, s
 
 /// SSE / 列表会省略 `finalText`；本地已有正文时不得冲掉。与 Android `coalesceFinalText` 对齐。
 func coalesceFinalText(_ incoming: RunDTO, prior: RunDTO?) -> RunDTO {
-    guard incoming.finalText == nil, let prev = prior?.finalText, !prev.isEmpty else { return incoming }
+    if let text = incoming.finalText, !text.isEmpty { return incoming }
+    guard let prev = prior?.finalText, !prev.isEmpty else { return incoming }
+    // 终态且明确无正文（status-first 清空 / GET 空）：不得把上一折粘回来。
+    if !incoming.isLive, incoming.hasFinalText == false { return incoming }
+    // 长连接 strip 正文但 hasFinalText=true，或仍在跑：保留本地已有正文。
     var next = incoming
     next.finalText = prev
     return next
+}
+
+/// 忙→闲后短窗补拉详情正文。SSE 不带正文，且续聊时 hasFinalText 可能一直为 true。
+let detailBodyCatchupDelaysMs: [UInt64] = [0, 200, 500, 1_000, 2_000]
+
+func detailBodyCatchupShouldContinue(attempt: Int, previousText: String?, latestText: String?) -> Bool {
+    if attempt + 1 >= detailBodyCatchupDelaysMs.count { return false }
+    let prev = (previousText ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+    let latest = (latestText ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+    if latest.isEmpty { return true }
+    return prev != latest
 }
 
 /// 中转每次 upsert 都刷新 `updatedAt`；内容没变时不得触发 `@Published`。与 Android `runContentEquals` 对齐。

@@ -1293,8 +1293,26 @@ fun RunDetailScreen(vm: SessionVm, state: UiState, runId: String, onBack: () -> 
         reloadRun()
         reloadThread()
     }
+    suspend fun refreshDetailBodyCatchup() {
+        var previous = run?.finalText
+        for ((attempt, delayMs) in DETAIL_BODY_CATCHUP_DELAYS_MS.withIndex()) {
+            if (delayMs > 0L) delay(delayMs)
+            reloadRun()
+            val latest = run?.finalText
+            if (!detailBodyCatchupShouldContinue(attempt, previous, latest)) {
+                reloadThread()
+                return
+            }
+            previous = latest
+        }
+        reloadThread()
+    }
     LaunchedEffect(runId) {
         reloadDetail()
+        val opened = run
+        if (opened != null && !opened.isLive && !opened.hasFinalText) {
+            refreshDetailBodyCatchup()
+        }
         while (true) {
             if (vm.state.value.streamHealthy) {
                 delay(1000)
@@ -1320,7 +1338,7 @@ fun RunDetailScreen(vm: SessionVm, state: UiState, runId: String, onBack: () -> 
         adopt(next)
         if (state.watchingId == runId) vm.markOpened(runId)
         if (detailShouldReload(local, next)) {
-            reloadDetail()
+            refreshDetailBodyCatchup()
         }
     }
     Scaffold(

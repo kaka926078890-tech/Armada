@@ -443,8 +443,24 @@ fun isFreeformAskOption(options: List<PendingAskOption>, picked: String?): Boole
 }
 
 fun coalesceFinalText(incoming: RunDto, prior: RunDto?): RunDto {
+    if (!incoming.finalText.isNullOrEmpty()) return incoming
     val prev = prior?.finalText
-    return if (incoming.finalText == null && !prev.isNullOrEmpty()) incoming.copy(finalText = prev) else incoming
+    if (prev.isNullOrEmpty()) return incoming
+    // 终态且明确无正文（status-first 清空 / GET 空）：不得把上一折粘回来。
+    if (!incoming.isLive && !incoming.hasFinalText) return incoming
+    // 长连接 strip 正文但 hasFinalText=true，或仍在跑：保留本地已有正文。
+    return incoming.copy(finalText = prev)
+}
+
+/** 忙→闲后短窗补拉详情正文。SSE 不带正文，且续聊时 hasFinalText 可能一直为 true。 */
+val DETAIL_BODY_CATCHUP_DELAYS_MS: LongArray = longArrayOf(0L, 200L, 500L, 1_000L, 2_000L)
+
+fun detailBodyCatchupShouldContinue(attempt: Int, previousText: String?, latestText: String?): Boolean {
+    if (attempt + 1 >= DETAIL_BODY_CATCHUP_DELAYS_MS.size) return false
+    val prev = previousText?.trim().orEmpty()
+    val latest = latestText?.trim().orEmpty()
+    if (latest.isEmpty()) return true
+    return prev != latest
 }
 
 /** 中转每次 upsert 都刷新 updatedAt；内容没变时不得当新快照，否则 App 整树重绘、输入法组合态被拆。 */

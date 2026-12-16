@@ -1781,6 +1781,7 @@ struct RunDetailView: View {
     @State private var processFolds: [ChatItemDTO] = []
     @State private var showBackToTop = false
     @State private var detailViewport: CGFloat = 0
+    @State private var bodyCatchupTask: Task<Void, Never>?
     @Environment(\.dismiss) private var dismiss
 
     private var slot: WorkspaceDTO? {
@@ -2007,6 +2008,9 @@ struct RunDetailView: View {
             session.watchingId = runId
             session.markOpened(runId)
             await reload()
+            if let r = run, !r.isLive, !r.reportsBody {
+                await refreshDetailBodyCatchup()
+            }
             while !Task.isCancelled {
                 if session.streamHealthy {
                     do { try await Task.sleep(nanoseconds: 1_000_000_000) } catch { break }
@@ -2031,10 +2035,13 @@ struct RunDetailView: View {
             run = coalesceFinalText(next, prior: local)
             if session.watchingId == runId { session.markOpened(runId) }
             if detailShouldReload(local: local, streamed: next) {
-                Task { await reload() }
+                bodyCatchupTask?.cancel()
+                bodyCatchupTask = Task { await refreshDetailBodyCatchup() }
             }
         }
         .onDisappear {
+            bodyCatchupTask?.cancel()
+            bodyCatchupTask = nil
             if session.watchingId == runId { session.watchingId = nil }
             session.clearUnreadHold(runId)
         }
@@ -2172,6 +2179,27 @@ struct RunDetailView: View {
 
     private func reload() async {
         await reloadRun()
+        await reloadThread()
+    }
+
+    /// 终态后短窗连拉几次 GET：等 status-first 清空后再落到本轮正文。
+    private func refreshDetailBodyCatchup() async {
+        var previous = run?.finalText
+        for (attempt, delayMs) in detailBodyCatchupDelaysMs.enumerated() {
+            if Task.isCancelled { return }
+            if delayMs > 0 {
+                try? await Task.sleep(nanoseconds: delayMs * 1_000_000)
+            }
+            if Task.isCancelled { return }
+            await reloadRun()
+            let latest = run?.finalText
+            if !detailBodyCatchupShouldContinue(attempt: attempt, previousText: previous, latestText: latest) {
+                await reloadThread()
+                return
+            }
+            previous = latest
+        }
+        await reloadThread()
     }
 }
 
