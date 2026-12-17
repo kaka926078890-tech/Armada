@@ -56,7 +56,7 @@ Armada 按 **面** 发版：扩展、桌面、iOS、Android 可以不同号。RE
 ### 修复
 
 - `r-6fcfec37`（Windows 续聊卡死运行中）：同拍协议 BSP 把 live 推走并 retire 了 openReq，idle stop 仍盖 openReq → `STOP_GEN_RETIRED`。`onStopEvent` 在 live 已见且非操作员 BSP 武装时按 live 收口（`STOP_STAMP_REPAIR`）；hub 启动 `reconcileRetiredIdleStops` 收已卡住的卡。uuid 清空 stop 优先盖 `liveGenerationId`；`shouldHoldStopBeforeTurnLived` 在 live 未 lived 时挡停（保护刚续聊）。不改 `decideStop` 出口表；sidecar `STOP_GEN_MISMATCH` 仍 ignore。中台 overlay 即可清这张卡，不必重装 Windows 扩展。
-- 中途 steer 空 `requestId` 后 Cursor 已 completed：`shouldHoldStopBeforeTurnLived` 在 openReq 空时认 hub live ∈ livedGens，不再永久 `idleBeforeStart`；终态壳上未 lived 的空句仍挡停（防一发送就结束）。契约 C10。
+- 中途 steer 空 `requestId`、Cursor 已 completed：收口看这一轮自己的 `turnDurationMs`，不再要求 live 先被记成 `generating`。Agents Window 整轮不写 `generating`，`livedGens` 会一直是空的，卡片就收不回去（`r-d5b5658f`）。没有自己回复的新用户仍挡在上一轮 completed 壳上。契约 C10。
 - Cursor 直接开跑、Armada 尚无卡：`composerAdopt`（门闩+扫候选人）与 `RunService.adoptFromCursorComposer`（落库）分开；feed 只编排。主对话 busy 且未绑才建 running 卡，子代理不建；同区有待绑派发本拍让路。不回扫历史。契约 C9。
 - 执行态一次做完：feed 单一 `reopenWhenDbBusy`（父∪子 `composerTreeBusy`）并武装 Cursor `chatGenerationUUID`；去掉早期 `reopenWhenComposerInFlight` 分叉。契约 C7/C8 覆盖直聊开跑→收口→通知键。无 live 时 retired stop 仍 apply。
 - 边缘态假转圈（`r-6aeaa533`「先复述」）：新用户落在上一轮 completed/none 壳上时，须本轮见过 generating 才允许 uuid 清空收口，避免同拍误发旧 gen 的 `stop:completed`。Mac feed 传入 `live_generation_id`；`decideStop` ignore 后解开 `stopped` 闩并用 hub live 重武装；`reopenWhenComposerInFlight` 成功同样解闩。`aborted`/`error` 不再被残留 Ask/plan 标志当成 in-flight。代停未发出时清 `cancelRequested`，避免随后 completed 记成 cancelled。`cursorFromEmitted` 从思考/工具/回复事件恢复 `livedGens`。

@@ -1246,17 +1246,12 @@ export function planComposerTick(
   else if (uuidCleared && snap.status === "aborted") next.abortSeen = true;
   // idle 且 Cursor 未握着则收口；Task 子仍 inFlight 则挡（loading 并集）。
   if (uuidCleared && !heldByCursor && !next.stopped && !childBusy) {
-    const owned = turnSlice(snap.bubbles, next.generationId);
-    const earlierHasBody = owned.owner > 0 && snap.bubbles.slice(0, owned.owner).some(bubbleIsBody);
-    const freshWork = owned.slice.some((b) => bubbleIsBody(b) && !bodyAlreadyEmitted(b, cursor));
-    const settled = settledOpenTurn(snap, next.generationId);
-    // Idle composer status belongs to the turn that already has bubbles.
-    // A newer user with no new body has not finished, so that status must not close it.
-    // A step that already recorded turnDurationMs is this turn's reply, even if that
-    // text was flushed on an earlier tick.
-    // 防 r-6aeaa533 误早停：新用户落在上一轮 completed 壳、本轮尚未 lived → 暂缓 stop。
-    // 中途 steer 常空 requestId：若仍只看 openReq，Cursor 已 completed 也会被永久挡住。
-    // 空 openReq 时改认 hub live ∈ livedGens（见 shouldHoldStopBeforeTurnLived）。
+    // 结算开着的这一轮（最后一条用户）。游标上的 generationId 常还是上一轮 requestId；
+    // 空 requestId 的插话会被切在那一刀外面，自己的 turnDurationMs 永远不算 settled。
+    // 没有自己的回复时，completed 仍是上一轮的壳，继续挡（不看 livedGens）。
+    const openOwned = turnSlice(snap.bubbles, openReq || null);
+    const freshWork = openOwned.slice.some((b) => bubbleIsBody(b) && !bodyAlreadyEmitted(b, cursor));
+    const settled = settledOpenTurn(snap, openReq || null);
     const idleBeforeStart = shouldHoldStopBeforeTurnLived({
       openReq,
       livedGens: next.livedGens,
@@ -1267,11 +1262,11 @@ export function planComposerTick(
       status: snap.status,
     });
     if (!idleBeforeStart) {
-      for (const b of owned.slice) flushText(b, next.generationId);
+      for (const b of openOwned.slice) flushText(b, liveGenerationId || next.generationId);
       // Cursor leaves composer status at "aborted" after a normal Windows turn.
       // A reply of this generation is completion. Aborted with no reply stays aborted.
       // hadText 只把 aborted 升为 completed，不吞 error。
-      const hadText = owned.slice.some((b) => b.type === 2 && !!b.text.trim() && !b.toolName && next.assistants.includes(b.id));
+      const hadText = openOwned.slice.some((b) => b.type === 2 && !!b.text.trim() && !b.toolName && next.assistants.includes(b.id));
       const stopStatus = turnError || snap.status === "error" ? "error"
         : hadText || doneStatus(snap.status) ? "completed"
         : snap.status === "aborted" ? "aborted"

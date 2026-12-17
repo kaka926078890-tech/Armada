@@ -305,6 +305,7 @@ idle 收口初版、删 `NO_ACTIVITY`/「已无活动」、通知去重、详情
 | 2026-12-14 | **一次做完**：feed 去掉双 reopen；`reopenWhenDbBusy` 统一武装 live（优先 Cursor uuid）；`composerTreeBusy`；契约 C7/C8（直聊 busy→idle→completed、reopen arm、操作员轮次键）；`decideStop` 无 live 时 retired 仍 apply。 |
 | 2026-12-14 | Cursor 主对话已开跑且未挂卡 → 自动收养：`composerAdopt.ts`（规则/扫库）与 `adoptFromCursorComposer`（落库）分离；feed 编排；子代理不建卡；不回扫历史；契约 C9。 |
 | 2026-12-14 | 中途 steer 空 requestId：`shouldHoldStopBeforeTurnLived` — 空 openReq 认 hub live ∈ livedGens 放行 stop；未 lived 仍挡误早停；契约 C10。 |
+| 2026-12-17 | 空 requestId 插话的收口改看这一轮自己的 settled step。`livedGens` 只在 `generating` 时写入，Agents Window 用不上，不能当放行条件。无自身回复的新用户仍不收。 |
 
 ---
 

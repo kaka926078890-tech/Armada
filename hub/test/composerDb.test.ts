@@ -1269,8 +1269,42 @@ describe("composer table plan", () => {
     });
   });
 
+  // r-d5b5658f：Agents Window 整轮 status 不是 generating，livedGens 为空。
+  // 中途插话没有 requestId，但这一轮自己的 /s:n 已有 turnDurationMs，Cursor 已 completed。
+  // 不得用游标上残留的上一轮 requestId 把这步切出结算，也不得再要求 live ∈ livedGens。
+  test("Agents Window steer with empty requestId stops on its own settled step without livedGens", () => {
+    const live = "0396b497-9af6-41a4-8c47-a4da045809c5";
+    const steer = "f3d236d0-4a70-4a4c-8077-ed1fce49ed95";
+    const prior = emptyCursor();
+    prior.users = ["u1", steer];
+    prior.generationId = live;
+    prior.armedGen = live;
+    prior.sawGeneration = true;
+    prior.livedGens = [];
+    prior.stopped = false;
+    const finalText = "密码最短长度已改为 8 位。";
+    const { events, cursor } = planComposerTick(snap({
+      cid: "79bbf475-9e32-4d82-8667-e07a87088fac",
+      status: "completed",
+      generationId: null,
+      lastGenerationId: live,
+      bubbles: [
+        bubble({ id: "u1", type: 1, text: "改管理员密码", requestId: live }),
+        bubble({ id: "u1/s:1", type: 2, text: "先改哈希", turnDurationMs: 10 }),
+        bubble({ id: steer, type: 1, text: "密码逻辑改一下，只需要8位就行", requestId: "" }),
+        bubble({ id: `${steer}/s:79`, type: 2, text: finalText, turnDurationMs: 278628 }),
+      ],
+    }), [], prior, live);
+    expect(events.some((e) => e.hook === "afterAgentResponse" && e.payload.text === finalText)).toBe(true);
+    expect(events.find((e) => e.hook === "stop")?.payload).toMatchObject({
+      status: "completed",
+      generation_id: live,
+    });
+    expect(cursor.stopped).toBe(true);
+  });
+
   // r-6aeaa533 中途插话：running 时 steer 用户气泡 requestId 为空，Cursor 已 completed。
-  // 旧 idleBeforeStart 只看 openReq → 永久挡停；须认 hub live ∈ livedGens。
+  // 这一轮自己的回复已经落上 turnDurationMs 就收口，不要求 live 先被记成 generating。
   test("mid-turn steer with empty requestId still stops when Cursor completed and live lived", () => {
     const live = "ed35fc6f-1111-1111-1111-111111111111";
     const prior = emptyCursor();
