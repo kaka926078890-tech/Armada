@@ -84,6 +84,18 @@ Armada 按 **面** 发版：扩展、桌面、iOS、Android 可以不同号。RE
 
 ---
 
+## 2026-12-18 — 扩展 0.4.107 · iOS TF 59 · Android 0.1.36 · 桌面 0.1.0
+
+### 修复
+
+- Windows 扩展重新打入 `planComposerTick`。中途插话没有 `requestId` 时，按这一轮自己已经写完的 `turnDurationMs` 收口，`stop` 使用中台 live 生成号。Agents Window 整轮不写 `generating` 时，卡片不再停在 loading（`r-d5b5658f`）。还没有自己回复的新用户仍不收口。
+
+### 操作员注意
+
+扩展装 **0.4.107**。同号 **0.4.106** 不会覆盖。中台须是含 `REQUIRED_EXTENSION_VERSION=0.4.107` 的包装 hub，覆盖安装后空闲 Reload。桌面仍是 **0.1.0**。iOS 仍是 TestFlight **59**。Android 仍是 **0.1.36**。这一轮不用升手机和中转。
+
+---
+
 ## 2026-12-15 — 扩展 0.4.106 · iOS TF 59 · Android 0.1.36 · 桌面 0.1.0
 
 ### 修复
