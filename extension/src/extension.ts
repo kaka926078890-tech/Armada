@@ -794,7 +794,7 @@ export function activate(context: vscode.ExtensionContext): void {
         if (opts?.workspaceRoot) watchWorkspaceTranscripts(opts.workspaceRoot);
         else if (roots[0]) watchWorkspaceTranscripts(roots[0]);
       }
-      const composerDb = cid ? await openWindowsComposerDb() : null;
+      const composerDb = cid && extensionReadsComposerDb(hubLocal) ? await openWindowsComposerDb() : null;
       const composerInFlight = (): boolean => {
         if (!composerDb || !cid) return false;
         return readComposerTurnInFlight(composerDb.db, cid);
@@ -1000,6 +1000,29 @@ export function activate(context: vscode.ExtensionContext): void {
     });
   };
 
+  const composerWatched = new Set<string>();
+  const watchComposerRuns = async (): Promise<void> => {
+    if (!extensionReadsComposerDb(hubLocal)) return;
+    for (const id of runs.boundRunIds()) tailer.detach(id);
+    runs.disposeSizeWatches();
+    const targets = hubRunsNeedingTranscriptFollow(machineId!, hubRows, {
+      windowId, openWorkspaces: workspaces(),
+    });
+    for (const t of targets) {
+      runs.setWorkspace(t.runId, t.workspaceRoot);
+      if (!runs.isBound(t.runId)) {
+        runs.markBound(t.runId, t.conversationId, t.prompt);
+        log(`adopt ${t.runId} cid=${t.conversationId}`);
+      }
+      if (composerWatched.has(t.runId)) continue;
+      const loaded = await loadCursor(t.runId);
+      if (!loaded) continue;
+      windowsFeed.watch(t.runId, t.conversationId, loaded.cursor, loaded.priorEvents);
+      if (t.liveGenerationId) runs.noteHubGeneration(t.runId, t.liveGenerationId);
+      composerWatched.add(t.runId);
+    }
+  };
+
   let windowsPoll = false;
   const spoolPoll = setInterval(() => {
     forwarder.poll();
@@ -1011,9 +1034,8 @@ export function activate(context: vscode.ExtensionContext): void {
         try {
           await ensurePlacement();
           if (!extensionReadsComposerDb(hubLocal)) return;
-          for (const id of runs.boundRunIds()) tailer.detach(id);
-          runs.disposeSizeWatches();
           await refreshHubRuns();
+          await watchComposerRuns();
           await windowsFeed.poll();
         } catch (e) {
           log(`composer poll failed: ${String(e)}`);
@@ -1112,27 +1134,19 @@ export function activate(context: vscode.ExtensionContext): void {
       const rows = await res.json() as unknown;
       if (!Array.isArray(rows)) return;
       rememberRuns(rows as HubRunRow[]);
+      if (extensionReadsComposerDb(hubLocal)) {
+        await watchComposerRuns();
+        return;
+      }
       const targets = hubRunsNeedingTranscriptFollow(machineId!, rows as HubRunRow[], {
         windowId, openWorkspaces: workspaces(),
       });
-      const readDb = extensionReadsComposerDb(hubLocal);
-      if (readDb) {
-        for (const id of runs.boundRunIds()) tailer.detach(id);
-        runs.disposeSizeWatches();
-      }
       for (const t of targets) {
         const alreadyBound = runs.isBound(t.runId);
         runs.setWorkspace(t.runId, t.workspaceRoot);
         if (!alreadyBound) {
           runs.markBound(t.runId, t.conversationId, t.prompt);
           log(`adopt ${t.runId} cid=${t.conversationId}`);
-        }
-        if (readDb) {
-          const loaded = await loadCursor(t.runId);
-          if (!loaded) continue;
-          windowsFeed.watch(t.runId, t.conversationId, loaded.cursor, loaded.priorEvents);
-          if (t.liveGenerationId) runs.noteHubGeneration(t.runId, t.liveGenerationId);
-          continue;
         }
         const dir = transcriptsDirForWorkspace(homedir(), t.workspaceRoot);
         const path = dir ? transcriptJsonlPath(dir, t.conversationId) : null;
