@@ -1,0 +1,33 @@
+---
+description: Mac and Windows share one decision path; no hard compatibility, black magic, or patch stacking
+alwaysApply: true
+---
+
+# 同一方案，禁止硬兼容
+
+Mac 与 Windows 的操作员可见行为走同一套决策。差异只允许是「数据在哪台机器上」。禁止为另一边再写一套判断，也禁止用硬兼容、黑魔法、小修小补把两边凑成看起来一样。
+
+已有的系统事实写在 `armada-os-invariants`（Windows 不装 hooks、bind 来源、锁）。新行为不得再加一列特判。
+
+## 必须
+
+- 先找到 Mac 已经在调用的函数。Windows 调用这些函数，不复制一份改过的逻辑。
+- 读库位置可以不同。Mac 中台读本机 `state.vscdb`。Windows 扩展读本机库，再把同一组参数交给同一函数。
+- 新入口只转发已有写操作。入口里不再判断忙闲、不改 generation、不发明第二种收口。
+
+## 禁止
+
+```text
+❌ Windows 专用的 reopen / adopt / stop 状态机
+❌ 用 beforeSubmitPrompt、超时、忽略 generation、空游标重放，凑出和 Mac 一样的卡片
+❌ 把只看状态的函数整个换掉，丢掉机器、对话号、工作区、窗口这些已有闸
+❌ 再加一个 if (win32)、再加一个出口码、再加一层兜底
+❌ 一个入口兼任两条路，让调用方分不清该走哪一个已有函数
+```
+
+```text
+✅ 扩展按 composerDbFeed.tickBody 的顺序调用 cursorFromEmitted、seedCursor、composerFeedWatches、composerTreeBusy、unlatchForStopResend、planComposerTick
+✅ 终态且父或子正在忙：只转发 reopenWhenDbBusy({ busyConfirmed: true, preferredGen })
+✅ 未挂卡的主对话：本机 listAdoptCandidates，只转发 adoptFromCursorComposer
+✅ 按创建时间新绑上的派发仍用空游标，发出第一条 beforeSubmitPrompt
+```
