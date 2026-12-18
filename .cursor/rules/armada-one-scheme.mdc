@@ -13,7 +13,8 @@ alwaysApply: true
 
 - 中台本机：中台进程读本机 `state.vscdb`，走 `composerDbFeed`。`usesComposerDb` 只在 `machineId === pickLocalMachineId` 时为真。
 - 其余受控端：扩展读本机库，再把同一组参数交给同一函数。包括 Windows，也包括中台不在其上的 Mac。
-- 中台本机不要再让扩展读第二遍。远程机器的 hook / jsonl 不得再平行报同一轮。
+- 中台本机不要再让扩展读第二遍。还不知道是不是中台本机时，扩展也不读。
+- 扩展开始读库之后，hook、jsonl、transcript 的 size watch 和磁盘合成 stop 都停。不得再平行报同一轮。
 
 ## 必须
 

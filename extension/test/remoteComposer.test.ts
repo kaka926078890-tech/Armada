@@ -3,18 +3,15 @@ import { composerCursorEvents, extensionReadsComposerDb } from "../src/remoteCom
 
 describe("extensionReadsComposerDb", () => {
   test("hub host never reads again", () => {
-    expect(extensionReadsComposerDb(true, "win32")).toBe(false);
-    expect(extensionReadsComposerDb(true, "darwin")).toBe(false);
+    expect(extensionReadsComposerDb(true)).toBe(false);
   });
 
   test("every other controlled machine reads", () => {
-    expect(extensionReadsComposerDb(false, "win32")).toBe(true);
-    expect(extensionReadsComposerDb(false, "darwin")).toBe(true);
+    expect(extensionReadsComposerDb(false)).toBe(true);
   });
 
-  test("until placement is known, only Windows reads", () => {
-    expect(extensionReadsComposerDb(null, "win32")).toBe(true);
-    expect(extensionReadsComposerDb(null, "darwin")).toBe(false);
+  test("until placement is known, nobody reads", () => {
+    expect(extensionReadsComposerDb(null)).toBe(false);
   });
 });
 

@@ -1,14 +1,8 @@
 import { cursorFromEmitted, type ComposerCursor } from "../../hub/src/composerDb";
 
-/**
- * 中台本机由中台进程读库。其余受控端由扩展读。
- * 还不知道是不是中台本机时，只有 Windows 先读：它没有可用的 jsonl 用户行。
- * Mac 在确认前仍走 hook / jsonl，确认不是中台本机后再切过来。
- */
-export function extensionReadsComposerDb(hubLocal: boolean | null, platform = process.platform): boolean {
-  if (hubLocal === true) return false;
-  if (hubLocal === false) return true;
-  return platform === "win32";
+/** 只有确认这台机器不是中台本机时，扩展才读库。未知和中台本机都不读。 */
+export function extensionReadsComposerDb(hubLocal: boolean | null): boolean {
+  return hubLocal === false;
 }
 
 type EventRow = {

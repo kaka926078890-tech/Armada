@@ -195,6 +195,7 @@ export function activate(context: vscode.ExtensionContext): void {
   };
 
   const maybeCompleteFromDisk = (runId: string): void => {
+    if (extensionReadsComposerDb(hubLocal)) return;
     if (!followupStopGuard.shouldEmitStop(runId)) return;
     const path = runs.transcriptPathOf(runId);
     if (!path) return;
@@ -208,9 +209,11 @@ export function activate(context: vscode.ExtensionContext): void {
   const watchKey = (runId: string, path: string) => `${runId}\0${path}`;
 
   const ensureSizeWatch = (runId: string, path: string): void => {
+    if (extensionReadsComposerDb(hubLocal)) return;
     const k = watchKey(runId, path);
     if (runs.hasSizeWatch(k)) return;
     runs.addSizeWatch(k, watchFileSize(path, () => {
+      if (extensionReadsComposerDb(hubLocal)) return;
       attachSubagentTails(runId, runs.transcriptPathOf(runId));
       tailer.poll(runId);
       maybeCompleteFromDisk(runId);
@@ -1009,6 +1012,7 @@ export function activate(context: vscode.ExtensionContext): void {
           await ensurePlacement();
           if (!extensionReadsComposerDb(hubLocal)) return;
           for (const id of runs.boundRunIds()) tailer.detach(id);
+          runs.disposeSizeWatches();
           await refreshHubRuns();
           await windowsFeed.poll();
         } catch (e) {
@@ -1023,6 +1027,7 @@ export function activate(context: vscode.ExtensionContext): void {
     }
   }, 1000);
   const transcriptPoll = setInterval(() => {
+    if (extensionReadsComposerDb(hubLocal)) return;
     tryBindFromTranscripts();
     for (const id of runs.boundRuns.keys()) {
       followBoundTranscripts(id);
@@ -1113,6 +1118,7 @@ export function activate(context: vscode.ExtensionContext): void {
       const readDb = extensionReadsComposerDb(hubLocal);
       if (readDb) {
         for (const id of runs.boundRunIds()) tailer.detach(id);
+        runs.disposeSizeWatches();
       }
       for (const t of targets) {
         const alreadyBound = runs.isBound(t.runId);
