@@ -33,6 +33,7 @@ alwaysApply: true
 
 ```text
 ✅ 受控端扩展按 tickBody 的顺序调用 cursorFromEmitted、seedCursor、composerFeedWatches、composerTreeBusy、unlatchForStopResend、planComposerTick
+✅ planComposerTick 的 live 用中台这一轮的 live_generation_id，与 tickBody 传入的 run.live_generation_id 相同。不用扩展本地另记的、中台已退役的 requestId
 ✅ 终态且父或子正在忙：只转发 reopenWhenDbBusy({ busyConfirmed: true, preferredGen })
 ✅ 未挂卡的主对话：本机 listAdoptCandidates，只转发 adoptFromCursorComposer
 ✅ 按创建时间新绑上的派发仍用空游标，发出第一条 beforeSubmitPrompt

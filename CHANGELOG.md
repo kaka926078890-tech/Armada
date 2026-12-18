@@ -84,6 +84,16 @@ Armada 按 **面** 发版：扩展、桌面、iOS、Android 可以不同号。RE
 
 ---
 
+## 2026-12-18 — 扩展 0.4.109 · iOS TF 59 · Android 0.1.36 · 桌面 0.1.0
+
+### 修复
+
+- 非中台受控端读库收口时，`stop` 盖中台这一轮的 `live_generation_id`。本地把已退役的 Cursor requestId 记成 live 后，中台会以 `STOP_GEN_RETIRED` 丢掉这次收口，卡片停在运行中（`r-f98a51ac`）。
+
+### 操作员注意
+
+扩展装 **0.4.109**。同号 **0.4.108** 不会覆盖。中台须是含 `REQUIRED_EXTENSION_VERSION=0.4.109` 的包装 hub。桌面仍是 **0.1.0**。iOS 仍是 TestFlight **59**。Android 仍是 **0.1.36**。
+
 ## 2026-12-18 — 扩展 0.4.108 · iOS TF 59 · Android 0.1.36 · 桌面 0.1.0
 
 ### 修复

@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
-import { cursorFromEmitted } from "../../hub/src/composerDb";
+import { cursorFromEmitted, emptyCursor } from "../../hub/src/composerDb";
 import { createWindowsComposerFeed } from "../src/windowsComposerFeed";
 
 const cid = "251e2de9-fef2-4ef9-aadd-663258b24116";
@@ -106,6 +106,57 @@ describe("windows composer feed", () => {
     }]), 1);
     await feed.poll();
     expect(reopened).toEqual([gen]);
+    sqlite.close();
+  });
+
+  test("idle stop uses the hub live generation, not a retired request id", async () => {
+    const hubLive = "163fe013-2b74-4c50-b038-16a4ce681443";
+    const retired = "2cf567a9-2d6b-4577-9ba5-65ebff00fa87";
+    const sqlite = db();
+    sqlite.query("UPDATE cursorDiskKV SET value=?1 WHERE key=?2").run(JSON.stringify({
+      status: "completed",
+      chatGenerationUUID: null,
+      fullConversationHeadersOnly: [
+        { bubbleId: "u-open" },
+        { bubbleId: "a1" },
+        { bubbleId: "u-live" },
+      ],
+      subagentComposerIds: [],
+    }), `composerData:${cid}`);
+    const put = (id: string, bubble: Record<string, unknown>) => {
+      sqlite.query("INSERT INTO cursorDiskKV (key, value) VALUES (?1,?2)").run(
+        `bubbleId:${cid}:${id}`, JSON.stringify(bubble),
+      );
+    };
+    put("u-open", { type: 1, text: "这个问题得处理一下", requestId: retired });
+    put("a1", { type: 2, text: "done", turnDurationMs: 10 });
+    put("u-live", {
+      type: 1,
+      text: "<timestamp>t</timestamp>\n<system_notification>task done</system_notification>\n<user_query>Briefly inform the user about the task result and perform any follow-up actions (if needed).</user_query>",
+      requestId: hubLive,
+    });
+    const prior = emptyCursor();
+    prior.users = ["u-open", "u-live"];
+    prior.assistants = ["a1"];
+    prior.assistantText = { a1: "done" };
+    prior.generationId = hubLive;
+    prior.armedGen = retired;
+    prior.sawGeneration = true;
+    prior.livedGens = [retired, hubLive];
+    const stops: Record<string, unknown>[] = [];
+    const feed = createWindowsComposerFeed({
+      enabled: true,
+      open: async () => ({ db: sqlite, close: () => {} }),
+      onBind: () => {},
+      onEvent: (_runId, ev) => {
+        if (ev.hook === "stop") stops.push(ev.payload);
+      },
+      liveGenerationId: () => hubLive,
+      runState: () => ({ status: "running", endReason: null }),
+    });
+    feed.watch("r-1", cid, prior, 1);
+    await feed.poll();
+    expect(stops[0]).toMatchObject({ status: "completed", generation_id: hubLive });
     sqlite.close();
   });
 });

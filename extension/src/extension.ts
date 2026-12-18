@@ -346,11 +346,17 @@ export function activate(context: vscode.ExtensionContext): void {
   };
 
   let hubRows: HubRunRow[] = [];
+  // r-f98a51ac：本地 noteOwnerBsp 会把已退役的 Cursor requestId 记成 live，
+  // 随后 stop 被 hub 以 STOP_GEN_RETIRED 丢掉，卡片停在运行中。
+  // 与中台 feed 一样，stop 盖的是本轮 hub live_generation_id。
+  const hubLive = new Map<string, string | null>();
   const rememberRuns = (rows: HubRunRow[]) => {
     hubRows = rows;
     for (const r of rows) {
       if (r.machine_id !== machineId) continue;
       runStatus.set(r.id, { status: r.status, endReason: r.end_reason ?? null });
+      const live = typeof r.live_generation_id === "string" ? r.live_generation_id.trim() : "";
+      hubLive.set(r.id, live || null);
     }
   };
   const ensurePlacement = async (): Promise<void> => {
@@ -410,7 +416,7 @@ export function activate(context: vscode.ExtensionContext): void {
         promptMatch: true,
       }, "composer-db");
     },
-    liveGenerationId: (runId) => runs.liveGenerationOf(runId),
+      liveGenerationId: (runId) => (hubLive.has(runId) ? hubLive.get(runId)! : runs.liveGenerationOf(runId)),
     runState: (runId) => runStatus.get(runId) ?? null,
     reopenBusy: async (runId, generationId) => {
       const res = await hubFetch(`/api/runs/${encodeURIComponent(runId)}/reopen-db-busy`, {
