@@ -1,47 +1,66 @@
 import { existsSync } from "fs";
 import { homedir } from "os";
+import { listAdoptCandidates, type AdoptCandidate } from "../../hub/src/composerAdopt";
 import {
-  emptyCursor, matchComposerByCreatedAt, planComposerTick, readComposerView, readHeaderCandidates,
+  composerTreeBusy, emptyCursor, matchComposerByCreatedAt, planComposerTick, readComposerView,
+  readHeaderCandidates, seedCursor, unlatchForStopResend,
   type ComposerCursor, type DbEvent,
 } from "../../hub/src/composerDb";
 import { cursorStateDbPath } from "./askStore";
-import type { PendingRun } from "./binding";
 
 type Kv = {
   query(sql: string): { all(...args: unknown[]): unknown[]; get(...args: unknown[]): unknown };
 };
 
+const TERMINAL = new Set(["completed", "error", "aborted", "cancelled", "unknown"]);
+
 export function createWindowsComposerFeed(opts: {
-  enabled: boolean;
+  enabled: boolean | (() => boolean);
   open: () => Promise<{ db: Kv; close: () => void } | null>;
-  onBind: (run: PendingRun, conversationId: string) => void;
+  onBind: (run: { runId: string; workspaceRoot: string; prompt: string; dispatchedAt: number; anchorAt?: number }, conversationId: string) => void;
   onEvent: (runId: string, event: DbEvent) => void;
   /** Hub-issued generation for this run. A steer with no requestId stops on it. */
   liveGenerationId?: (runId: string) => string | null | undefined;
+  runState?: (runId: string) => { status: string; endReason?: string | null } | null;
+  /** 终态且本机父或子正在忙。返回中台武装后的 live 生成号。 */
+  reopenBusy?: (runId: string, generationId: string | null) => Promise<string | null>;
+  adoptContext?: () => {
+    openWorkspaces: readonly string[];
+    boundCids: ReadonlySet<string>;
+    pendingWorkspaces: readonly string[];
+  };
+  onAdopt?: (candidate: AdoptCandidate) => Promise<{ runId: string; liveGenerationId?: string | null } | null>;
 }) {
-  const pending = new Map<string, PendingRun>();
+  const pending = new Map<string, { runId: string; workspaceRoot: string; prompt: string; dispatchedAt: number; anchorAt?: number | null }>();
   const cidByRun = new Map<string, string>();
   const cursors = new Map<string, ComposerCursor>();
+  const eventCounts = new Map<string, number>();
+  const enabled = () => typeof opts.enabled === "function" ? opts.enabled() : opts.enabled;
 
   return {
-    note(run: PendingRun) {
-      if (!opts.enabled || run.anchorAt == null) return;
+    note(run: { runId: string; workspaceRoot: string; prompt: string; dispatchedAt: number; anchorAt?: number }) {
+      if (run.anchorAt == null) return;
       pending.set(run.runId, run);
     },
-    /** Reload already knows the composer. Keep polling that cid; do not reset a live cursor. */
-    watch(runId: string, conversationId: string) {
-      if (!opts.enabled || !conversationId) return;
+    /**
+     * 挂上已知对话。已有游标时不覆盖。
+     * restored 来自已有事件。不传则留给 poll：有历史事件数就 seedCursor，没有就空游标。
+     */
+    watch(runId: string, conversationId: string, restored?: ComposerCursor, priorEvents?: number) {
+      if (!enabled() || !conversationId) return;
       if (cidByRun.get(runId) === conversationId && cursors.has(runId)) return;
       cidByRun.set(runId, conversationId);
-      cursors.set(runId, emptyCursor());
+      if (typeof priorEvents === "number") eventCounts.set(runId, priorEvents);
+      if (restored) cursors.set(runId, restored);
     },
     forget(runId: string) {
       pending.delete(runId);
       cidByRun.delete(runId);
       cursors.delete(runId);
+      eventCounts.delete(runId);
     },
     async poll() {
-      if (!opts.enabled || (pending.size === 0 && cidByRun.size === 0)) return;
+      if (!enabled() || (pending.size === 0 && cidByRun.size === 0 && !opts.adoptContext)) return;
       const opened = await opts.open();
       if (!opened) return;
       try {
@@ -62,6 +81,15 @@ export function createWindowsComposerFeed(opts: {
             opts.onBind(run, cid);
           }
         }
+        if (opts.adoptContext && opts.onAdopt) {
+          const ctx = opts.adoptContext();
+          for (const candidate of listAdoptCandidates(opened.db, ctx)) {
+            const adopted = await opts.onAdopt(candidate);
+            if (!adopted || cidByRun.has(adopted.runId)) continue;
+            cidByRun.set(adopted.runId, candidate.conversationId);
+            bound.add(candidate.conversationId);
+          }
+        }
         for (const [runId, cid] of cidByRun) {
           const view = readComposerView(opened.db, cid);
           if (!view) continue;
@@ -70,12 +98,24 @@ export function createWindowsComposerFeed(opts: {
             const child = readComposerView(opened.db, id);
             if (child) children.push(child);
           }
-          const planned = planComposerTick(
-            view,
-            children,
-            cursors.get(runId) ?? emptyCursor(),
-            opts.liveGenerationId?.(runId),
-          );
+          let cur = cursors.get(runId);
+          if (!cur) cur = seedCursor(view, children, eventCounts.get(runId) ?? 0);
+          const state = opts.runState?.(runId) ?? null;
+          if (state?.status === "running" && cur.stopped) {
+            cur = { ...cur, stopped: false, stopResendCount: 0 };
+          }
+          let live = opts.liveGenerationId?.(runId) ?? null;
+          const terminal = !!state
+            && state.endReason !== "OPERATOR_CLOSED"
+            && TERMINAL.has(state.status);
+          if (terminal && composerTreeBusy(view, children) && opts.reopenBusy) {
+            const reopened = await opts.reopenBusy(runId, view.generationId);
+            if (reopened) {
+              live = reopened;
+              if (cur.stopped) cur = unlatchForStopResend(cur, reopened).cursor;
+            }
+          }
+          const planned = planComposerTick(view, children, cur, live);
           cursors.set(runId, planned.cursor);
           for (const ev of planned.events) opts.onEvent(runId, ev);
         }

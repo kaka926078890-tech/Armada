@@ -148,7 +148,7 @@ export function pickLocalMachineId(
   return hits.length === 1 ? hits[0]!.id : null;
 }
 
-/** Hub host reads Cursor's composer table. Remote machines stay on hooks and jsonl. */
+/** Hub host reads its own composer table. Every other machine's extension reads locally and reports source=db. */
 export function usesComposerDb(machineId: string, localId: string | null): boolean {
   return localId != null && machineId === localId;
 }

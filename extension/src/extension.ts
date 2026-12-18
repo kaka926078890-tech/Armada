@@ -41,7 +41,8 @@ import { waitForFollowupStart, FOLLOWUP_START_TIMEOUT_MS, followupTurnStarted } 
 import { normalizePrompt } from "./promptNormalize";
 import { TranscriptDirWatcher, debounceLeading, watchTranscriptDir, watchFileSize, TRANSCRIPT_WATCHDOG_MS, TRANSCRIPT_WATCH_DEBOUNCE_MS } from "./transcriptWatch";
 import { createExtSeq } from "./extSeq";
-import { hubRunsNeedingTranscriptFollow, shouldArmFollowupStopOnAdopt } from "./adoptRuns";
+import { hubRunsNeedingTranscriptFollow, shouldArmFollowupStopOnAdopt, type HubRunRow } from "./adoptRuns";
+import { cursorFromRunEvents, extensionReadsComposerDb } from "./remoteComposer";
 import { RunTracker } from "./runTracker";
 import { synthesizedStopPayload } from "./generationStamp";
 import { parseAskInspect, askPollMany, askQuestionsKey, coalesceAskInspect, isAskUnknown, ASK_MISS_LIMIT } from "./askDetect";
@@ -90,6 +91,8 @@ export function activate(context: vscode.ExtensionContext): void {
     machineId = `m-${randomUUID()}`;
     void context.globalState.update("armada.machineId", machineId);
   }
+  let hubLocal: boolean | null = null;
+  const runStatus = new Map<string, { status: string; endReason: string | null }>();
   const windowId = vscode.env.sessionId;
   const workspaces = () => (vscode.workspace.workspaceFolders ?? []).map((f) => f.uri.fsPath);
 
@@ -223,11 +226,13 @@ export function activate(context: vscode.ExtensionContext): void {
   };
 
   const followBoundTranscripts = (runId: string): void => {
+    if (extensionReadsComposerDb(hubLocal)) return;
     attachSubagentTails(runId, runs.transcriptPathOf(runId));
     tailer.poll(runId);
   };
 
   const attachMissingTranscripts = (): void => {
+    if (extensionReadsComposerDb(hubLocal)) return;
     if (process.platform === "win32") return;
     for (const [runId, owner] of runs.boundRuns) {
       const root = runs.workspaceOf(runId);
@@ -266,7 +271,7 @@ export function activate(context: vscode.ExtensionContext): void {
     }
     core.enqueue({ type: "run.bound", runId: match.run.runId, conversationId: match.conversationId, transcriptPath: path, promptMatch: match.promptMatch });
     log(`run.bound ${match.run.runId} cid=${match.conversationId} via=${via}`);
-    if (process.platform === "win32") {
+    if (extensionReadsComposerDb(hubLocal)) {
       windowsFeed.watch(match.run.runId, match.conversationId);
       return;
     }
@@ -287,6 +292,7 @@ export function activate(context: vscode.ExtensionContext): void {
 
   const tryBindFromTranscripts = (): void => {
     // Windows binds from state.vscdb. A second jsonl with the same prompt is BIND_AMBIGUOUS.
+    if (extensionReadsComposerDb(hubLocal)) return;
     if (process.platform === "win32") return;
     if (pendingRuns.length === 0) return;
     const boundCids = runs.boundConversationIds();
@@ -336,8 +342,62 @@ export function activate(context: vscode.ExtensionContext): void {
     }
   };
 
+  let hubRows: HubRunRow[] = [];
+  const rememberRuns = (rows: HubRunRow[]) => {
+    hubRows = rows;
+    for (const r of rows) {
+      if (r.machine_id !== machineId) continue;
+      runStatus.set(r.id, { status: r.status, endReason: r.end_reason ?? null });
+    }
+  };
+  const ensurePlacement = async (): Promise<void> => {
+    if (hubLocal !== null) return;
+    try {
+      const res = await fetch(`http://${config.hubUrl}/api/machines`, {
+        headers: { authorization: `Bearer ${config.token}` },
+      });
+      if (!res.ok) return;
+      const rows = await res.json() as { id?: string; local?: boolean }[];
+      if (!Array.isArray(rows)) return;
+      const me = rows.find((r) => r.id === machineId);
+      if (me && typeof me.local === "boolean") {
+        hubLocal = me.local;
+        log(`composer db ${hubLocal ? "hub-local" : "extension"}`);
+      }
+    } catch { /* next poll */ }
+  };
+  const refreshHubRuns = async (): Promise<void> => {
+    const res = await fetch(`http://${config.hubUrl}/api/runs?machineId=${encodeURIComponent(machineId!)}`, {
+      headers: { authorization: `Bearer ${config.token}` },
+    });
+    if (!res.ok) return;
+    const rows = await res.json() as unknown;
+    if (Array.isArray(rows)) rememberRuns(rows as HubRunRow[]);
+  };
+  const loadCursor = async (runId: string) => {
+    const all: { seq?: number; source?: string; hook_event_name?: string | null; payload?: unknown }[] = [];
+    let after = 0;
+    for (let i = 0; i < 50; i++) {
+      const res = await fetch(`http://${config.hubUrl}/api/runs/${encodeURIComponent(runId)}/events?afterSeq=${after}&limit=2000`, {
+        headers: { authorization: `Bearer ${config.token}` },
+      });
+      if (!res.ok) return null;
+      const page = await res.json() as { seq?: number; source?: string; hook_event_name?: string | null; payload?: unknown }[];
+      if (!Array.isArray(page) || page.length === 0) break;
+      all.push(...page);
+      const seq = Number(page[page.length - 1]?.seq);
+      if (!Number.isFinite(seq) || page.length < 2000 || seq <= after) break;
+      after = seq;
+    }
+    return { cursor: cursorFromRunEvents(all), priorEvents: all.length };
+  };
+  const hubFetch = (path: string, init?: RequestInit) => fetch(`http://${config.hubUrl}${path}`, {
+    ...init,
+    headers: { authorization: `Bearer ${config.token}`, "content-type": "application/json", ...(init?.headers ?? {}) },
+  });
+
   const windowsFeed = createWindowsComposerFeed({
-    enabled: process.platform === "win32",
+    enabled: () => extensionReadsComposerDb(hubLocal),
     open: () => openWindowsComposerDb(),
     onBind: (run, conversationId) => {
       applyBinding({
@@ -348,6 +408,54 @@ export function activate(context: vscode.ExtensionContext): void {
       }, "composer-db");
     },
     liveGenerationId: (runId) => runs.liveGenerationOf(runId),
+    runState: (runId) => runStatus.get(runId) ?? null,
+    reopenBusy: async (runId, generationId) => {
+      const res = await hubFetch(`/api/runs/${encodeURIComponent(runId)}/reopen-db-busy`, {
+        method: "POST",
+        body: JSON.stringify({ generationId }),
+      });
+      if (!res.ok) return null;
+      const body = await res.json() as { reopened?: boolean; run?: { live_generation_id?: string | null } };
+      if (!body.reopened) return null;
+      const live = typeof body.run?.live_generation_id === "string" ? body.run.live_generation_id : null;
+      if (live) runs.noteHubGeneration(runId, live);
+      runs.reopen(runId);
+      runStatus.set(runId, { status: "running", endReason: null });
+      return live;
+    },
+    adoptContext: () => {
+      const bound = new Set(runs.boundConversationIds());
+      const pendingWorkspaces: string[] = [];
+      for (const r of hubRows) {
+        if (r.machine_id !== machineId) continue;
+        if (r.conversation_id) bound.add(r.conversation_id);
+        else if (r.status === "dispatched" || r.status === "binding" || r.end_reason === "BIND_TIMEOUT") {
+          if (r.workspace_root) pendingWorkspaces.push(r.workspace_root);
+        }
+      }
+      return { openWorkspaces: workspaces(), boundCids: bound, pendingWorkspaces };
+    },
+    onAdopt: async (candidate) => {
+      const res = await hubFetch("/api/runs/adopt-cursor", {
+        method: "POST",
+        body: JSON.stringify({
+          machineId,
+          workspaceRoot: candidate.workspaceRoot,
+          conversationId: candidate.conversationId,
+          prompt: candidate.prompt,
+          generationId: candidate.generationId,
+        }),
+      });
+      if (!res.ok) return null;
+      const body = await res.json() as { run?: { id?: string; status?: string; end_reason?: string | null; live_generation_id?: string | null } };
+      const run = body.run;
+      if (!run?.id) return null;
+      runs.markBound(run.id, candidate.conversationId, candidate.prompt);
+      runs.setWorkspace(run.id, candidate.workspaceRoot);
+      if (run.live_generation_id) runs.noteHubGeneration(run.id, run.live_generation_id);
+      runStatus.set(run.id, { status: run.status ?? "running", endReason: run.end_reason ?? null });
+      return { runId: run.id, liveGenerationId: run.live_generation_id ?? null };
+    },
     onEvent: (runId, ev) => {
       if (ev.hook === "beforeSubmitPrompt") runs.markFollowupStarted(runId);
       // Composer rows do not pass the hook spool. Without this, the stamp stays
@@ -779,6 +887,7 @@ export function activate(context: vscode.ExtensionContext): void {
       || !!matchHookToPending(pendingRuns, { hook: ev.hook, ts: ev.ts, raw: ev.raw })
       || !!runs.runIdForHook(ev.raw?.conversation_id as string | undefined),
     send: (ev) => {
+      if (extensionReadsComposerDb(hubLocal)) return;
       // 绑定判定优先于转发
       const match = matchHookToPending(pendingRuns, { hook: ev.hook, ts: ev.ts, raw: ev.raw });
       if (isAmbiguousMatch(match)) {
@@ -891,12 +1000,27 @@ export function activate(context: vscode.ExtensionContext): void {
   let windowsPoll = false;
   const spoolPoll = setInterval(() => {
     forwarder.poll();
+    if (extensionReadsComposerDb(hubLocal)) forwarder.ack(Number.MAX_SAFE_INTEGER);
     tryBindFromTranscripts();
     if (!windowsPoll) {
       windowsPoll = true;
-      void windowsFeed.poll().finally(() => { windowsPoll = false; });
+      void (async () => {
+        try {
+          await ensurePlacement();
+          if (!extensionReadsComposerDb(hubLocal)) return;
+          for (const id of runs.boundRunIds()) tailer.detach(id);
+          await refreshHubRuns();
+          await windowsFeed.poll();
+        } catch (e) {
+          log(`composer poll failed: ${String(e)}`);
+        } finally {
+          windowsPoll = false;
+        }
+      })();
     }
-    for (const run of pendingRuns) watchWorkspaceTranscripts(run.workspaceRoot);
+    if (!extensionReadsComposerDb(hubLocal)) {
+      for (const run of pendingRuns) watchWorkspaceTranscripts(run.workspaceRoot);
+    }
   }, 1000);
   const transcriptPoll = setInterval(() => {
     tryBindFromTranscripts();
@@ -975,15 +1099,21 @@ export function activate(context: vscode.ExtensionContext): void {
 
   const adoptFromHub = async (): Promise<void> => {
     try {
+      await ensurePlacement();
       const res = await fetch(`http://${config.hubUrl}/api/runs`, {
         headers: { authorization: `Bearer ${config.token}` },
       });
       if (!res.ok) { log(`adopt runs http ${res.status}`); return; }
       const rows = await res.json() as unknown;
       if (!Array.isArray(rows)) return;
-      const targets = hubRunsNeedingTranscriptFollow(machineId!, rows, {
+      rememberRuns(rows as HubRunRow[]);
+      const targets = hubRunsNeedingTranscriptFollow(machineId!, rows as HubRunRow[], {
         windowId, openWorkspaces: workspaces(),
       });
+      const readDb = extensionReadsComposerDb(hubLocal);
+      if (readDb) {
+        for (const id of runs.boundRunIds()) tailer.detach(id);
+      }
       for (const t of targets) {
         const alreadyBound = runs.isBound(t.runId);
         runs.setWorkspace(t.runId, t.workspaceRoot);
@@ -991,8 +1121,11 @@ export function activate(context: vscode.ExtensionContext): void {
           runs.markBound(t.runId, t.conversationId, t.prompt);
           log(`adopt ${t.runId} cid=${t.conversationId}`);
         }
-        if (process.platform === "win32") {
-          windowsFeed.watch(t.runId, t.conversationId);
+        if (readDb) {
+          const loaded = await loadCursor(t.runId);
+          if (!loaded) continue;
+          windowsFeed.watch(t.runId, t.conversationId, loaded.cursor, loaded.priorEvents);
+          if (t.liveGenerationId) runs.noteHubGeneration(t.runId, t.liveGenerationId);
           continue;
         }
         const dir = transcriptsDirForWorkspace(homedir(), t.workspaceRoot);
@@ -1168,6 +1301,10 @@ export function activate(context: vscode.ExtensionContext): void {
         case "registered":
           core.onRegistered();
           void adoptFromHub();
+          void ensurePlacement().then(() => {
+            if (extensionReadsComposerDb(hubLocal)) forwarder.ack(Number.MAX_SAFE_INTEGER);
+            else forwarder.resendUnacked();
+          });
           if (heartbeat) clearInterval(heartbeat);
           sendHeartbeat();
           heartbeat = setInterval(() => {
@@ -1179,7 +1316,6 @@ export function activate(context: vscode.ExtensionContext): void {
             }
             sendHeartbeat();
           }, WS_HEARTBEAT_MS);
-          forwarder.resendUnacked();
           break;
         case "run.start":
           // pendingRuns is populated inside Executor after auth + newAgentChat (not here).

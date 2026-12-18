@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
+import { cursorFromEmitted } from "../../hub/src/composerDb";
 import { createWindowsComposerFeed } from "../src/windowsComposerFeed";
 
 const cid = "251e2de9-fef2-4ef9-aadd-663258b24116";
@@ -59,6 +60,52 @@ describe("windows composer feed", () => {
     await feed.poll();
     expect(hooks).toContain("beforeSubmitPrompt");
     expect(hooks).not.toContain("stop");
+    sqlite.close();
+  });
+
+  test("a restored cursor does not replay the user line already stored", async () => {
+    const sqlite = db();
+    const hooks: Array<string | null> = [];
+    const feed = createWindowsComposerFeed({
+      enabled: true,
+      open: async () => ({ db: sqlite, close: () => {} }),
+      onBind: () => { throw new Error("restored watch must not bind"); },
+      onEvent: (_runId, ev) => { hooks.push(ev.hook); },
+    });
+    feed.watch("r-1", cid, cursorFromEmitted([{
+      source: "db",
+      hook: "beforeSubmitPrompt",
+      payload: { bubble_id: bubbleId, generation_id: gen, conversation_id: cid },
+    }]), 1);
+    await feed.poll();
+    expect(hooks).not.toContain("beforeSubmitPrompt");
+    sqlite.close();
+  });
+
+  test("a finished card reopens when the local composer is busy", async () => {
+    const sqlite = db();
+    sqlite.query("UPDATE cursorDiskKV SET value=?1 WHERE key=?2").run(JSON.stringify({
+      status: "generating", chatGenerationUUID: gen, fullConversationHeadersOnly: [], subagentComposerIds: [],
+    }), `composerData:${cid}`);
+    const reopened: Array<string | null> = [];
+    const feed = createWindowsComposerFeed({
+      enabled: true,
+      open: async () => ({ db: sqlite, close: () => {} }),
+      onBind: () => {},
+      onEvent: () => {},
+      runState: () => ({ status: "completed", endReason: "completed" }),
+      reopenBusy: async (_runId, generationId) => {
+        reopened.push(generationId);
+        return generationId;
+      },
+    });
+    feed.watch("r-1", cid, cursorFromEmitted([{
+      source: "db",
+      hook: "beforeSubmitPrompt",
+      payload: { bubble_id: bubbleId, generation_id: gen, conversation_id: cid },
+    }]), 1);
+    await feed.poll();
+    expect(reopened).toEqual([gen]);
     sqlite.close();
   });
 });

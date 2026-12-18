@@ -1,3 +1,4 @@
+import { composerFeedWatches } from "../../hub/src/composerDb";
 import { workspacePathIn } from "./workspacePath";
 
 export interface HubRunRow {
@@ -8,6 +9,9 @@ export interface HubRunRow {
   workspace_root: string;
   prompt?: string;
   live_generation_id?: string | null;
+  end_reason?: string | null;
+  created_at?: number | null;
+  started_at?: number | null;
   window_id?: string | null;
   window_connected?: boolean;
 }
@@ -22,14 +26,23 @@ export interface AdoptTarget {
 
 export type AdoptWindow = { windowId: string; openWorkspaces: string[] };
 
-/** Hub runs this window must re-attach after Reload (in-memory boundRuns is gone). */
+/**
+ * Reload 后这扇窗要重新盯上的卡。
+ * 状态用 composerFeedWatches（含终态）。机器、对话号、工作区、另一扇窗口仍在这里挡。
+ * 没有对话号的 dispatched / binding 不进 watch，继续走 note + poll。
+ */
 export function hubRunsNeedingTranscriptFollow(machineId: string, runs: HubRunRow[], win: AdoptWindow): AdoptTarget[] {
-  const live = new Set(["running", "binding"]);
   const out: AdoptTarget[] = [];
   for (const r of runs) {
     if (r.machine_id !== machineId) continue;
-    if (!live.has(r.status)) continue;
     if (!r.conversation_id) continue;
+    if (!composerFeedWatches({
+      status: r.status,
+      conversation_id: r.conversation_id,
+      end_reason: r.end_reason ?? null,
+      created_at: r.created_at,
+      started_at: r.started_at,
+    })) continue;
     if (!r.workspace_root) continue;
     if (!workspacePathIn(r.workspace_root, win.openWorkspaces)) continue;
     // Another live Cursor window already tails this cid; Reload sets window_connected false.

@@ -16,7 +16,15 @@ describe("hubRunsNeedingTranscriptFollow", () => {
     ], win);
     expect(got).toEqual([
       { runId: "r-live", conversationId: "cid-1", workspaceRoot: "c:\\ws", prompt: "hi", liveGenerationId: "hub-g1" },
+      { runId: "r-done", conversationId: "cid-2", workspaceRoot: "c:\\ws", prompt: "old", liveGenerationId: undefined },
     ]);
+  });
+
+  test("does not re-attach a card the operator closed", () => {
+    const got = hubRunsNeedingTranscriptFollow(mine, [
+      { id: "r-closed", machine_id: mine, status: "completed", conversation_id: "cid-1", workspace_root: "c:\\ws", prompt: "old", end_reason: "OPERATOR_CLOSED" },
+    ], win);
+    expect(got).toEqual([]);
   });
 
   test("does not adopt a running run whose workspace this window does not have open (r-182f5c19 dual tail)", () => {

@@ -245,6 +245,21 @@ export function createServer(opts: { port?: number; hostname?: string; home?: st
     }
     return c.json({ run, queuePosition }, 201);
   });
+  app.post("/api/runs/adopt-cursor", async (c) => {
+    const body = await c.req.json().catch(() => null) as {
+      machineId?: string; workspaceRoot?: string; conversationId?: string; prompt?: string; generationId?: string | null;
+    } | null;
+    if (!body) return c.json({ error: "INVALID" }, 400);
+    const adopted = runs.adoptFromCursorComposer({
+      machineId: body.machineId ?? "",
+      workspaceRoot: body.workspaceRoot ?? "",
+      conversationId: body.conversationId ?? "",
+      prompt: body.prompt ?? "",
+      generationId: body.generationId,
+    });
+    if ("error" in adopted) return c.json({ error: adopted.error }, httpStatusForRunError(adopted.error));
+    return c.json({ run: adopted.run }, 201);
+  });
   app.get("/api/runs", (c) => c.json(runs.list(c.req.query("status"), c.req.query("machineId"), c.req.query("archived"))));
   app.get("/api/runs/:id", (c) => {
     const r = runs.get(c.req.param("id"));
@@ -471,6 +486,14 @@ export function createServer(opts: { port?: number; hostname?: string; home?: st
     }
     const outcome = followupOutcome(run.status);
     return c.json({ run, outcome }, outcome === "queued" ? 201 : 200);
+  });
+  app.post("/api/runs/:id/reopen-db-busy", async (c) => {
+    const id = c.req.param("id");
+    if (!runs.get(id)) return c.json({ error: "NOT_FOUND" }, 404);
+    const body = await c.req.json().catch(() => ({})) as { generationId?: unknown };
+    const generationId = typeof body.generationId === "string" ? body.generationId : null;
+    const reopened = runs.reopenWhenDbBusy(id, { busyConfirmed: true, preferredGen: generationId });
+    return c.json({ reopened, run: runs.get(id) });
   });
   app.post("/api/runs/:id/retry", (c) => {
     const { run, error } = runs.retry(c.req.param("id"));
