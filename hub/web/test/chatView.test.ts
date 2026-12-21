@@ -457,7 +457,6 @@ describe("eventsToChat", () => {
     expect(asst[1]).toMatchObject({ kind: "assistant", seq: 2301 });
     expect(blocks.filter((b) => b.kind === "user").map((b) => b.kind === "user" ? b.text : "")).toEqual([
       "review结果出来了么？",
-      "Perform any necessary follow-up actions in response to the subagent completion above.",
     ]);
   });
 
@@ -491,11 +490,9 @@ describe("eventsToChat", () => {
     ]);
     const asst = blocks.filter((b) => b.kind === "assistant");
     expect(asst.map((b) => b.kind === "assistant" ? b.text : "")).toEqual([long, summary]);
-    // 协议句重复写入时保留最后一次摘要（seq 296）；协议用户句进时间线。
-    expect(asst[1]).toMatchObject({ kind: "assistant", seq: 296 });
-    const protocolUsers = blocks.filter((b) => b.kind === "user");
-    expect(protocolUsers.length).toBeGreaterThanOrEqual(1);
-    expect(protocolUsers.every((b) => b.kind === "user" && b.text.startsWith("Briefly inform"))).toBe(true);
+    // 确认句不进时间线。两段同文摘要之间没有操作员用户句，去重留先到的那条。
+    expect(asst[1]).toMatchObject({ kind: "assistant", seq: 287 });
+    expect(blocks.filter((b) => b.kind === "user")).toEqual([]);
   });
 
   test("jsonl A/B/A/B replay after turn_ended is one pair (r-c56e8162 seq 191-223)", () => {
@@ -551,7 +548,7 @@ describe("eventsToChat", () => {
     expect(blocks.filter((b) => b.kind === "assistant")).toHaveLength(2);
   });
 
-  test("Cursor scope-done protocol user_query stays in the timeline (r-4510dd36 seq 3685)", () => {
+  test("Cursor scope-done acknowledgement is omitted; the status reply stays (r-4510dd36 seq 3685)", () => {
     const protocol = "Briefly inform the user about the task result and perform any follow-up actions (if needed). If there's no follow-ups needed, don't explicitly say that.";
     const blocks = eventsToChat([
       ev({ seq: 3677, source: "transcript", payload: JSON.stringify({
@@ -570,7 +567,6 @@ describe("eventsToChat", () => {
     ]);
     expect(blocks.filter((b) => b.kind === "user")).toEqual([
       { kind: "user", text: "怎么还有团队的事？", seq: 3677 },
-      { kind: "user", text: protocol, seq: 3685 },
     ]);
     expect(assistantBodyText(blocks)).toContain("47 过、1 失败");
   });
@@ -859,7 +855,7 @@ describe("Cursor generation rendering", () => {
     expect(assts.map((b) => b.kind === "assistant" ? b.text : "")).toEqual([table, last]);
     const users = blocks.filter((b) => b.kind === "user");
     expect(users[0]).toEqual({ kind: "user", text: "Force build验证过了吗", seq: 1 });
-    expect(users.length).toBeGreaterThanOrEqual(2);
+    expect(users).toHaveLength(1);
     expect(assistantBodyForPrompt(blocks, "Force build验证过了吗")).toBe(`${table}\n\n${last}`);
     const segs = segmentChat(blocks);
     expect(segs.filter((s) => s.kind === "assistant")).toHaveLength(2);
@@ -883,11 +879,36 @@ describe("Cursor generation rendering", () => {
     ]);
     const users = blocks.filter((b) => b.kind === "user");
     expect(users[0]).toEqual({ kind: "user", text: "帮我在OPC上测试一下", seq: 1 });
-    expect(users.some((b) => b.kind === "user" && b.text.includes("Briefly inform"))).toBe(true);
+    expect(users.some((b) => b.kind === "user" && b.text.includes("Briefly inform"))).toBe(false);
     expect(users.every((b) => b.kind !== "user" || !b.text.includes("system_notification"))).toBe(true);
     const assts = blocks.filter((b) => b.kind === "assistant");
     expect(assts.map((b) => b.kind === "assistant" ? b.text : "")).toEqual([report, note]);
     expect(blocks.some((b) => b.kind === "thought" && b.text.startsWith("先看广发"))).toBe(true);
+  });
+
+  test("simulated background-task text is omitted; plan execution and the assistant reply stay", () => {
+    const blocks = eventsToChat([
+      ev({ seq: 1, source: "db", hook_event_name: "beforeSubmitPrompt", payload: JSON.stringify({ prompt: "看看" }) }),
+      ev({ seq: 2, source: "db", hook_event_name: "afterAgentResponse", payload: JSON.stringify({ text: "上一轮的正文。" }) }),
+      ev({ seq: 3, source: "db", hook_event_name: "beforeSubmitPrompt", payload: JSON.stringify({
+        prompt: "internal ack that is not a known prefix",
+        simulated: true,
+        simulated_reason: 3,
+      }) }),
+      ev({ seq: 4, source: "db", hook_event_name: "afterAgentThought", payload: JSON.stringify({ text: "The user wants a brief status." }) }),
+      ev({ seq: 5, source: "db", hook_event_name: "afterAgentResponse", payload: JSON.stringify({ text: "事件补拉和缓存相关的测试已经通过。" }) }),
+      ev({ seq: 6, source: "db", hook_event_name: "beforeSubmitPrompt", payload: JSON.stringify({
+        prompt: "Implement the plan as specified, it is attached for your reference.",
+        simulated: true,
+        simulated_reason: 1,
+      }) }),
+    ]);
+    expect(blocks.filter((b) => b.kind === "user").map((b) => b.kind === "user" ? b.text : "")).toEqual([
+      "看看",
+      "Implement the plan as specified, it is attached for your reference.",
+    ]);
+    expect(blocks.some((b) => b.kind === "assistant" && b.text.includes("测试已经通过"))).toBe(true);
+    expect(blocks.some((b) => b.kind === "thought" && b.text.startsWith("The user wants"))).toBe(true);
   });
 });
 

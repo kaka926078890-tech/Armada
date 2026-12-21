@@ -194,9 +194,31 @@ function parseHookAttachmentIds(raw: unknown): string[] {
   return raw.filter((x): x is string => typeof x === "string" && x.length > 0);
 }
 
-function emitUser(text: string, seq: number, imageIds?: string[]): ChatBlock[] {
+type UserEmitOpts = { simulated?: boolean; simulatedReason?: number };
+
+/**
+ * Cursor `Eyo` returns false for these `SimulatedMsgReason` numbers: the bubble is a
+ * visible user action (plan execution, diff-tab buttons, quick actions). Other simulated
+ * reasons are not drawn as a human message. Background task completion (3) is a
+ * notification chip, and the acknowledgement sentence is not the chip.
+ */
+const VISIBLE_SIMULATED_REASONS = new Set([
+  1, 4, 5, 6, 7, 8, 12, 13, 14, 15, 16, 17, 18, 19, 20, 22, 23, 24, 25, 26, 27, 29, 32, 33, 34,
+]);
+
+function cursorOmitsSimulatedUser(text: string, opts?: UserEmitOpts): boolean {
+  if (opts?.simulated === true) {
+    const reason = opts.simulatedReason;
+    if (typeof reason === "number" && VISIBLE_SIMULATED_REASONS.has(reason)) return false;
+    return true;
+  }
+  // Stored rows predate the flag. Plan execution stays; shell / subagent acknowledgements do not.
+  return isCursorProtocolUser(text) && !text.trim().startsWith("Implement the plan as specified");
+}
+
+function emitUser(text: string, seq: number, imageIds?: string[], opts?: UserEmitOpts): ChatBlock[] {
   if (!text) return [];
-  // 协议句（Briefly inform 等）进时间线，与 Cursor 可见内容对齐；纯 notification 已在 hookUserBody 滤掉。
+  if (cursorOmitsSimulatedUser(text, opts)) return [];
   if (isCursorInternalContext(text) && !isCursorProtocolUser(text)) {
     return [{ kind: "thought", text, seq }];
   }
@@ -332,7 +354,9 @@ function hookBlocks(ev: RunEvent, p: any): ChatBlock[] {
   if (hook === "beforeSubmitPrompt" && typeof p?.prompt === "string") {
     const ids = parseHookAttachmentIds(p?.attachmentIds);
     const shown = displayUserText(hookUserBody(p.prompt), ids.length);
-    return emitUser(shown, ev.seq, ids);
+    const simulated = p.simulated === true;
+    const reason = typeof p.simulated_reason === "number" ? p.simulated_reason : undefined;
+    return emitUser(shown, ev.seq, ids, simulated ? { simulated: true, simulatedReason: reason } : undefined);
   }
   if (hook === "afterAgentThought" && typeof p?.text === "string" && p.text.trim()) {
     return [{ kind: "thought", text: p.text.trim(), seq: ev.seq }];
@@ -878,7 +902,7 @@ export function splitChatTurns(blocks: ChatBlock[]): ChatBlock[][] {
   const turns: ChatBlock[][] = [];
   let cur: ChatBlock[] = [];
   for (const b of blocks) {
-    // 协议句进时间线，但不切操作员轮次，否则 Briefly inform 会拆开 generation 折叠。
+    // 计划执行仍是用户气泡，但不切操作员轮次。合成确认句已经在 emitUser 丢掉。
     const operatorUser = b.kind === "user" && !isCursorProtocolUser(b.text);
     if (operatorUser && cur.length > 0) {
       turns.push(cur);

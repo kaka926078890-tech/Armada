@@ -33,6 +33,10 @@ export type ComposerBubble = {
   turnDurationMs?: number;
   /** Cursor `errorDetails` on this bubble. Empty when the bubble has no error. */
   errorText?: string;
+  /** Cursor `isSimulatedMsg`. Synthetic turns are not operator text. */
+  simulated?: boolean;
+  /** Cursor `simulatedMsgReason` (`agent.v1.SimulatedMsgReason`). */
+  simulatedReason?: number;
 };
 
 export type ComposerView = {
@@ -267,6 +271,8 @@ function parseBubble(id: string, raw: unknown): ComposerBubble {
     startedAtMs: typeof o.startedAtMs === "number" && o.startedAtMs > 0 ? o.startedAtMs : undefined,
     turnDurationMs: typeof o.turnDurationMs === "number" && o.turnDurationMs > 0 ? o.turnDurationMs : undefined,
     errorText: composerErrorText(o.errorDetails),
+    ...(o.isSimulatedMsg === true ? { simulated: true } : {}),
+    ...(typeof o.simulatedMsgReason === "number" ? { simulatedReason: o.simulatedMsgReason } : {}),
   };
 }
 
@@ -717,6 +723,10 @@ function bsp(snap: ComposerView, bubble: ComposerBubble, generationId?: string |
       conversation_id: snap.cid,
       bubble_id: bubble.id,
       ...(gen ? { generation_id: gen } : {}),
+      ...(bubble.simulated ? {
+        simulated: true,
+        ...(typeof bubble.simulatedReason === "number" ? { simulated_reason: bubble.simulatedReason } : {}),
+      } : {}),
     },
   };
 }

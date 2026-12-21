@@ -52,6 +52,57 @@ describe("composer table plan", () => {
       .toEqual(["gen-old", "gen-open"]);
   });
 
+  test("a simulated background-task bubble is still a BSP and carries Cursor's reason", () => {
+    const { events } = planComposerTick(snap({
+      cid: "cid-1",
+      status: "generating",
+      generationId: "gen-1",
+      bubbles: [
+        bubble({ id: "u1", type: 1, text: "看看", requestId: "gen-0" }),
+        bubble({
+          id: "sim",
+          type: 1,
+          text: "<user_query>Briefly inform the user about the task result and perform any follow-up actions (if needed).</user_query>",
+          requestId: "gen-1",
+          simulated: true,
+          simulatedReason: 3,
+        }),
+      ],
+    }), [], emptyCursor());
+    const marked = events.find((e) => e.hook === "beforeSubmitPrompt" && e.payload.bubble_id === "sim");
+    expect(marked?.payload.simulated).toBe(true);
+    expect(marked?.payload.simulated_reason).toBe(3);
+    const plain = events.find((e) => e.hook === "beforeSubmitPrompt" && e.payload.bubble_id === "u1");
+    expect(plain?.payload.simulated).toBeUndefined();
+  });
+
+  test("readComposerView keeps isSimulatedMsg on the bubble", () => {
+    const db = new Database(":memory:");
+    const cid = "sim-cid";
+    db.exec("CREATE TABLE cursorDiskKV (key TEXT PRIMARY KEY, value TEXT)");
+    db.query("INSERT INTO cursorDiskKV (key, value) VALUES (?1,?2)").run(`composerData:${cid}`, JSON.stringify({
+      status: "completed",
+      chatGenerationUUID: "",
+      fullConversationHeadersOnly: [{ bubbleId: "real" }, { bubbleId: "sim" }],
+    }));
+    db.query("INSERT INTO cursorDiskKV (key, value) VALUES (?1,?2)").run(`bubbleId:${cid}:real`, JSON.stringify({
+      type: 1, text: "看看",
+    }));
+    db.query("INSERT INTO cursorDiskKV (key, value) VALUES (?1,?2)").run(`bubbleId:${cid}:sim`, JSON.stringify({
+      type: 1,
+      text: "<user_query>Briefly inform the user about the task result.</user_query>",
+      isSimulatedMsg: true,
+      simulatedMsgReason: 3,
+    }));
+    const view = readComposerView(db, cid);
+    const sim = view?.bubbles.find((b) => b.id === "sim");
+    const real = view?.bubbles.find((b) => b.id === "real");
+    expect(sim?.simulated).toBe(true);
+    expect(sim?.simulatedReason).toBe(3);
+    expect(real?.simulated).toBeUndefined();
+    db.close();
+  });
+
   // aborted 壳 + 未 lived 的 uuid：续聊刚开轮，不得当拍 stop（否则进「已取消」）。
   test("an aborted turn with lingering uuid does not stop before the gen lived as generating", () => {
     const view = snap({
