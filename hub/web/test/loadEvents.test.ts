@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import {
   collectEventPages, mergeEvents, createForwardGate, EVENT_PAGE_SIZE,
   hasOlderEvents, olderEventsQuery, shouldLoadOlder, prependPreserveScroll,
-  isStuckToBottom, stickAfterContentResize,
+  isStuckToBottom, sseShouldPullEvents, stickAfterContentResize,
 } from "../src/loadEvents";
 
 describe("collectEventPages", () => {
@@ -153,5 +153,16 @@ describe("createForwardGate", () => {
     release();
     await new Promise((r) => setTimeout(r, 0));
     expect(calls).toBe(2);
+  });
+});
+
+describe("sseShouldPullEvents", () => {
+  test("terminal status pulls the tail, not only run.event", () => {
+    expect(sseShouldPullEvents("run.event")).toBe(true);
+    expect(sseShouldPullEvents("run.status")).toBe(true);
+    expect(sseShouldPullEvents("run.outbound")).toBe(true);
+    expect(sseShouldPullEvents("run.archived")).toBe(true);
+    expect(sseShouldPullEvents("run.ask")).toBe(false);
+    expect(sseShouldPullEvents(undefined)).toBe(false);
   });
 });

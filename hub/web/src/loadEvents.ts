@@ -67,6 +67,14 @@ export function shouldLoadOlder(opts: { scrollTop: number; hasOlder: boolean; lo
   return opts.hasOlder && !opts.loading && opts.scrollTop < LOAD_OLDER_TOP_PX;
 }
 
+/**
+ * 详情头的「已完成」走 run.status，正文只在 run.event 里补尾。
+ * 状态帧到了也要拉事件，否则卡片已经终态，线程还停在第一句用户气泡上。
+ */
+export function sseShouldPullEvents(type: string | undefined): boolean {
+  return type === "run.event" || type === "run.status" || type === "run.outbound" || type === "run.archived";
+}
+
 export function prependPreserveScroll(prev: { scrollTop: number; scrollHeight: number }, nextHeight: number): number {
   return prev.scrollTop + (nextHeight - prev.scrollHeight);
 }

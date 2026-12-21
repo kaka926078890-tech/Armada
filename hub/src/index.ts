@@ -118,6 +118,12 @@ export function createServer(opts: { port?: number; hostname?: string; home?: st
   };
 
   const app = new Hono();
+  // 详情会反复 GET 同一条 fromEnd / afterSeq。WKWebView 把空尾页缓存住之后，
+  // 库里已经有回复，打开的线程仍只剩第一句。
+  app.use("/api/*", async (c, next) => {
+    c.header("Cache-Control", "no-store");
+    await next();
+  });
   app.get("/api/health", (c) => c.json({ ok: true, name: "armada-hub" }));
   app.post("/join/ticket", async (c) => {
     const body = await c.req.json().catch(() => ({})) as { ticket?: string };

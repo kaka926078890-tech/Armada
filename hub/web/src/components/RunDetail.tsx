@@ -5,7 +5,7 @@ import { workspaceFolderName, cardHeadline, runDisplayName, cardPromptLines, can
 import ChatThread from "./ChatThread";
 import FilePreview from "./FilePreview";
 import { eventsToChat, mergePendingAsk, mergeOutboundChat, outboundUserText, heldOutbound, queuedOutbound, stampOutboundImages, userMessageCaption, INITIAL_VISIBLE_TURNS, initialHiddenPrefixTurns, recentTurnsWindow, stampFallbackImageIds } from "../chatView";
-import { collectEventPages, mergeEvents, createForwardGate, EVENT_PAGE_SIZE, hasOlderEvents, olderEventsQuery, shouldLoadOlder, prependPreserveScroll, stickAfterContentResize } from "../loadEvents";
+import { collectEventPages, mergeEvents, createForwardGate, EVENT_PAGE_SIZE, hasOlderEvents, olderEventsQuery, shouldLoadOlder, prependPreserveScroll, sseShouldPullEvents, stickAfterContentResize } from "../loadEvents";
 import { attachmentPickMessage, mergeAttachmentFiles, parseRunAttachmentIds, uploadErrorMessage, MAX_CONSOLE_ATTACHMENTS } from "../attachments";
 import { AttachFilesButton, AttachmentList } from "./ConsoleFilePicker";
 import { HubImageRow } from "./ImageThumb";
@@ -253,10 +253,7 @@ export default function RunDetail({
         setAskError("提交失败，请到本机点 Continue / Skip");
         setAskFailSeq((n) => n + 1);
       }
-      if (data.type === "run.event") {
-        if (!tailReady.current) return;
-        fetchForward();
-      }
+      if (sseShouldPullEvents(data.type) && tailReady.current) fetchForward();
       if (data.type === "run.status" || data.type === "run.archived" || data.type === "run.outbound") {
         api.run(runId).then((r) => {
           if (aborted) return;

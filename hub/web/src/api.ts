@@ -15,7 +15,7 @@ export function setToken(t: string): void { localStorage.setItem("armada.token",
 export function clearToken(): void { localStorage.removeItem("armada.token"); }
 
 async function req(path: string, init?: RequestInit): Promise<Response> {
-  const r = await fetch(path, { ...init, headers: { "content-type": "application/json", authorization: `Bearer ${getToken()}`, ...(init?.headers ?? {}) } });
+  const r = await fetch(path, { ...init, cache: "no-store", headers: { "content-type": "application/json", authorization: `Bearer ${getToken()}`, ...(init?.headers ?? {}) } });
   if (r.status === 401) { window.dispatchEvent(new Event("armada:unauthorized")); throw new Error("unauthorized"); }
   return r;
 }

@@ -49,7 +49,9 @@ describe("event ingest", () => {
     ws.send(JSON.stringify(ev(runId, 1, "preToolUse", { tool_name: "Shell" })));
     ws.send(JSON.stringify(ev(runId, 2, "postToolUse", { tool_name: "Shell", duration_ms: 42 })));
     await new Promise((r) => setTimeout(r, 150));
-    const events = (await (await api(`/api/runs/${runId}/events`)).json()) as any[];
+    const evRes = await api(`/api/runs/${runId}/events`);
+    expect(evRes.headers.get("cache-control")).toBe("no-store");
+    const events = (await evRes.json()) as any[];
     expect(events).toHaveLength(2);
     expect(events.map((e) => e.seq)).toEqual([1, 2]);
     expect(events[0].hook_event_name).toBe("preToolUse");
