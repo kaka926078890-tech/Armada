@@ -55,6 +55,8 @@ Armada 按 **面** 发版：扩展、桌面、iOS、Android 可以不同号。RE
 
 ### 修复
 
+- 详情收到终态时补拉事件。`run.status` 只刷新了标题，正文还停在第一句用户气泡上时，打开着的卡片会整页空白（`r-6feb639e`）。`/api` 响应带 `Cache-Control: no-store`。
+- 详情不再把 Cursor 的合成确认句画成用户气泡。后台任务完成和子代理 hidden summary 在 Cursor 里不是用户消息；`Implement the plan as specified` 仍显示。已入库、没有 `isSimulatedMsg` 的旧事件按确认文案隐藏。收口逻辑不变。
 - `r-6fcfec37`（Windows 续聊卡死运行中）：同拍协议 BSP 把 live 推走并 retire 了 openReq，idle stop 仍盖 openReq → `STOP_GEN_RETIRED`。`onStopEvent` 在 live 已见且非操作员 BSP 武装时按 live 收口（`STOP_STAMP_REPAIR`）；hub 启动 `reconcileRetiredIdleStops` 收已卡住的卡。uuid 清空 stop 优先盖 `liveGenerationId`；`shouldHoldStopBeforeTurnLived` 在 live 未 lived 时挡停（保护刚续聊）。不改 `decideStop` 出口表；sidecar `STOP_GEN_MISMATCH` 仍 ignore。中台 overlay 即可清这张卡，不必重装 Windows 扩展。
 - 中途 steer 空 `requestId`、Cursor 已 completed：收口看这一轮自己的 `turnDurationMs`，不再要求 live 先被记成 `generating`。Agents Window 整轮不写 `generating`，`livedGens` 会一直是空的，卡片就收不回去（`r-d5b5658f`）。没有自己回复的新用户仍挡在上一轮 completed 壳上。契约 C10。
 - Cursor 直接开跑、Armada 尚无卡：`composerAdopt`（门闩+扫候选人）与 `RunService.adoptFromCursorComposer`（落库）分开；feed 只编排。主对话 busy 且未绑才建 running 卡，子代理不建；同区有待绑派发本拍让路。不回扫历史。契约 C9。
@@ -69,7 +71,7 @@ Armada 按 **面** 发版：扩展、桌面、iOS、Android 可以不同号。RE
 - 看板在途对齐 Cursor 侧栏小点（glass `c0n` / `isComposerRunning`）：只认 `generating`、Ask 阻塞、待确认计划。不再把残留 `chatGenerationUUID` / `queueItems` / `unfinishedRunAt` 当 busy。
 - 去掉 `unfinishedRunAt` 专用收口。中途 abort 且侧栏已 idle（`!composerTurnInFlight`）即收；`livedGens` 只审计（v1.1 序 3 覆盖旧 `r-7d236cbc` / `r-02f61132` 闸门）。
 - running 时纯 `system_notification`（无 `user_query`）不再武装/退役 generation；真轮 composer stop 不会变成 `STOP_GEN_RETIRED`（同卡 shell 通知竞态）。带协议 `user_query` 的续跑仍正常 rearm。中台即可，扩展不用升。
-- 卡片执行态对齐 Cursor 小豆子：Cursor idle 时协议续写不再拖收口；纯通知 idle 可 stop；协议 Briefly inform BSP / 纯 notification / 单独 preToolUse 不 reopen，真写作（思考/回复）或操作员 BSP 才拉回。删除 `NO_ACTIVITY` 结卡与中台/手机看板「已无活动」。同操作员轮次 reopen 再完成不重复弹「任务完成」/APNs。详情保留协议句、折叠纯通知。见 `docs/superpowers/specs/2026-12-11-armada-cursor-status-parity-design.md`。
+- 卡片执行态对齐 Cursor 小豆子：Cursor idle 时协议续写不再拖收口；纯通知 idle 可 stop；协议 Briefly inform BSP / 纯 notification / 单独 preToolUse 不 reopen，真写作（思考/回复）或操作员 BSP 才拉回。删除 `NO_ACTIVITY` 结卡与中台/手机看板「已无活动」。同操作员轮次 reopen 再完成不重复弹「任务完成」/APNs。详情折叠纯通知。合成确认句不再画成用户气泡。见 `docs/superpowers/specs/2026-12-11-armada-cursor-status-parity-design.md`。
 - 思考/回复 reopen 终态卡时同步武装 live generation，避免随后 stop 变 `STOP_UNARMED`、卡永久「进行中」（`r-def80545`）。
 - v1.1 拆除旁路（见设计文档 §12）：删除 phantom/orphan/unstarted 静默扫；`QUEUE_DRAIN` / `BG_DRAIN` 不再挡住已匹配的 completed stop。
 - 续聊在 Cursor 仍为 aborted 壳、本 gen 未见 generating 时不再当拍 stop，避免误进「已取消」。看板 `aborted` 归「已完成」列（操作员取消仍是「已取消」）。
@@ -80,7 +82,7 @@ Armada 按 **面** 发版：扩展、桌面、iOS、Android 可以不同号。RE
 
 ### 操作员注意
 
-扩展号仍是 **0.4.105**，桌面仍是 **0.1.0**。改的是中台与中转/手机时钟文案；overlay 后同号 vsix 不必空闲 Reload。iOS/Android「已无活动」源码已删，已装 App 要等下一版才看到。
+扩展号仍是 **0.4.109**，桌面仍是 **0.1.0**。详情这两处修复要 overlay 中台才看得到；同号 vsix 不必空闲 Reload。iOS/Android「已无活动」源码已删，已装 App 要等下一版才看到。
 
 ---
 
