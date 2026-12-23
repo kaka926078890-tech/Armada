@@ -83,7 +83,19 @@ Armada 按 **面** 发版：扩展、桌面、iOS、Android 可以不同号。RE
 
 ### 操作员注意
 
-扩展号仍是 **0.4.109**，桌面仍是 **0.1.0**。详情这两处修复要 overlay 中台才看得到；同号 vsix 不必空闲 Reload。iOS/Android「已无活动」源码已删，已装 App 要等下一版才看到。
+扩展升到 **0.4.110** 后须 overlay 中台，并空闲 Reload。桌面仍是 **0.1.0**。iOS 仍是 TestFlight **61**。Android 仍是 **0.1.36**。
+
+---
+
+## 2026-12-23 — 扩展 0.4.110 · iOS TF 61 · Android 0.1.36 · 桌面 0.1.0
+
+### 修复
+
+- Agents Window 纯系统通知轮如果磁盘还停在 `aborted` + `unfinishedRunAt` + live uuid，Cursor 已经 idle 时，卡片不再被拉回「运行中」，也不会一直转圈。Mac 中台读库和 Windows / 远端扩展读库走同一套判断。操作员在 Cursor 里直接续聊仍会保持运行中。
+
+### 操作员注意
+
+装扩展 **0.4.110**。同号 **0.4.109** 不会覆盖。中台须 overlay 到含 `REQUIRED_EXTENSION_VERSION=0.4.110` 的包装 hub，覆盖安装后空闲 Reload。桌面仍是 **0.1.0**。iOS 仍是 TestFlight **61**。Android 仍是 **0.1.36**（versionCode 37）。中转不用升。
 
 ---
 
