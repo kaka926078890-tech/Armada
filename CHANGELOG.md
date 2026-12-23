@@ -55,6 +55,7 @@ Armada 按 **面** 发版：扩展、桌面、iOS、Android 可以不同号。RE
 
 ### 修复
 
+- 手机详情不再用会回收视图的懒列表排 Markdown。流程图按缩放后的真实高度绘制，不再被首帧高度裁成只剩第一个节点，后面也不再留大块空白。滚动时正文不再闪一下又消失。
 - `r-dc6e907a`：Agents Window 纯 `system_notification` 轮磁盘仍可能停在 `aborted`+`unfinishedRunAt`+live uuid，Cursor 已 idle。共享 `composerTurnInFlight` 不再把这拍当成操作员续聊 busy；Mac hub feed 与 Windows 扩展 feed 同一套。操作员直聊 `ura+uuid` 仍 busy；通知轮仍 `generating` 也仍 busy。探针 `readComposerTurnInFlight` 读开轮用户句，避免 ingest 把终态卡拉回。
 - 详情收到终态时补拉事件。`run.status` 只刷新了标题，正文还停在第一句用户气泡上时，打开着的卡片会整页空白（`r-6feb639e`）。`/api` 响应带 `Cache-Control: no-store`。
 - 详情不再把 Cursor 的合成确认句画成用户气泡。后台任务完成和子代理 hidden summary 在 Cursor 里不是用户消息；`Implement the plan as specified` 仍显示。已入库、没有 `isSimulatedMsg` 的旧事件按确认文案隐藏。收口逻辑不变。

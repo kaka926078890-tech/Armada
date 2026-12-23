@@ -52,7 +52,7 @@ enum MarkdownHTML {
           word-wrap: break-word;
           overflow-wrap: anywhere;
         }
-        .md-viewport { height: auto; max-height: var(--armada-vh, none); overflow-x: auto; overflow-y: hidden; -webkit-overflow-scrolling: touch; }
+        .md-viewport { height: auto; max-height: none; overflow-x: auto; overflow-y: visible; -webkit-overflow-scrolling: touch; }
         img, video, canvas { max-width: 100%; max-height: min(720px, var(--armada-vh, 720px)); height: auto; }
         h1 { font-size: calc(16px * var(--md-scale)); font-weight: 600; margin: 12px 0 4px; color: \(heading); }
         h2 { font-size: calc(15px * var(--md-scale)); font-weight: 600; margin: 12px 0 4px; color: \(heading); }
@@ -81,7 +81,7 @@ enum MarkdownHTML {
         th { font-weight: 600; }
         .wrap { overflow: auto; margin: 0 0 8px; max-width: 100%; max-height: min(720px, var(--armada-vh, 720px)); }
         .mermaid { margin: 0 0 8px; overflow: auto; background: transparent; max-width: 100%; }
-        .mermaid svg { display: block; max-width: 100%; width: auto; height: auto; max-height: none; }
+        .mermaid svg { display: block; max-width: 100%; width: auto; height: auto; max-height: none; overflow: visible; }
         .mermaid .background { fill: transparent !important; }
         </style></head><body><div class="md-viewport">\(inner)</div>\(mermaid ? Self.mermaidScripts : "")</body></html>
         """
@@ -190,12 +190,17 @@ enum MarkdownHeight {
 final class MarkdownMeasuringWebView: WKWebView {
     var onLayoutWidth: ((WKWebView) -> Void)?
     private var lastWidth: CGFloat = -1
+    private var lastHeight: CGFloat = -1
 
     override func layoutSubviews() {
         super.layoutSubviews()
         let w = bounds.width
-        guard w > 0, abs(w - lastWidth) > 0.5 else { return }
-        lastWidth = w
+        let h = bounds.height
+        let widthChanged = w > 0 && abs(w - lastWidth) > 0.5
+        let heightChanged = h > 0 && abs(h - lastHeight) > 0.5
+        guard widthChanged || heightChanged else { return }
+        if widthChanged { lastWidth = w }
+        if heightChanged { lastHeight = h }
         onLayoutWidth?(self)
     }
 }
@@ -296,14 +301,14 @@ struct MarkdownWebView: UIViewRepresentable {
         }
         context.coordinator.scrollEnabled = scrollEnabled || zoomable
         context.coordinator.zoomable = zoomable
-        let viewportPx = zoomable ? 0 : webView.bounds.height
-        webView.evaluateJavaScript(MarkdownHeight.viewportSizeJavaScript(viewportPx: viewportPx, scrollEnabled: scrollEnabled || zoomable), completionHandler: nil)
+        // Mermaid must paint at its own height. Capping --armada-vh to the first
+        // island frame clips the diagram and leaves a blank tail in the grown frame.
+        webView.evaluateJavaScript(MarkdownHeight.viewportSizeJavaScript(viewportPx: 0, scrollEnabled: scrollEnabled || zoomable), completionHandler: nil)
         let key = "\(text)|\(appearance.fontScale)|\(appearance.theme)|\(zoomable)"
         if context.coordinator.lastKey != key {
             context.coordinator.lastKey = key
             context.coordinator.pageReady = false
-            let px = webView.bounds.height
-            webView.loadHTMLString(MarkdownHTML.from(text, fontScale: appearance.fontScale, theme: appearance.theme, viewportPx: zoomable ? nil : (px > 0 ? px : nil), zoomable: zoomable), baseURL: nil)
+            webView.loadHTMLString(MarkdownHTML.from(text, fontScale: appearance.fontScale, theme: appearance.theme, viewportPx: nil, zoomable: zoomable), baseURL: nil)
         }
     }
 
@@ -317,8 +322,8 @@ struct MarkdownWebView: UIViewRepresentable {
 
         func measureIfReady(_ webView: WKWebView) {
             guard pageReady, webView.bounds.width > 0 else { return }
-            let viewportPx = zoomable ? 0 : webView.bounds.height
-            webView.evaluateJavaScript(MarkdownHeight.viewportSizeJavaScript(viewportPx: viewportPx, scrollEnabled: scrollEnabled || zoomable), completionHandler: nil)
+            webView.evaluateJavaScript("window.armadaPinMermaid && window.armadaPinMermaid()", completionHandler: nil)
+            webView.evaluateJavaScript(MarkdownHeight.viewportSizeJavaScript(viewportPx: 0, scrollEnabled: scrollEnabled || zoomable), completionHandler: nil)
             webView.evaluateJavaScript(MarkdownHeight.measureJavaScript) { val, _ in
                 let h = CGFloat((val as? NSNumber)?.doubleValue ?? 0)
                 DispatchQueue.main.async {

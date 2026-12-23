@@ -54,7 +54,7 @@ body {
   word-wrap: break-word;
   overflow-wrap: anywhere;
 }
-.md-viewport { height: auto; max-height: var(--armada-vh, none); overflow-x: auto; overflow-y: hidden; -webkit-overflow-scrolling: touch; }
+.md-viewport { height: auto; max-height: none; overflow-x: auto; overflow-y: visible; -webkit-overflow-scrolling: touch; }
 img, video, canvas { max-width: 100%; max-height: min(720px, var(--armada-vh, 720px)); height: auto; }
 h1 { font-size: calc(16px * var(--md-scale)); font-weight: 600; margin: 12px 0 4px; color: $heading; }
 h2 { font-size: calc(15px * var(--md-scale)); font-weight: 600; margin: 12px 0 4px; color: $heading; }

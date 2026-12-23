@@ -1796,7 +1796,10 @@ struct RunDetailView: View {
     var body: some View {
         ScrollViewReader { proxy in
         ScrollView {
-            LazyVStack(alignment: .leading, spacing: 0) {
+            // Detail markdown and Mermaid islands must keep a real width and stay
+            // mounted. LazyVStack recycles them, which leaves blank gaps and
+            // flashes content while scrolling.
+            VStack(alignment: .leading, spacing: 0) {
                 if let run {
                     HStack(alignment: .firstTextBaseline, spacing: 8) {
                         Text(taskStatusLine(run))
@@ -2349,7 +2352,7 @@ struct ChatHistoryView: View {
             } else {
                 ScrollViewReader { proxy in
                     ScrollView {
-                        LazyVStack(alignment: .leading, spacing: 16) {
+                        VStack(alignment: .leading, spacing: 16) {
                             ForEach(Array(shownItems.enumerated()), id: \.offset) { _, item in
                                 if item.kind == "process", let label = item.label, let steps = item.steps, !steps.isEmpty {
                                     ProcessFoldRow(label: label, steps: steps)
@@ -2468,7 +2471,7 @@ struct WorkspaceFileView: View {
                 Text(err).foregroundStyle(.red).padding()
             } else if let file {
                 ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 0) {
+                    VStack(alignment: .leading, spacing: 0) {
                     if markdown {
                         let fileParts = MarkdownBlocks.flowItems(MarkdownBlocks.parse(file.text))
                         ForEach(Array(fileParts.enumerated()), id: \.offset) { i, part in
