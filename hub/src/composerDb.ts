@@ -2,6 +2,7 @@ import { hasImageMarkers, stripImageMarkers } from "../../extension/src/imageMar
 import { stripLeadingInboxMentions, TRANSCRIPT_BIND_WINDOW_MS } from "../../extension/src/transcriptBind";
 import { workspacePathsEqual } from "../../extension/src/workspacePath";
 import { CHATGPT_LOCAL_MACHINE, sameHost } from "./chatgptAttach";
+import { isNotificationOnlyPrompt } from "./outboundClaim";
 
 /** Header createdAt may land a few milliseconds around dispatch. */
 export const HEADER_CREATED_SKEW_MS = 5_000;
@@ -518,8 +519,18 @@ function doneStatus(status: string): boolean {
  * - Agents Window：status 常停在 `aborted`，但 `unfinishedRunAt` **且**仍有 live
  *   `chatGenerationUUID` 时算 busy（直接 Cursor 续聊可 reopen / 收完成通知）
  * 不认：裸 unfinishedRunAt（旧 Task 子会粘数年）、裸 uuid、queueItems、
- * 纯 aborted/error。
+ * 纯 aborted/error。纯 system_notification 开轮即使磁盘仍是 aborted+ura+uuid，
+ * 也不是操作员续聊；Cursor 已 idle 时不得钉 busy（r-dc6e907a）。
  */
+function openTurnIsNotificationOnly(bubbles: readonly ComposerBubble[] | undefined): boolean {
+  if (!bubbles?.length) return false;
+  for (let i = bubbles.length - 1; i >= 0; i--) {
+    const b = bubbles[i];
+    if (b?.type === 1 && b.text.trim()) return isNotificationOnlyPrompt(b.text);
+  }
+  return false;
+}
+
 export function composerTurnInFlight(snap: {
   status: string;
   generationId?: string | null;
@@ -532,7 +543,10 @@ export function composerTurnInFlight(snap: {
   const ura = typeof snap.unfinishedRunAt === "number" && snap.unfinishedRunAt > 0;
   const liveGen = !!(snap.generationId && String(snap.generationId).trim());
   // NAL 直接续聊：aborted + ura + live uuid。无 uuid 的 ura 是粘滞，不当 busy。
-  if (ura && liveGen && snap.status !== "completed") return true;
+  // 纯通知轮沿用同一磁盘壳，但不是操作员续聊；generating 时仍算 busy。
+  if (ura && liveGen && snap.status !== "completed") {
+    if (snap.status === "generating" || !openTurnIsNotificationOnly(snap.bubbles)) return true;
+  }
   if (snap.status === "aborted" || snap.status === "error") return false;
   if (snap.status === "generating") return true;
   if (snap.hasBlockingPendingActions) return true;
@@ -835,13 +849,20 @@ export function readComposerTurnInFlight(db: Kv, cid: string): boolean {
     const gen = typeof o.chatGenerationUUID === "string" && o.chatGenerationUUID.trim()
       ? o.chatGenerationUUID.trim()
       : null;
-    return composerTurnInFlight({
+    const cheap = composerTurnInFlight({
       status,
       generationId: gen,
       hasBlockingPendingActions: o.hasBlockingPendingActions === true,
       hasPendingPlan: o.hasPendingPlan === true,
       unfinishedRunAt,
     });
+    if (!cheap) return false;
+    if (status === "generating" || o.hasBlockingPendingActions === true || o.hasPendingPlan === true) {
+      return true;
+    }
+    // ura+uuid 可能是纯通知轮残留。读开轮用户句，避免 ingest probe 把终态卡拉回。
+    const view = readComposerView(db, cid);
+    return view ? composerTurnInFlight(view) : cheap;
   } catch {
     return false;
   }
@@ -1361,7 +1382,12 @@ export function planComposerTick(
     const g = gen?.trim() || "";
     const uuidGone = !snap.generationId;
     const lived = !!(g && next.livedGens.includes(g));
-    if (uuidGone || lived) {
+    // Agents Window 通知轮常不写 generating，livedGens 为空，uuid 又清不掉。
+    // busy 已灭时按 idle 收口，否则卡会钉在运行中（r-dc6e907a）。
+    const hungNotification = openTurnIsNotificationOnly(snap.bubbles)
+      && typeof snap.unfinishedRunAt === "number" && snap.unfinishedRunAt > 0
+      && !!g;
+    if (uuidGone || lived || hungNotification) {
       const owned = turnSlice(snap.bubbles, gen);
       for (const b of owned.slice) flushText(b, gen);
       const hadText = owned.slice.some((b) => b.type === 2 && !!b.text.trim() && !b.toolName && next.assistants.includes(b.id));

@@ -55,6 +55,7 @@ Armada 按 **面** 发版：扩展、桌面、iOS、Android 可以不同号。RE
 
 ### 修复
 
+- `r-dc6e907a`：Agents Window 纯 `system_notification` 轮磁盘仍可能停在 `aborted`+`unfinishedRunAt`+live uuid，Cursor 已 idle。共享 `composerTurnInFlight` 不再把这拍当成操作员续聊 busy；Mac hub feed 与 Windows 扩展 feed 同一套。操作员直聊 `ura+uuid` 仍 busy；通知轮仍 `generating` 也仍 busy。探针 `readComposerTurnInFlight` 读开轮用户句，避免 ingest 把终态卡拉回。
 - 详情收到终态时补拉事件。`run.status` 只刷新了标题，正文还停在第一句用户气泡上时，打开着的卡片会整页空白（`r-6feb639e`）。`/api` 响应带 `Cache-Control: no-store`。
 - 详情不再把 Cursor 的合成确认句画成用户气泡。后台任务完成和子代理 hidden summary 在 Cursor 里不是用户消息；`Implement the plan as specified` 仍显示。已入库、没有 `isSimulatedMsg` 的旧事件按确认文案隐藏。收口逻辑不变。
 - `r-6fcfec37`（Windows 续聊卡死运行中）：同拍协议 BSP 把 live 推走并 retire 了 openReq，idle stop 仍盖 openReq → `STOP_GEN_RETIRED`。`onStopEvent` 在 live 已见且非操作员 BSP 武装时按 live 收口（`STOP_STAMP_REPAIR`）；hub 启动 `reconcileRetiredIdleStops` 收已卡住的卡。uuid 清空 stop 优先盖 `liveGenerationId`；`shouldHoldStopBeforeTurnLived` 在 live 未 lived 时挡停（保护刚续聊）。不改 `decideStop` 出口表；sidecar `STOP_GEN_MISMATCH` 仍 ignore。中台 overlay 即可清这张卡，不必重装 Windows 扩展。

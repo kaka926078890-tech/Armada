@@ -40,6 +40,20 @@ describe("status parity contracts", () => {
     // 旧 Task 子粘滞 ura、无 live uuid → 不得钉父卡。
     expect(composerTurnInFlight({ status: "aborted", unfinishedRunAt: 1_796_966_143_526 })).toBe(false);
     expect(composerTurnInFlight({ status: "aborted", unfinishedRunAt: null, generationId: "uuid" })).toBe(false);
+    // 纯通知轮即使磁盘仍是 aborted+ura+uuid，也不得钉 busy（r-dc6e907a）。
+    expect(composerTurnInFlight({
+      status: "aborted",
+      unfinishedRunAt: 1_798_007_816_000,
+      generationId: "53b81870-261d-47a9-8b5d-4f9a72fad469",
+      bubbles: [
+        bubble({ id: "u1", type: 1, text: "开始落地吧", requestId: "g-old" }),
+        bubble({ id: "a1", type: 2, text: "done", turnDurationMs: 10 }),
+        bubble({
+          id: "u2", type: 1, requestId: "53b81870-261d-47a9-8b5d-4f9a72fad469",
+          text: "<timestamp>t</timestamp>\n<system_notification>task finished</system_notification>",
+        }),
+      ],
+    })).toBe(false);
   });
 
   test("C2: matching live stop applies; late retired/mismatch ignored only while live exists", () => {

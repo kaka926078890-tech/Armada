@@ -5,7 +5,7 @@ import { hostname, tmpdir } from "os";
 import { join } from "path";
 import { TRANSCRIPT_BIND_WINDOW_MS } from "../../extension/src/transcriptBind";
 import {
-  STOP_RESEND_MAX, composerBindAnchor, composerErrorText, composerFeedWatches, composerTurnInFlight, cursorFromEmitted, dispatchUserText, emptyCursor, matchComposer, matchComposerByCreatedAt, parseComposer, planComposerTick, readComposerHead, readComposerView, readHeaderCandidates, seedCursor, unlatchForStopResend,
+  STOP_RESEND_MAX, composerBindAnchor, composerErrorText, composerFeedWatches, composerTurnInFlight, cursorFromEmitted, dispatchUserText, emptyCursor, matchComposer, matchComposerByCreatedAt, parseComposer, planComposerTick, readComposerHead, readComposerTurnInFlight, readComposerView, readHeaderCandidates, seedCursor, unlatchForStopResend,
   type ComposerBubble, type ComposerView,
 } from "../src/composerDb";
 import { createServer, type HubServer } from "../src/index";
@@ -782,6 +782,65 @@ describe("composer table plan", () => {
       status: "completed",
       generation_id: "gen-1",
     });
+  });
+
+  // r-dc6e907a: Agents Window 通知轮磁盘仍是 aborted+ura+uuid，工具已结束且没有回复。
+  // Cursor wakelock 已 generation-ended。不得把这拍当成操作员续聊 busy。
+  test("r-dc6e907a: hung notification with ura+uuid is idle and stops the prior turn", () => {
+    const shell = "<timestamp>Wednesday, Dec 23, 2026, 2:36 PM (UTC+8)</timestamp>\n<system_notification>\nThe following task has finished. If you were already aware, ignore this notification and do not restate prior responses.\n</system_notification>";
+    const hung = snap({
+      cid: "cid-1",
+      status: "aborted",
+      generationId: "53b81870-261d-47a9-8b5d-4f9a72fad469",
+      unfinishedRunAt: 1_798_007_816_000,
+      bubbles: [
+        bubble({ id: "u1", type: 1, text: "开始落地吧", requestId: "df6a2400-51c5-455f-802f-4bed8c0ee877" }),
+        bubble({ id: "a1", type: 2, text: "三个子仓都已提交。", turnDurationMs: 20 }),
+        bubble({ id: "u2", type: 1, text: shell, requestId: "53b81870-261d-47a9-8b5d-4f9a72fad469" }),
+        bubble({ id: "think", type: 2, thinking: "briefly inform" }),
+        bubble({ id: "tool", toolName: "Shell", toolStatus: "completed", toolInput: { command: "git status" } }),
+      ],
+    });
+    expect(composerTurnInFlight(hung)).toBe(false);
+
+    const armed = planComposerTick(snap({
+      cid: "cid-1",
+      status: "generating",
+      generationId: "df6a2400-51c5-455f-802f-4bed8c0ee877",
+      bubbles: hung.bubbles.slice(0, 2),
+    }), [], emptyCursor()).cursor;
+    const stopped = planComposerTick(hung, [], armed);
+    expect(stopped.events.find((e) => e.hook === "stop")?.payload).toMatchObject({
+      status: "completed",
+    });
+    expect(stopped.cursor.stopped).toBe(true);
+  });
+
+  test("r-dc6e907a: generating notification with ura+uuid stays busy", () => {
+    const shell = "<timestamp>Wednesday, Dec 23, 2026, 2:36 PM (UTC+8)</timestamp>\n<system_notification>\nThe following task has finished.\n</system_notification>";
+    expect(composerTurnInFlight({
+      status: "generating",
+      generationId: "53b81870-261d-47a9-8b5d-4f9a72fad469",
+      unfinishedRunAt: 1_798_007_816_000,
+      bubbles: [
+        bubble({ id: "u1", type: 1, text: "开始落地吧", requestId: "df6a2400-51c5-455f-802f-4bed8c0ee877" }),
+        bubble({ id: "a1", type: 2, text: "三个子仓都已提交。", turnDurationMs: 20 }),
+        bubble({ id: "u2", type: 1, text: shell, requestId: "53b81870-261d-47a9-8b5d-4f9a72fad469" }),
+      ],
+    })).toBe(true);
+  });
+
+  test("r-dc6e907a: operator Agents Window continue with ura+uuid stays busy", () => {
+    expect(composerTurnInFlight({
+      status: "aborted",
+      generationId: "66144c2d-4012-433a-9d5e-fcf4f5d3a4a8",
+      unfinishedRunAt: 1_798_008_033_776,
+      bubbles: [
+        bubble({ id: "u1", type: 1, text: "开始落地吧", requestId: "df6a2400-51c5-455f-802f-4bed8c0ee877" }),
+        bubble({ id: "a1", type: 2, text: "三个子仓都已提交。", turnDurationMs: 20 }),
+        bubble({ id: "u2", type: 1, text: "你没有forcebuild启动起来实际测试么？", requestId: "66144c2d-4012-433a-9d5e-fcf4f5d3a4a8" }),
+      ],
+    })).toBe(true);
   });
 
   test("an operator follow-up with no assistant text still aborts the open turn", () => {
@@ -2001,6 +2060,32 @@ describe("composer sqlite read", () => {
     expect(view?.status).toBe("aborted");
     expect(view?.bubbles[0]?.requestId).toBe("6bc4f02c-7ae3-4e80-a2b3-b8f613605ee7");
     expect(view?.bubbles[1]?.thinking).toBe("hmm");
+    db.close();
+  });
+
+  test("r-dc6e907a: probe reads notification bubbles so leftover ura+uuid is idle", () => {
+    const db = new Database(":memory:");
+    db.exec("CREATE TABLE cursorDiskKV (key TEXT PRIMARY KEY, value TEXT)");
+    const cid = "cid-note";
+    const noteGen = "53b81870-261d-47a9-8b5d-4f9a72fad469";
+    db.query("INSERT INTO cursorDiskKV (key, value) VALUES (?1,?2)").run(`composerData:${cid}`, JSON.stringify({
+      status: "aborted",
+      chatGenerationUUID: noteGen,
+      unfinishedRunAt: 1_798_007_816_000,
+      fullConversationHeadersOnly: [{ bubbleId: "u-open" }, { bubbleId: "a1" }, { bubbleId: "u-note" }],
+      subagentComposerIds: [],
+    }));
+    const put = (id: string, bubble: Record<string, unknown>) => {
+      db.query("INSERT INTO cursorDiskKV (key, value) VALUES (?1,?2)").run(`bubbleId:${cid}:${id}`, JSON.stringify(bubble));
+    };
+    put("u-open", { type: 1, text: "开始落地吧", requestId: "df6a2400-51c5-455f-802f-4bed8c0ee877" });
+    put("a1", { type: 2, text: "三个子仓都已提交。", turnDurationMs: 20 });
+    put("u-note", {
+      type: 1,
+      text: "<timestamp>t</timestamp>\n<system_notification>task finished</system_notification>",
+      requestId: noteGen,
+    });
+    expect(readComposerTurnInFlight(db, cid)).toBe(false);
     db.close();
   });
 });
