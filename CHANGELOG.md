@@ -55,7 +55,6 @@ Armada 按 **面** 发版：扩展、桌面、iOS、Android 可以不同号。RE
 
 ### 修复
 
-- 手机详情不再用会回收视图的懒列表排 Markdown。流程图按缩放后的真实高度绘制，不再被首帧高度裁成只剩第一个节点，后面也不再留大块空白。滚动时正文不再闪一下又消失。
 - `r-dc6e907a`：Agents Window 纯 `system_notification` 轮磁盘仍可能停在 `aborted`+`unfinishedRunAt`+live uuid，Cursor 已 idle。共享 `composerTurnInFlight` 不再把这拍当成操作员续聊 busy；Mac hub feed 与 Windows 扩展 feed 同一套。操作员直聊 `ura+uuid` 仍 busy；通知轮仍 `generating` 也仍 busy。探针 `readComposerTurnInFlight` 读开轮用户句，避免 ingest 把终态卡拉回。
 - 详情收到终态时补拉事件。`run.status` 只刷新了标题，正文还停在第一句用户气泡上时，打开着的卡片会整页空白（`r-6feb639e`）。`/api` 响应带 `Cache-Control: no-store`。
 - 详情不再把 Cursor 的合成确认句画成用户气泡。后台任务完成和子代理 hidden summary 在 Cursor 里不是用户消息；`Implement the plan as specified` 仍显示。已入库、没有 `isSimulatedMsg` 的旧事件按确认文案隐藏。收口逻辑不变。
@@ -85,6 +84,18 @@ Armada 按 **面** 发版：扩展、桌面、iOS、Android 可以不同号。RE
 ### 操作员注意
 
 扩展号仍是 **0.4.109**，桌面仍是 **0.1.0**。详情这两处修复要 overlay 中台才看得到；同号 vsix 不必空闲 Reload。iOS/Android「已无活动」源码已删，已装 App 要等下一版才看到。
+
+---
+
+## 2026-12-23 — 扩展 0.4.109 · iOS TF 61 · Android 0.1.36 · 桌面 0.1.0
+
+### 修复
+
+- 手机详情按整页排 Markdown，不再回收正在看的段落。流程图按缩放后的高度绘制，不再只剩第一个节点，图后面也不再空出一大块。滚动时正文不再闪一下又消失。
+
+### 操作员注意
+
+装 iOS TestFlight **61**。**60** 的详情仍会把流程图裁成半截，滚动时正文会闪、中间会空出大块空白。扩展仍是 **0.4.109**，不用 Reload。桌面仍是 **0.1.0**。Android 仍是 **0.1.36**（versionCode 37）。中转不用升。
 
 ---
 
