@@ -11,11 +11,11 @@ enum MarkdownHTML {
     ///
     /// Remaining WebViews are Mermaid islands only. The native frame height is always
     /// min(content, cap) — never unconstrained wrap content.
-    static func mermaidDocument(_ code: String, fontScale: String = "normal", theme: String = "dark", viewportPx: CGFloat? = nil) -> String {
-        from("```mermaid\n\(code)\n```", fontScale: fontScale, theme: theme, viewportPx: viewportPx)
+    static func mermaidDocument(_ code: String, fontScale: String = "normal", theme: String = "dark", viewportPx: CGFloat? = nil, zoomable: Bool = false) -> String {
+        from("```mermaid\n\(code)\n```", fontScale: fontScale, theme: theme, viewportPx: viewportPx, zoomable: zoomable)
     }
 
-    static func from(_ source: String, fontScale: String = "normal", theme: String = "dark", viewportPx: CGFloat? = nil) -> String {
+    static func from(_ source: String, fontScale: String = "normal", theme: String = "dark", viewportPx: CGFloat? = nil, zoomable: Bool = false) -> String {
         let blocks = MarkdownBlocks.parse(source)
         let inner = MarkdownBlocks.renderArticle(blocks)
         let mermaid = blocks.contains { if case .mermaid = $0 { return true } else { return false } }
@@ -42,7 +42,7 @@ enum MarkdownHTML {
         }
         return """
         <!doctype html><html data-theme="\(dark ? "dark" : "light")"><head><meta charset="utf-8">
-        <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">
+        <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=\(zoomable ? "5" : "1")\(zoomable ? "" : ", user-scalable=no")">
         <style>
         :root { color-scheme: \(dark ? "dark" : "light"); --md-scale: \(scale); \(vhDecl)}
         html, body { margin: 0; padding: 0; height: auto; max-height: none; overflow: hidden; }
@@ -52,7 +52,7 @@ enum MarkdownHTML {
           word-wrap: break-word;
           overflow-wrap: anywhere;
         }
-        .md-viewport { height: auto; max-height: var(--armada-vh, none); overflow-x: hidden; overflow-y: hidden; -webkit-overflow-scrolling: touch; }
+        .md-viewport { height: auto; max-height: var(--armada-vh, none); overflow-x: auto; overflow-y: hidden; -webkit-overflow-scrolling: touch; }
         img, video, canvas { max-width: 100%; max-height: min(720px, var(--armada-vh, 720px)); height: auto; }
         h1 { font-size: calc(16px * var(--md-scale)); font-weight: 600; margin: 12px 0 4px; color: \(heading); }
         h2 { font-size: calc(15px * var(--md-scale)); font-weight: 600; margin: 12px 0 4px; color: \(heading); }
@@ -80,8 +80,8 @@ enum MarkdownHTML {
         th, td { border: 1px solid \(border); padding: 4px 8px; text-align: left; vertical-align: top; }
         th { font-weight: 600; }
         .wrap { overflow: auto; margin: 0 0 8px; max-width: 100%; max-height: min(720px, var(--armada-vh, 720px)); }
-        .mermaid { margin: 0 0 8px; overflow: auto; background: transparent; max-width: 100%; max-height: min(720px, var(--armada-vh, 720px)); }
-        .mermaid svg { max-width: 100%; max-height: min(720px, var(--armada-vh, 720px)); height: auto; }
+        .mermaid { margin: 0 0 8px; overflow: auto; background: transparent; max-width: 100%; }
+        .mermaid svg { display: block; max-width: 100%; width: auto; height: auto; max-height: none; }
         .mermaid .background { fill: transparent !important; }
         </style></head><body><div class="md-viewport">\(inner)</div>\(mermaid ? Self.mermaidScripts : "")</body></html>
         """
@@ -253,6 +253,7 @@ struct MarkdownWebView: UIViewRepresentable {
     @Binding var height: CGFloat
     var onWorkspaceFile: ((String) -> Void)? = nil
     var scrollEnabled: Bool = false
+    var zoomable: Bool = false
     @EnvironmentObject var appearance: Appearance
 
     func makeCoordinator() -> Coord { Coord() }
@@ -267,6 +268,8 @@ struct MarkdownWebView: UIViewRepresentable {
         w.scrollView.isScrollEnabled = false
         w.scrollView.bounces = false
         w.scrollView.contentInsetAdjustmentBehavior = .never
+        w.scrollView.minimumZoomScale = 1
+        w.scrollView.maximumZoomScale = 1
         w.isOpaque = false
         w.backgroundColor = .clear
         w.scrollView.backgroundColor = .clear
@@ -284,19 +287,23 @@ struct MarkdownWebView: UIViewRepresentable {
         context.coordinator.height = $height
         context.coordinator.onWorkspaceFile = onWorkspaceFile
         // Document stays viewport-sized; scrolling happens inside .md-viewport, not by growing WKWebView.
-        webView.scrollView.isScrollEnabled = false
-        webView.scrollView.bounces = false
-        if webView.scrollView.contentOffset.y != 0 {
+        webView.scrollView.isScrollEnabled = zoomable || scrollEnabled
+        webView.scrollView.bounces = zoomable
+        webView.scrollView.minimumZoomScale = 1
+        webView.scrollView.maximumZoomScale = zoomable ? 5 : 1
+        if !zoomable, webView.scrollView.contentOffset.y != 0 {
             webView.scrollView.setContentOffset(.zero, animated: false)
         }
-        context.coordinator.scrollEnabled = scrollEnabled
-        webView.evaluateJavaScript(MarkdownHeight.viewportSizeJavaScript(viewportPx: webView.bounds.height, scrollEnabled: scrollEnabled), completionHandler: nil)
-        let key = "\(text)|\(appearance.fontScale)|\(appearance.theme)"
+        context.coordinator.scrollEnabled = scrollEnabled || zoomable
+        context.coordinator.zoomable = zoomable
+        let viewportPx = zoomable ? 0 : webView.bounds.height
+        webView.evaluateJavaScript(MarkdownHeight.viewportSizeJavaScript(viewportPx: viewportPx, scrollEnabled: scrollEnabled || zoomable), completionHandler: nil)
+        let key = "\(text)|\(appearance.fontScale)|\(appearance.theme)|\(zoomable)"
         if context.coordinator.lastKey != key {
             context.coordinator.lastKey = key
             context.coordinator.pageReady = false
             let px = webView.bounds.height
-            webView.loadHTMLString(MarkdownHTML.from(text, fontScale: appearance.fontScale, theme: appearance.theme, viewportPx: px > 0 ? px : nil), baseURL: nil)
+            webView.loadHTMLString(MarkdownHTML.from(text, fontScale: appearance.fontScale, theme: appearance.theme, viewportPx: zoomable ? nil : (px > 0 ? px : nil), zoomable: zoomable), baseURL: nil)
         }
     }
 
@@ -306,10 +313,12 @@ struct MarkdownWebView: UIViewRepresentable {
         var height: Binding<CGFloat> = .constant(120)
         var onWorkspaceFile: ((String) -> Void)?
         var scrollEnabled = false
+        var zoomable = false
 
         func measureIfReady(_ webView: WKWebView) {
             guard pageReady, webView.bounds.width > 0 else { return }
-            webView.evaluateJavaScript(MarkdownHeight.viewportSizeJavaScript(viewportPx: webView.bounds.height, scrollEnabled: scrollEnabled), completionHandler: nil)
+            let viewportPx = zoomable ? 0 : webView.bounds.height
+            webView.evaluateJavaScript(MarkdownHeight.viewportSizeJavaScript(viewportPx: viewportPx, scrollEnabled: scrollEnabled || zoomable), completionHandler: nil)
             webView.evaluateJavaScript(MarkdownHeight.measureJavaScript) { val, _ in
                 let h = CGFloat((val as? NSNumber)?.doubleValue ?? 0)
                 DispatchQueue.main.async {

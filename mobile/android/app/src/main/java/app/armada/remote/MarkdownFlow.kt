@@ -356,7 +356,7 @@ fun NativeTable(table: MdBlock.Table, colors: MarkdownColors, onWorkspaceFile: (
         val minWidths = (0 until cols).map { c ->
             val headMin = if (c < table.head.size) longestToken(table.head[c], headerStyle) else 0f
             val bodyMin = table.body.maxOfOrNull { row -> if (c < row.size) longestToken(row[c], cellStyle) else 0f } ?: 0f
-            maxOf(headMin, bodyMin, MarkdownBlocks.TABLE_SIZE) + pad
+            maxOf(headMin, bodyMin, MarkdownBlocks.tableReadableMinWidth(pad = 0f)) + pad
         }
         preferred to minWidths
     }

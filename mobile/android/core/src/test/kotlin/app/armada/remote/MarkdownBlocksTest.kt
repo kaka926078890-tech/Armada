@@ -192,6 +192,7 @@ class MarkdownBlocksTest {
         assertEquals("Windows", MarkdownBlocks.tableUnbreakableSample("Windows「点击助理会不停新建对话」"))
         assertEquals("17", MarkdownBlocks.tableUnbreakableSample("17:42"))
         assertEquals("chatGenerationUUID", MarkdownBlocks.tableUnbreakableSample("chatGenerationUUID"))
+        assertEquals(12f * 4f + 16f, MarkdownBlocks.tableReadableMinWidth())
     }
 
     @Test

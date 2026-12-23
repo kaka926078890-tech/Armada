@@ -54,7 +54,7 @@ body {
   word-wrap: break-word;
   overflow-wrap: anywhere;
 }
-.md-viewport { height: auto; max-height: var(--armada-vh, none); overflow-x: hidden; overflow-y: hidden; -webkit-overflow-scrolling: touch; }
+.md-viewport { height: auto; max-height: var(--armada-vh, none); overflow-x: auto; overflow-y: hidden; -webkit-overflow-scrolling: touch; }
 img, video, canvas { max-width: 100%; max-height: min(720px, var(--armada-vh, 720px)); height: auto; }
 h1 { font-size: calc(16px * var(--md-scale)); font-weight: 600; margin: 12px 0 4px; color: $heading; }
 h2 { font-size: calc(15px * var(--md-scale)); font-weight: 600; margin: 12px 0 4px; color: $heading; }
@@ -82,8 +82,8 @@ table { border-collapse: collapse; font-size: calc(12px * var(--md-scale)); marg
 th, td { border: 1px solid $border; padding: 4px 8px; text-align: left; vertical-align: top; }
 th { font-weight: 600; }
 .wrap { overflow: auto; margin: 0 0 8px; max-width: 100%; max-height: min(720px, var(--armada-vh, 720px)); }
-.mermaid { margin: 0 0 8px; overflow: auto; background: transparent; max-width: 100%; max-height: min(720px, var(--armada-vh, 720px)); }
-.mermaid svg { max-width: 100%; max-height: min(720px, var(--armada-vh, 720px)); height: auto; }
+.mermaid { margin: 0 0 8px; overflow: auto; background: transparent; max-width: 100%; }
+.mermaid svg { display: block; max-width: 100%; width: auto; height: auto; max-height: none; }
 .mermaid .background { fill: transparent !important; }
 </style></head><body><div class="md-viewport">$inner</div>$scripts</body></html>"""
     }

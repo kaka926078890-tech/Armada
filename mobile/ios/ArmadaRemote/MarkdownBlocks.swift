@@ -339,6 +339,12 @@ enum MarkdownBlocks {
     static let tableCellPadH: CGFloat = 8
     static let tableBorder: CGFloat = 1
     static let tableBorderCollapse = true
+    /// Keep at least four CJK glyphs so headers such as「截图标注」do not wrap to one character.
+    static let tableReadableChars: CGFloat = 4
+
+    static func tableReadableMinWidth(fontSize: CGFloat = tableSize, pad: CGFloat = tableCellPadH * 2) -> CGFloat {
+        fontSize * tableReadableChars + pad
+    }
 
     static func bodyLineHeight(_ size: CGFloat = bodySize) -> CGFloat { size * lineHeight }
 
@@ -686,17 +692,21 @@ struct MarkdownBlockColumn: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+        .fixedSize(horizontal: false, vertical: true)
     }
 }
 
 struct CollapsedPlainPreview: View {
     let text: String
+    @EnvironmentObject var appearance: Appearance
 
     var body: some View {
+        let size = MarkdownBlocks.bodySize * MarkdownBlocks.mdScale(appearance.fontScale)
         Text(text)
-            .font(.system(size: MarkdownBlocks.bodySize))
-            .lineSpacing(MarkdownBlocks.bodyLineHeight() - MarkdownBlocks.bodySize)
+            .font(Font(markdownUIFont(size: size, weight: .regular)))
+            .lineSpacing(MarkdownBlocks.bodyLineHeight(size) - size)
             .frame(maxWidth: .infinity, alignment: .leading)
+            .fixedSize(horizontal: false, vertical: true)
     }
 }
 
@@ -790,6 +800,7 @@ struct MarkdownInlineText: View {
                 }
                 return .systemAction
             })
+            .lineSpacing(max(MarkdownBlocks.bodyLineHeight(size) - size, 0))
             .frame(maxWidth: fillWidth ? .infinity : nil, alignment: .leading)
             .fixedSize(horizontal: false, vertical: true)
     }
@@ -797,10 +808,8 @@ struct MarkdownInlineText: View {
     private var attributed: AttributedString {
         var out = AttributedString()
         let paragraph = NSMutableParagraphStyle()
-        paragraph.minimumLineHeight = MarkdownBlocks.bodyLineHeight(size)
-        paragraph.maximumLineHeight = MarkdownBlocks.bodyLineHeight(size)
-        // overflow-wrap: anywhere — break mid-token only when a long token would overflow.
-        paragraph.lineBreakMode = .byCharWrapping
+        // Word wrap keeps Latin tokens intact; CJK still breaks between glyphs.
+        paragraph.lineBreakMode = .byWordWrapping
         paragraph.lineBreakStrategy = .standard
         for span in spans {
             var piece: AttributedString
@@ -874,7 +883,7 @@ struct NativeMarkdownTable: View {
             }
             let headMin = c < head.count ? longest(head[c], bold: true) : 0
             let bodyMin = rows.map { row in c < row.count ? longest(row[c], bold: false) : 0 }.max() ?? 0
-            return max(headMin, bodyMin, fontSize) + pad
+            return max(headMin, bodyMin, MarkdownBlocks.tableReadableMinWidth(fontSize: fontSize, pad: 0)) + pad
         }
         let layout = MarkdownBlocks.tableColumnLayout(
             preferredWidths: preferred,
@@ -925,7 +934,7 @@ struct NativeMarkdownTable: View {
     }
 
     private func measure(_ text: String, size: CGFloat, bold: Bool) -> CGFloat {
-        let font = UIFont.systemFont(ofSize: size, weight: bold ? .semibold : .regular)
+        let font = markdownUIFont(size: size, weight: bold ? .semibold : .regular)
         let bounds = (text as NSString).boundingRect(
             with: CGSize(width: CGFloat.greatestFiniteMagnitude, height: font.lineHeight),
             options: [.usesLineFragmentOrigin, .usesFontLeading],
@@ -977,23 +986,66 @@ struct MarkdownDocumentView: View {
 /// at unbounded height.
 struct MarkdownMermaidIsland: View {
     let code: String
-    @State private var measured: CGFloat = 80
+    @State private var measured: CGFloat = 120
+    @State private var expanded = false
+    @Environment(\.hub) private var hub
 
     var body: some View {
         let cap = currentMarkdownSafeMaxHeight()
         let shown = MarkdownBlocks.mermaidIslandHeight(measured, cap: cap)
-        MarkdownWebView(
-            text: "```mermaid\n\(code)\n```",
-            height: $measured,
-            scrollEnabled: measured > shown + 0.5
-        )
-        .frame(height: shown, alignment: .top)
-        .clipped()
+        VStack(alignment: .leading, spacing: 6) {
+            MarkdownWebView(
+                text: "```mermaid\n\(code)\n```",
+                height: $measured,
+                scrollEnabled: measured > shown + 0.5
+            )
+            .frame(height: shown, alignment: .top)
+            .clipped()
+            Button {
+                expanded = true
+            } label: {
+                Text("点击放大查看")
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(hub.mutedForeground)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("放大流程图")
+        }
+        .sheet(isPresented: $expanded) {
+            MermaidZoomSheet(code: code)
+        }
+    }
+}
+
+private struct MermaidZoomSheet: View {
+    let code: String
+    @Environment(\.dismiss) private var dismiss
+    @EnvironmentObject var appearance: Appearance
+    @State private var measured: CGFloat = 240
+
+    var body: some View {
+        NavigationStack {
+            MarkdownWebView(
+                text: "```mermaid\n\(code)\n```",
+                height: $measured,
+                scrollEnabled: true,
+                zoomable: true
+            )
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(appearance.theme == "light" ? Color.white : Color(hex: 0x0A0A0A))
+            .navigationTitle("流程图")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("关闭") { dismiss() }
+                }
+            }
+        }
     }
 }
 
 
-private func markdownUIFont(size: CGFloat, weight: Font.Weight, italic: Bool = false, mono: Bool = false) -> UIFont {
+func markdownUIFont(size: CGFloat, weight: Font.Weight, italic: Bool = false, mono: Bool = false) -> UIFont {
     let uiWeight: UIFont.Weight
     switch weight {
     case .semibold: uiWeight = .semibold

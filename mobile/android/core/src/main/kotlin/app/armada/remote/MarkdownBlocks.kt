@@ -358,6 +358,11 @@ object MarkdownBlocks {
     const val TABLE_BORDER = 1f
     /** Draw a single shared grid (outer stroke + internal rules only). */
     const val TABLE_BORDER_COLLAPSE = true
+    /** Keep at least four CJK glyphs so headers do not wrap to one character. */
+    const val TABLE_READABLE_CHARS = 4f
+
+    fun tableReadableMinWidth(fontSize: Float = TABLE_SIZE, pad: Float = TABLE_CELL_PAD_H * 2f): Float =
+        fontSize * TABLE_READABLE_CHARS + pad
 
     fun bodyLineHeight(size: Float = BODY_SIZE): Float = size * LINE_HEIGHT
 

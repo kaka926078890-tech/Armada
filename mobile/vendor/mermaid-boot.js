@@ -8,6 +8,25 @@
       if (window.ArmadaMermaid && window.ArmadaMermaid.done) window.ArmadaMermaid.done();
     } catch (e2) {}
   }
+  /* mermaid 12 writes width="100%" and no height. Without a viewBox size the
+     island CSS can collapse the SVG or shrink it to the first 80px frame. */
+  function pinSvg(svg) {
+    if (!svg || !svg.viewBox || !svg.viewBox.baseVal) return;
+    var box = svg.viewBox.baseVal;
+    if (!(box.width > 0) || !(box.height > 0)) return;
+    svg.removeAttribute("width");
+    svg.removeAttribute("height");
+    svg.setAttribute("width", String(box.width));
+    svg.setAttribute("height", String(box.height));
+    svg.style.maxWidth = "100%";
+    svg.style.height = "auto";
+    svg.style.maxHeight = "none";
+    svg.style.width = "auto";
+  }
+  function pinAll() {
+    var nodes = document.querySelectorAll(".mermaid svg");
+    for (var i = 0; i < nodes.length; i++) pinSvg(nodes[i]);
+  }
   function go() {
     if (!window.mermaid) { notify(); return; }
     window.mermaid.initialize({
@@ -23,7 +42,13 @@
       flowchart: { useMaxWidth: true },
       sequence: { useMaxWidth: true }
     });
-    Promise.resolve(window.mermaid.run({ querySelector: ".mermaid", suppressErrors: true })).then(notify, notify);
+    Promise.resolve(window.mermaid.run({ querySelector: ".mermaid", suppressErrors: true })).then(function () {
+      pinAll();
+      notify();
+    }, function () {
+      pinAll();
+      notify();
+    });
   }
   go();
 })();
