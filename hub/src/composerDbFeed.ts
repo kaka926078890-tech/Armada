@@ -6,11 +6,11 @@ import { parseAttachmentIds } from "./blobs";
 import { ACTIVE_STATUSES } from "./concurrency";
 import { listAdoptCandidates } from "./composerAdopt";
 import {
-  composerBindAnchor, composerFeedWatches, composerTreeBusy,
-  cursorFromEmitted, HEADER_CREATED_SKEW_MS, matchComposer, pickLocalMachineId, planComposerTick,
+  cheapComposerTreeBusy, composerBindAnchor, composerFeedWatches, composerTreeBusy,
+  cursorFromEmitted, emptyComposerReadCache, HEADER_CREATED_SKEW_MS, matchComposer, pickLocalMachineId, planComposerTick,
   readComposerHead, readComposerTurnInFlight, readComposerView, readHeaderCandidates, seedCursor,
   unlatchForStopResend,
-  type ComposerCursor, type ComposerView,
+  type ComposerCursor, type ComposerReadCache, type ComposerView,
 } from "./composerDb";
 import { ingestEvent } from "./ingest";
 import type { Registry } from "./registry";
@@ -109,9 +109,20 @@ export function startComposerFeed(opts: {
   cursorPath?: string | null;
 }): { stop(): void } {
   const cursors = new Map<string, ComposerCursor>();
+  const views = new Map<string, ComposerReadCache>();
+  const promptCache = new Map<string, string | null>();
   let cursor: Database | null = null;
+  let ticking = false;
   let seq = Date.now() * 1000;
   const nextSeq = () => ++seq;
+  const cacheFor = (cid: string): ComposerReadCache => {
+    let cache = views.get(cid);
+    if (!cache) {
+      cache = emptyComposerReadCache();
+      views.set(cid, cache);
+    }
+    return cache;
+  };
 
   const open = (): Database | null => {
     if (cursor) return cursor;
@@ -119,6 +130,7 @@ export function startComposerFeed(opts: {
     if (!path || !existsSync(path)) return null;
     try {
       cursor = new Database(path, { readonly: true });
+      cursor.exec("PRAGMA cache_size=-32768");
     } catch {
       return null;
     }
@@ -140,12 +152,16 @@ export function startComposerFeed(opts: {
   });
 
   const tick = () => {
+    if (ticking) return;
+    ticking = true;
     try {
       tickBody();
     } catch (err) {
       console.error("composer-db tick", err);
       try { cursor?.close(); } catch { /* retry next tick */ }
       cursor = null;
+    } finally {
+      ticking = false;
     }
   };
 
@@ -176,7 +192,7 @@ export function startComposerFeed(opts: {
     ));
     if (pending.length) {
       const since = Math.min(...pending.map((r) => composerBindAnchor(r))) - HEADER_CREATED_SKEW_MS;
-      const headers = readHeaderCandidates(db, since);
+      const headers = readHeaderCandidates(db, since, promptCache);
       const bound = new Set(runs.map((r) => r.conversation_id).filter((x): x is string => !!x));
       for (const run of pending) {
         const cid = matchComposer(headers, {
@@ -222,13 +238,13 @@ export function startComposerFeed(opts: {
         }
       }
       // 有过子代理记录时仍要读库看子 inFlight；勿用 closed 粘滞跳过。
-      const trackedKids = !!cur && Object.keys(cur.children).length > 0;
-      if (cur && !head.generationId && cur.stopped && !trackedKids && cur.idleKey === head.idleKey) continue;
-      const snap = readComposerView(db, cid);
+      const busy = cheapComposerTreeBusy(db, cid);
+      if (cur && !busy && cur.stopped && cur.idleKey === head.idleKey) continue;
+      const snap = readComposerView(db, cid, cacheFor(cid));
       if (!snap) continue;
       const children: ComposerView[] = [];
       for (const id of snap.subagentIds) {
-        const child = readComposerView(db, id);
+        const child = readComposerView(db, id, cacheFor(id));
         if (child) children.push(child);
       }
       if (!cur) {
@@ -259,7 +275,7 @@ export function startComposerFeed(opts: {
         }
       }
       const planned = planComposerTick(snap, children, cur, run.live_generation_id);
-      planned.cursor.idleKey = !head.generationId && planned.cursor.stopped ? head.idleKey : "";
+      planned.cursor.idleKey = planned.cursor.stopped && !cheapComposerTreeBusy(db, cid) ? head.idleKey : "";
       cursors.set(run.id, planned.cursor);
       let sentStop = false;
       for (const ev of planned.events) {
@@ -302,6 +318,8 @@ export function startComposerFeed(opts: {
     stop() {
       clearInterval(timer);
       opts.runs.setComposerInFlightProbe(null);
+      views.clear();
+      promptCache.clear();
       try { cursor?.close(); } catch { /* already closed */ }
       cursor = null;
     },

@@ -968,7 +968,15 @@ export function segmentChat(blocks: ChatBlock[]): ChatSegment[] {
   return out;
 }
 
-export const INITIAL_VISIBLE_TURNS = 3;
+export const INITIAL_VISIBLE_TURNS = 1;
+export const LOAD_MORE_TURNS = 5;
+
+const BODY_KINDS = new Set(["user", "assistant", "notice", "ask", "turn_end"]);
+
+/** 详情默认只画正文。思考、工具、过程折叠不进这一层。 */
+export function bodyChatBlocks(blocks: ChatBlock[]): ChatBlock[] {
+  return blocks.filter((b) => BODY_KINDS.has(b.kind));
+}
 
 export function splitChatTurns(blocks: ChatBlock[]): ChatBlock[][] {
   const turns: ChatBlock[][] = [];

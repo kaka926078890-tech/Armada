@@ -4,8 +4,8 @@ import type { Machine, RunEvent } from "../types";
 import { workspaceFolderName, cardHeadline, runDisplayName, cardPromptLines, canRetryRun, CDP_NOT_READY_COPY, resumeStallCopy, terminalReasonCopy, workspaceAllowsCommandSubmit, type RunRow } from "../boardState";
 import ChatThread from "./ChatThread";
 import FilePreview from "./FilePreview";
-import { eventsToChat, mergePendingAsk, mergeOutboundChat, outboundUserText, heldOutbound, queuedOutbound, stampOutboundImages, userMessageCaption, INITIAL_VISIBLE_TURNS, initialHiddenPrefixTurns, recentTurnsWindow, stampFallbackImageIds } from "../chatView";
-import { collectEventPages, mergeEvents, createForwardGate, EVENT_PAGE_SIZE, hasOlderEvents, olderEventsQuery, shouldLoadOlder, prependPreserveScroll, sseShouldPullEvents, stickAfterContentResize } from "../loadEvents";
+import { eventsToChat, mergePendingAsk, mergeOutboundChat, outboundUserText, heldOutbound, queuedOutbound, stampOutboundImages, userMessageCaption, INITIAL_VISIBLE_TURNS, LOAD_MORE_TURNS, bodyChatBlocks, stampFallbackImageIds } from "../chatView";
+import { shouldLoadOlder, prependPreserveScroll, sseShouldPullEvents, stickAfterContentResize } from "../loadEvents";
 import { attachmentPickMessage, mergeAttachmentFiles, parseRunAttachmentIds, uploadErrorMessage, MAX_CONSOLE_ATTACHMENTS } from "../attachments";
 import { AttachFilesButton, AttachmentList } from "./ConsoleFilePicker";
 import { HubImageRow } from "./ImageThumb";
@@ -132,7 +132,9 @@ export default function RunDetail({
   const [askError, setAskError] = useState("");
   const [askFailSeq, setAskFailSeq] = useState(0);
   const [filePath, setFilePath] = useState<string | null>(null);
-  const [hiddenPrefixTurns, setHiddenPrefixTurns] = useState(0);
+  const [visibleTurns, setVisibleTurns] = useState(INITIAL_VISIBLE_TURNS);
+  const [threadHasOlder, setThreadHasOlder] = useState(false);
+  const [pendingSend, setPendingSend] = useState("");
   const [loadingOlder, setLoadingOlder] = useState(false);
   const scrollRef = useRef<HTMLDivElement>(null);
   const contentRef = useRef<HTMLDivElement>(null);
@@ -156,7 +158,8 @@ export default function RunDetail({
   const loadingOlderRef = useRef(false);
   const preserveRef = useRef<{ scrollTop: number; scrollHeight: number } | null>(null);
   const eventsRef = useRef<RunEvent[]>([]);
-  const hiddenPrefixRef = useRef(0);
+  const visibleTurnsRef = useRef(INITIAL_VISIBLE_TURNS);
+  const threadHasOlderRef = useRef(false);
 
   useEffect(() => { reloadSnippets?.(); }, [runId, reloadSnippets]);
 
@@ -181,7 +184,9 @@ export default function RunDetail({
     setEditingTitle(false);
     setTitleError("");
     setFilePath(null);
-    setHiddenPrefixTurns(0);
+    setVisibleTurns(INITIAL_VISIBLE_TURNS);
+    setThreadHasOlder(false);
+    setPendingSend("");
     setLoadingOlder(false);
     sendingRef.current = false;
     setSending(false);
@@ -192,7 +197,8 @@ export default function RunDetail({
     loadingOlderRef.current = false;
     preserveRef.current = null;
     eventsRef.current = [];
-    hiddenPrefixRef.current = 0;
+    visibleTurnsRef.current = INITIAL_VISIBLE_TURNS;
+    threadHasOlderRef.current = false;
 
     api.run(runId).then((r) => {
       if (aborted) return;
@@ -200,49 +206,25 @@ export default function RunDetail({
       setRun(r);
     }).catch(() => { if (!aborted) setLoadError("任务详情加载失败（hub 不可达）"); });
 
-    const applyEvents = (incoming: RunEvent[], mode: "replace" | "merge") => {
-      if (mode === "replace") {
-        seqRef.current = incoming.at(-1)?.seq ?? 0;
-        eventsRef.current = incoming;
-        setEvents(incoming);
-        return;
-      }
-      setEvents((prev) => {
-        const next = mergeEvents(prev, incoming);
-        seqRef.current = next.at(-1)?.seq ?? 0;
-        eventsRef.current = next;
-        return next;
-      });
+    const applyEvents = (incoming: RunEvent[]) => {
+      seqRef.current = incoming.at(-1)?.seq ?? 0;
+      eventsRef.current = incoming;
+      setEvents(incoming);
     };
 
-    const fetchForward = createForwardGate(() =>
-      collectEventPages(
-        (after) => api.events(runId, { afterSeq: after, limit: EVENT_PAGE_SIZE }) as Promise<RunEvent[]>,
-        seqRef.current,
-        EVENT_PAGE_SIZE,
-      )
-        .then((evs) => {
-          if (aborted || !Array.isArray(evs) || evs.length === 0) return;
-          applyEvents(evs, "merge");
+    const pullThread = () =>
+      api.thread(runId, { turns: visibleTurnsRef.current })
+        .then((page) => {
+          if (aborted) return;
+          const list = Array.isArray(page?.events) ? page.events as RunEvent[] : [];
+          applyEvents(list);
+          threadHasOlderRef.current = page?.hasOlder === true;
+          setThreadHasOlder(threadHasOlderRef.current);
+          tailReady.current = true;
         })
-        .catch(() => { if (!aborted) setLoadError("事件加载失败（hub 不可达）"); }),
-    );
+        .catch(() => { if (!aborted) setLoadError("事件加载失败（hub 不可达）"); });
 
-    api.events(runId, { fromEnd: true, limit: EVENT_PAGE_SIZE })
-      .then((evs) => {
-        if (aborted) return;
-        const list = Array.isArray(evs) ? evs as RunEvent[] : [];
-        applyEvents(list, "replace");
-        if (windowInited.current !== runId) {
-          const hidden = initialHiddenPrefixTurns(eventsToChat(list));
-          windowInited.current = runId;
-          hiddenPrefixRef.current = hidden;
-          setHiddenPrefixTurns(hidden);
-        }
-        tailReady.current = true;
-        if (seqRef.current > 0) fetchForward();
-      })
-      .catch(() => { if (!aborted) setLoadError("事件加载失败（hub 不可达）"); });
+    void pullThread();
 
     const es = new EventSource(api.streamUrl(runId));
     es.onmessage = (e) => {
@@ -253,7 +235,7 @@ export default function RunDetail({
         setAskError("提交失败，请到本机点 Continue / Skip");
         setAskFailSeq((n) => n + 1);
       }
-      if (sseShouldPullEvents(data.type) && tailReady.current) fetchForward();
+      if (sseShouldPullEvents(data.type) && tailReady.current) void pullThread();
       if (data.type === "run.status" || data.type === "run.archived" || data.type === "run.outbound") {
         api.run(runId).then((r) => {
           if (aborted) return;
@@ -269,23 +251,20 @@ export default function RunDetail({
   const loadOlder = useCallback(() => {
     const el = scrollRef.current;
     if (el) preserveRef.current = { scrollTop: el.scrollTop, scrollHeight: el.scrollHeight };
-    if (hiddenPrefixRef.current > 0) {
-      const next = Math.max(0, hiddenPrefixRef.current - INITIAL_VISIBLE_TURNS);
-      hiddenPrefixRef.current = next;
-      setHiddenPrefixTurns(next);
-      return;
-    }
-    const q = olderEventsQuery(eventsRef.current);
-    if (!q || loadingOlderRef.current) return;
+    if (!threadHasOlderRef.current || loadingOlderRef.current) return;
     loadingOlderRef.current = true;
     setLoadingOlder(true);
-    void api.events(runId, { beforeSeq: q.beforeSeq, limit: EVENT_PAGE_SIZE })
-      .then((evs) => {
-        if (!Array.isArray(evs) || evs.length === 0) return;
-        const next = mergeEvents(eventsRef.current, evs as RunEvent[]);
-        eventsRef.current = next;
-        seqRef.current = next.at(-1)?.seq ?? seqRef.current;
-        setEvents(next);
+    const nextTurns = visibleTurnsRef.current + LOAD_MORE_TURNS;
+    void api.thread(runId, { turns: nextTurns })
+      .then((page) => {
+        const list = Array.isArray(page?.events) ? page.events as RunEvent[] : [];
+        visibleTurnsRef.current = nextTurns;
+        setVisibleTurns(nextTurns);
+        eventsRef.current = list;
+        seqRef.current = list.at(-1)?.seq ?? 0;
+        setEvents(list);
+        threadHasOlderRef.current = page?.hasOlder === true;
+        setThreadHasOlder(threadHasOlderRef.current);
       })
       .catch(() => setLoadError("事件加载失败（hub 不可达）"))
       .finally(() => {
@@ -320,7 +299,7 @@ export default function RunDetail({
     }
     if (stickRef.current) pinToEnd(el);
     else heightRef.current = el.scrollHeight;
-  }, [events, runId, hiddenPrefixTurns, pinToEnd]);
+  }, [events, runId, visibleTurns, pinToEnd]);
 
   useEffect(() => {
     const content = contentRef.current;
@@ -354,7 +333,9 @@ export default function RunDetail({
 
   const sendFollowup = useCallback((e?: FormEvent) => {
     e?.preventDefault();
-    if (!run || (!followup.trim() && followupFiles.length === 0)) return;
+    const text = followup.trim();
+    const files = followupFiles;
+    if (!run || (!text && files.length === 0)) return;
     if (!followReady) {
       setFollowupError(CDP_NOT_READY_COPY);
       return;
@@ -362,12 +343,18 @@ export default function RunDetail({
     if (!tryBeginFollowupSend(sendingRef)) return;
     setSending(true);
     setFollowupError("");
+    setFollowup("");
+    setPendingSend(text);
     const epoch = sendEpoch.current;
     const sentAt = Date.now();
     const startedBefore = run.started_at ?? null;
+    const restoreDraft = () => {
+      setPendingSend("");
+      setFollowup((cur) => (cur.trim() ? cur : text));
+    };
     const acceptSend = (next?: RunRow) => {
       if (next) setRun(next);
-      sentPromptRef.current = followup.trim();
+      sentPromptRef.current = text;
       sendAfterSeq.current = seqRef.current;
       outboundAfterRef.current = Math.max(0, ...(run.outbound ?? []).map((row) => row.created_at));
       sawDispatchedRef.current = false;
@@ -377,16 +364,21 @@ export default function RunDetail({
     void (async () => {
       try {
         const ids: string[] = [];
-        if (chatgptFollow && followupFiles.length > 0) {
+        if (chatgptFollow && files.length > 0) {
           setFollowupError("Codex 续聊这一轮只发文字。");
+          restoreDraft();
           return;
         }
-        for (const f of followupFiles) {
+        for (const f of files) {
           const r = await api.uploadBlob(f);
-          if (r.error || !r.blob) { setFollowupError(uploadErrorMessage(r.error) ?? r.error ?? "上传失败"); return; }
+          if (r.error || !r.blob) {
+            setFollowupError(uploadErrorMessage(r.error) ?? r.error ?? "上传失败");
+            restoreDraft();
+            return;
+          }
           ids.push(r.blob.id);
         }
-        const r = await api.followup(run.id, followup.trim(), ids, pickedModel || undefined, selectedModelParams(models, pickedModel, paramValues));
+        const r = await api.followup(run.id, text, ids, pickedModel || undefined, selectedModelParams(models, pickedModel, paramValues));
         if (r?.error) {
           setFollowupError(r.error === "INJECT_SLOT_BUSY"
             ? "正在把另一条任务打进 Composer，几秒后再发即可；对方跑着不影响续聊。"
@@ -400,26 +392,31 @@ export default function RunDetail({
                   : r.error === "CDP_NOT_READY" ? CDP_NOT_READY_COPY
                   : r.error === "WORKSPACE_NOT_OPEN" ? "工作区没有打开。"
                   : r.error);
+          restoreDraft();
           return;
         }
         acceptSend(r?.run);
       } catch (err) {
         if (!isFollowupTransportError(err)) {
           setFollowupError(String(err));
+          restoreDraft();
           return;
         }
         let landed = false;
         try {
           const latest = await api.run(run.id) as RunRow & { error?: string };
           landed = !latest?.error && followupLandedAfterTransportError({
-            prompt: followup.trim(),
+            prompt: text,
             sentAt,
             before: { startedAt: startedBefore },
             after: { startedAt: latest?.started_at, outbound: latest?.outbound },
           });
           if (landed) acceptSend(latest);
         } catch { landed = false; }
-        if (!landed) setFollowupError(FOLLOWUP_TRANSPORT_MISS);
+        if (!landed) {
+          setFollowupError(FOLLOWUP_TRANSPORT_MISS);
+          restoreDraft();
+        }
       }
       finally {
         if (sendEpoch.current === epoch) {
@@ -463,7 +460,10 @@ export default function RunDetail({
       restoreHubRef.current = true;
       requestDesktop("raise");
     }
-    if (!next.awaiting) setAwaitingInject(false);
+    if (!next.awaiting) {
+      setAwaitingInject(false);
+      setPendingSend("");
+    }
     if (next.draft !== followup) setFollowup(next.draft);
     if (next.clearFiles) setFollowupFiles([]);
   }, [awaitingInject, draftRunId, events, followup, run?.outbound, run?.status, runId]);
@@ -506,15 +506,18 @@ export default function RunDetail({
   };
   const chatAll = stampFallbackImageIds(
     mergePendingAsk(mergeOutboundChat(
-      stampOutboundImages(eventsToChat(events), run.image_donors),
+      stampOutboundImages(bodyChatBlocks(eventsToChat(events)), run.image_donors),
       run.outbound,
     ), run.pending_ask),
     parseRunAttachmentIds(run.attachments),
   );
+  const pendingShown = pendingSend.trim() && !chatAll.some((b) => b.kind === "user" && b.text.trim() === pendingSend.trim())
+    ? [...chatAll, { kind: "user" as const, text: pendingSend.trim(), seq: (chatAll.at(-1)?.seq ?? 0) + 1 }]
+    : chatAll;
   const queued = queuedOutbound(run.outbound);
   const held = heldOutbound(run.outbound);
-  const chat = recentTurnsWindow(chatAll, hiddenPrefixTurns);
-  const hasOlder = hiddenPrefixTurns > 0 || hasOlderEvents(events);
+  const chat = pendingShown;
+  const hasOlder = threadHasOlder;
   const titleText = cardHeadline(run) || "图片";
   const promptLines = cardPromptLines(run);
   const commitTitle = () => {
@@ -652,7 +655,7 @@ export default function RunDetail({
           });
           if (shouldLoadOlder({
             scrollTop: el.scrollTop,
-            hasOlder: hiddenPrefixRef.current > 0 || hasOlderEvents(eventsRef.current),
+            hasOlder: threadHasOlderRef.current,
             loading: loadingOlderRef.current,
           })) loadOlder();
         }}
@@ -794,7 +797,7 @@ export default function RunDetail({
               />
               <div className="flex items-center gap-1">
                 <AttachFilesButton files={followupFiles} onFiles={setFollowupFiles} maxAttachments={maxAttachments} onRejected={setFollowupError} />
-                <Button type="button" data-armada-send="" disabled={!followReady || sending || awaitingInject || (!followup.trim() && followupFiles.length === 0)} className="shrink-0" onMouseDown={(e) => e.preventDefault()} onClick={() => sendFollowup()}>发送</Button>
+                <Button type="button" data-armada-send="" disabled={!followReady || sending || (!followup.trim() && followupFiles.length === 0)} className="shrink-0" onMouseDown={(e) => e.preventDefault()} onClick={() => sendFollowup()}>发送</Button>
               </div>
             </div>
           </div>

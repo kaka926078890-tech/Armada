@@ -1608,9 +1608,9 @@ struct DispatchSheet: View {
                 run = try await session.api().dispatch(workspaceId: live.workspaceId, prompt: text, attachmentIds: ids, model: model, modelParams: pickedModelParams)
             }
             err = nil
-            await session.refresh()
             onDone(run.column)
             dismiss()
+            Task { await session.refresh() }
         } catch {
             if let e = error as? RelayAPIError, case .http(404, _) = e {
                 blobsAvailable = false
@@ -2444,7 +2444,7 @@ struct ChatHistoryView: View {
 
     private func reload() async {
         do {
-            page = try await session.api().chat(runId: runId)
+            page = try await session.api().chat(runId: runId, turns: "all")
             err = nil
             loaded = true
         } catch {

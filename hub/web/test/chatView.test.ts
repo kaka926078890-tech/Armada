@@ -1177,13 +1177,13 @@ describe("recentTurnsWindow", () => {
     return out;
   };
 
-  test("first paint keeps the last 3 turns and hides the prefix", () => {
-    expect(INITIAL_VISIBLE_TURNS).toBe(3);
+  test("first paint keeps the last turn and hides the prefix", () => {
+    expect(INITIAL_VISIBLE_TURNS).toBe(1);
     const blocks = turns(5);
-    expect(initialHiddenPrefixTurns(blocks)).toBe(2);
-    const visible = recentTurnsWindow(blocks, 2);
+    expect(initialHiddenPrefixTurns(blocks)).toBe(4);
+    const visible = recentTurnsWindow(blocks, 4);
     expect(visible.map((b) => b.kind === "user" || b.kind === "assistant" ? b.text : "")).toEqual([
-      "u3", "a3", "u4", "a4", "u5", "a5",
+      "u5", "a5",
     ]);
   });
 
@@ -1194,8 +1194,8 @@ describe("recentTurnsWindow", () => {
     ]);
   });
 
-  test("fewer than 3 turns shows everything", () => {
-    const blocks = turns(2);
+  test("a single turn shows everything", () => {
+    const blocks = turns(1);
     expect(initialHiddenPrefixTurns(blocks)).toBe(0);
     expect(recentTurnsWindow(blocks, 0)).toEqual(blocks);
   });

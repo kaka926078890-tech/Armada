@@ -1821,7 +1821,7 @@ fun ChatHistoryScreen(vm: SessionVm, runId: String, onBack: () -> Unit) {
     val scope = rememberCoroutineScope()
     suspend fun reload() {
         try {
-            page = vm.api().chat(runId)
+            page = vm.api().chat(runId, turns = "all")
             err = null
         } catch (e: Exception) {
             err = e.uiMessage()

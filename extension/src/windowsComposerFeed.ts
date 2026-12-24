@@ -2,9 +2,9 @@ import { existsSync } from "fs";
 import { homedir } from "os";
 import { listAdoptCandidates, type AdoptCandidate } from "../../hub/src/composerAdopt";
 import {
-  composerTreeBusy, emptyCursor, matchComposerByCreatedAt, planComposerTick, readComposerView,
-  readHeaderCandidates, seedCursor, unlatchForStopResend,
-  type ComposerCursor, type DbEvent,
+  cheapComposerTreeBusy, composerTreeBusy, emptyComposerReadCache, emptyCursor, matchComposerByCreatedAt,
+  planComposerTick, readComposerHead, readComposerView, readHeaderRows, seedCursor, unlatchForStopResend,
+  type ComposerCursor, type ComposerReadCache, type DbEvent,
 } from "../../hub/src/composerDb";
 import { cursorStateDbPath } from "./askStore";
 
@@ -35,7 +35,16 @@ export function createWindowsComposerFeed(opts: {
   const cidByRun = new Map<string, string>();
   const cursors = new Map<string, ComposerCursor>();
   const eventCounts = new Map<string, number>();
+  const views = new Map<string, ComposerReadCache>();
   const enabled = () => typeof opts.enabled === "function" ? opts.enabled() : opts.enabled;
+  const cacheFor = (cid: string): ComposerReadCache => {
+    let cache = views.get(cid);
+    if (!cache) {
+      cache = emptyComposerReadCache();
+      views.set(cid, cache);
+    }
+    return cache;
+  };
 
   return {
     note(run: { runId: string; workspaceRoot: string; prompt: string; dispatchedAt: number; anchorAt?: number }) {
@@ -55,9 +64,11 @@ export function createWindowsComposerFeed(opts: {
     },
     forget(runId: string) {
       pending.delete(runId);
+      const cid = cidByRun.get(runId);
       cidByRun.delete(runId);
       cursors.delete(runId);
       eventCounts.delete(runId);
+      if (cid) views.delete(cid);
     },
     async poll() {
       if (!enabled() || (pending.size === 0 && cidByRun.size === 0 && !opts.adoptContext)) return;
@@ -68,7 +79,7 @@ export function createWindowsComposerFeed(opts: {
         const waiting = [...pending.values()].filter((run) => !cidByRun.has(run.runId));
         if (waiting.length) {
           const since = Math.min(...waiting.map((run) => run.anchorAt ?? run.dispatchedAt)) - 1_000;
-          const headers = readHeaderCandidates(opened.db, since);
+          const headers = readHeaderRows(opened.db, since);
           for (const run of waiting) {
             const cid = matchComposerByCreatedAt(headers, {
               workspaceRoot: run.workspaceRoot,
@@ -91,14 +102,17 @@ export function createWindowsComposerFeed(opts: {
           }
         }
         for (const [runId, cid] of cidByRun) {
-          const view = readComposerView(opened.db, cid);
+          const head = readComposerHead(opened.db, cid);
+          let cur = cursors.get(runId);
+          const busy = cheapComposerTreeBusy(opened.db, cid);
+          if (cur && head && !busy && cur.stopped && cur.idleKey === head.idleKey) continue;
+          const view = readComposerView(opened.db, cid, cacheFor(cid));
           if (!view) continue;
           const children = [];
           for (const id of view.subagentIds) {
-            const child = readComposerView(opened.db, id);
+            const child = readComposerView(opened.db, id, cacheFor(id));
             if (child) children.push(child);
           }
-          let cur = cursors.get(runId);
           if (!cur) cur = seedCursor(view, children, eventCounts.get(runId) ?? 0);
           const state = opts.runState?.(runId) ?? null;
           if (state?.status === "running" && cur.stopped) {
@@ -116,6 +130,9 @@ export function createWindowsComposerFeed(opts: {
             }
           }
           const planned = planComposerTick(view, children, cur, live);
+          planned.cursor.idleKey = planned.cursor.stopped && !cheapComposerTreeBusy(opened.db, cid) && head
+            ? head.idleKey
+            : "";
           cursors.set(runId, planned.cursor);
           for (const ev of planned.events) opts.onEvent(runId, ev);
         }

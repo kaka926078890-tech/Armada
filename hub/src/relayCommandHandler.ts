@@ -201,7 +201,10 @@ export function createRelayCommandHandler(deps: RelayCommandDeps): (msg: any) =>
       }
       if (msg.type === "cmd.chatGet") {
         if (typeof msg.runId !== "string" || !msg.runId) return fail("INVALID");
-        const r = await deps.hubFetch(`/api/runs/${encodeURIComponent(msg.runId)}/chat`);
+        const q = new URLSearchParams();
+        q.set("turns", typeof msg.turns === "string" && msg.turns ? msg.turns : "1");
+        if (typeof msg.beforeSeq === "string" && msg.beforeSeq) q.set("beforeSeq", msg.beforeSeq);
+        const r = await deps.hubFetch(`/api/runs/${encodeURIComponent(msg.runId)}/chat?${q}`);
         const body = await r.json().catch(() => ({})) as any;
         if (!r.ok) return fail(body.error ?? "HUB_ERROR");
         deps.send({

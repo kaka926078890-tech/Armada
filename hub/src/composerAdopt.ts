@@ -4,11 +4,13 @@
  */
 import { workspacePathIn } from "../../extension/src/workspacePath";
 import {
+  cheapComposerTreeBusy,
   composerTreeBusy,
   readComposerView,
-  readHeaderCandidates,
+  dispatchUserText,
+  readHeaderRows,
   type ComposerView,
-  type HeaderCandidate,
+  type HeaderRow,
 } from "./composerDb";
 
 /** 只扫最近建的主对话头，不回灌全库历史。 */
@@ -67,9 +69,10 @@ function readTree(db: AdoptKv, cid: string): { parent: ComposerView; children: C
 }
 
 function headerPassesGate(
-  h: HeaderCandidate,
+  h: HeaderRow,
   ctx: { boundCids: ReadonlySet<string>; openWorkspaces: readonly string[]; pendingWorkspaces: readonly string[] },
   busy: boolean,
+  firstUserText: string | null | undefined,
 ): boolean {
   return shouldAdoptComposer({
     isSubagent: h.isSubagent,
@@ -77,7 +80,7 @@ function headerPassesGate(
     workspaceOpen: workspacePathIn(h.workspacePath, [...ctx.openWorkspaces]),
     pendingDispatchInWorkspace: workspaceHasPendingDispatch(h.workspacePath, ctx.pendingWorkspaces),
     busy,
-    firstUserText: h.firstUserText,
+    firstUserText,
   });
 }
 
@@ -97,19 +100,20 @@ export function listAdoptCandidates(
 ): AdoptCandidate[] {
   const now = ctx.now ?? Date.now();
   const since = now - (ctx.lookbackMs ?? ADOPT_HEADER_LOOKBACK_MS);
-  const headers = readHeaderCandidates(db, since);
+  const headers = readHeaderRows(db, since);
   const out: AdoptCandidate[] = [];
   const seen = new Set<string>();
 
   for (const h of headers) {
     if (seen.has(h.composerId)) continue;
-    // 无 view 前先用 busy=true 做廉价门闩；未过则不必读库。
-    if (!headerPassesGate(h, ctx, true)) continue;
+    // 头字段先挡已绑 / 未开工作区。完成态对话不再整树读气泡。
+    if (!headerPassesGate(h, ctx, true, "pending")) continue;
+    if (!cheapComposerTreeBusy(db, h.composerId)) continue;
     const tree = readTree(db, h.composerId);
     if (!tree) continue;
     const busy = composerTreeBusy(tree.parent, tree.children);
-    if (!headerPassesGate(h, ctx, busy)) continue;
-    const prompt = String(h.firstUserText ?? "").trim();
+    const prompt = String(dispatchUserText(tree.parent.bubbles) ?? "").trim();
+    if (!headerPassesGate(h, ctx, busy, prompt)) continue;
     if (!prompt) continue;
     seen.add(h.composerId);
     out.push({

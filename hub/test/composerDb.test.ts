@@ -5,7 +5,7 @@ import { hostname, tmpdir } from "os";
 import { join } from "path";
 import { TRANSCRIPT_BIND_WINDOW_MS } from "../../extension/src/transcriptBind";
 import {
-  STOP_RESEND_MAX, composerBindAnchor, composerErrorText, composerFeedWatches, composerTurnInFlight, cursorFromEmitted, dispatchUserText, emptyCursor, matchComposer, matchComposerByCreatedAt, parseComposer, planComposerTick, readComposerHead, readComposerTurnInFlight, readComposerView, readHeaderCandidates, seedCursor, unlatchForStopResend,
+  STOP_RESEND_MAX, cheapComposerTreeBusy, composerBindAnchor, composerErrorText, composerFeedWatches, composerTurnInFlight, cursorFromEmitted, dispatchUserText, emptyCursor, matchComposer, matchComposerByCreatedAt, parseComposer, planComposerTick, readComposerHead, readComposerTurnInFlight, readComposerView, readHeaderCandidates, seedCursor, unlatchForStopResend,
   type ComposerBubble, type ComposerView,
 } from "../src/composerDb";
 import { createServer, type HubServer } from "../src/index";
@@ -2311,5 +2311,42 @@ describe("empty-header step text", () => {
     const nextAt = events.findIndex((e) => e.hook === "beforeSubmitPrompt" && e.payload.bubble_id === next);
     expect(bodyAt).toBeGreaterThanOrEqual(0);
     expect(nextAt).toBeGreaterThan(bodyAt);
+  });
+});
+
+describe("cheap composer busy", () => {
+  test("completed header is idle without reading bubbles", () => {
+    const db = new Database(":memory:");
+    db.exec("CREATE TABLE cursorDiskKV (key TEXT PRIMARY KEY, value TEXT)");
+    db.query("INSERT INTO cursorDiskKV (key, value) VALUES (?1,?2)").run("composerData:cid-done", JSON.stringify({
+      status: "completed",
+      chatGenerationUUID: "",
+      fullConversationHeadersOnly: [],
+    }));
+    expect(cheapComposerTreeBusy(db, "cid-done")).toBe(false);
+    db.close();
+  });
+
+  test("cached header prompt is reused on the next bind scan", () => {
+    const db = new Database(":memory:");
+    db.exec(`
+      CREATE TABLE composerHeaders (composerId TEXT PRIMARY KEY, createdAt INTEGER, isSubagent INTEGER, value TEXT);
+      CREATE TABLE cursorDiskKV (key TEXT PRIMARY KEY, value TEXT);
+    `);
+    db.query("INSERT INTO composerHeaders (composerId, createdAt, isSubagent, value) VALUES (?1,?2,0,?3)").run(
+      "cid-1", 50, JSON.stringify({ workspaceIdentifier: { uri: { fsPath: "/Users/apple/Desktop/desk" } } }),
+    );
+    db.query("INSERT INTO cursorDiskKV (key, value) VALUES (?1,?2)").run("composerData:cid-1", JSON.stringify({
+      status: "generating",
+      fullConversationHeadersOnly: [{ bubbleId: "u" }],
+    }));
+    db.query("INSERT INTO cursorDiskKV (key, value) VALUES (?1,?2)").run("bubbleId:cid-1:u", JSON.stringify({
+      type: 1, text: "hello",
+    }));
+    const cache = new Map<string, string | null>();
+    expect(readHeaderCandidates(db, 0, cache)[0]?.firstUserText).toBe("hello");
+    db.query("DELETE FROM cursorDiskKV WHERE key=?1").run("bubbleId:cid-1:u");
+    expect(readHeaderCandidates(db, 0, cache)[0]?.firstUserText).toBe("hello");
+    db.close();
   });
 });

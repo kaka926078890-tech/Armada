@@ -911,8 +911,8 @@ actor RelayAPI {
         return try await get("/mobile/runs/\(runId)/file?path=\(q)")
     }
 
-    func chat(runId: String) async throws -> ChatPageDTO {
-        let page: ChatPageDTO = try await get("/mobile/runs/\(runId)/chat")
+    func chat(runId: String, turns: String = "1") async throws -> ChatPageDTO {
+        let page: ChatPageDTO = try await get("/mobile/runs/\(runId)/chat?turns=\(turns)")
         let turns = page.turns.filter { ($0.role == "user" || $0.role == "assistant") && !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
         return ChatPageDTO(turns: turns, items: page.items)
     }

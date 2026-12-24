@@ -168,7 +168,7 @@ export function usesComposerDb(machineId: string, localId: string | null): boole
  * inject. Prompt text lives in `bubbleId:` rows, so it cannot be the key.
  */
 export function matchComposerByCreatedAt(
-  headers: HeaderCandidate[],
+  headers: readonly Pick<HeaderCandidate, "composerId" | "createdAt" | "isSubagent" | "workspacePath">[],
   run: { workspaceRoot: string; createdAt: number },
   bound: Set<string>,
 ): string | null {
@@ -328,21 +328,40 @@ export function parseComposer(cid: string, raw: unknown, bubbles: ComposerBubble
 
 type Kv = { query(sql: string): { all(...args: unknown[]): unknown[]; get(...args: unknown[]): unknown } };
 
-export function readHeaderCandidates(db: Kv, sinceMs: number): HeaderCandidate[] {
+export type HeaderRow = Omit<HeaderCandidate, "firstUserText">;
+
+/** Header rows only. Adopt uses this so a completed 50MB chat is not opened every tick. */
+export function readHeaderRows(db: Kv, sinceMs: number): HeaderRow[] {
   const rows = db.query(
     "SELECT composerId, createdAt, isSubagent, value FROM composerHeaders WHERE createdAt >= ?1",
   ).all(sinceMs) as { composerId: string; createdAt: number; isSubagent: number | null; value: unknown }[];
-  const out: HeaderCandidate[] = [];
+  const out: HeaderRow[] = [];
   for (const row of rows) {
     if (!row.composerId || row.isSubagent === 1) continue;
-    const view = readComposerView(db, row.composerId);
     out.push({
       composerId: row.composerId,
       createdAt: Number(row.createdAt) || 0,
       isSubagent: false,
       workspacePath: workspacePathFromHeader(cellText(row.value) || row.value),
-      firstUserText: view ? dispatchUserText(view.bubbles) : null,
     });
+  }
+  return out;
+}
+
+export function readHeaderCandidates(
+  db: Kv,
+  sinceMs: number,
+  promptCache?: Map<string, string | null>,
+): HeaderCandidate[] {
+  const out: HeaderCandidate[] = [];
+  for (const row of readHeaderRows(db, sinceMs)) {
+    let firstUserText = promptCache?.get(row.composerId);
+    if (firstUserText === undefined) {
+      const view = readComposerView(db, row.composerId);
+      firstUserText = view ? dispatchUserText(view.bubbles) : null;
+      promptCache?.set(row.composerId, firstUserText);
+    }
+    out.push({ ...row, firstUserText });
   }
   return out;
 }
@@ -487,7 +506,55 @@ function fallbackChild(id: string, bubble: ComposerBubble): ComposerBubble | nul
   return null;
 }
 
-export function readComposerView(db: Kv, cid: string): ComposerView | null {
+export type ComposerReadCache = {
+  lens: Map<string, number>;
+  loaded: Map<string, { bubble: ComposerBubble; createdAt: number | null }>;
+};
+
+export function emptyComposerReadCache(): ComposerReadCache {
+  return { lens: new Map(), loaded: new Map() };
+}
+
+function bubbleValueLengths(db: Kv, cid: string): Map<string, number> {
+  const start = `bubbleId:${cid}:`;
+  const end = `bubbleId:${cid};`;
+  const out = new Map<string, number>();
+  let rows: { key?: unknown; n?: unknown }[] = [];
+  try {
+    rows = db.query("SELECT key, length(value) AS n FROM cursorDiskKV WHERE key >= ?1 AND key < ?2").all(start, end) as { key?: unknown; n?: unknown }[];
+  } catch {
+    return out;
+  }
+  for (const row of rows) {
+    const key = typeof row.key === "string" ? row.key : "";
+    const rest = bubbleRest(key, start);
+    if (rest) out.set(rest, Number(row.n) || 0);
+  }
+  return out;
+}
+
+function loadBubbleCached(
+  db: Kv,
+  cid: string,
+  id: string,
+  cache: ComposerReadCache | undefined,
+  lens: Map<string, number> | null,
+): { bubble: ComposerBubble; createdAt: number | null } | null {
+  if (cache && lens) {
+    const n = lens.get(id) ?? 0;
+    const hit = cache.loaded.get(id);
+    if (hit && cache.lens.get(id) === n) return hit;
+    const loaded = loadBubble(db, cid, id);
+    if (loaded) {
+      cache.lens.set(id, n);
+      cache.loaded.set(id, loaded);
+    }
+    return loaded;
+  }
+  return loadBubble(db, cid, id);
+}
+
+export function readComposerView(db: Kv, cid: string, cache?: ComposerReadCache): ComposerView | null {
   const cell = db.query("SELECT value FROM cursorDiskKV WHERE key=?1").get(`composerData:${cid}`) as { value?: unknown } | null;
   const raw = cellText(cell?.value);
   if (!raw) return null;
@@ -504,9 +571,10 @@ export function readComposerView(db: Kv, cid: string): ComposerView | null {
   // PF39WTSM 2026-11-11: the header list stays empty while bubbleId rows hold the turn.
   const fromHeaders = ids.length > 0;
   const bubbleIds = fromHeaders ? ids : fallbackBubbleIds(db, cid);
+  const lens = cache ? bubbleValueLengths(db, cid) : null;
   const rows: { bubble: ComposerBubble; createdAt: number | null }[] = [];
   for (const id of bubbleIds) {
-    const loaded = loadBubble(db, cid, id);
+    const loaded = loadBubbleCached(db, cid, id, cache, lens);
     if (!loaded) continue;
     if (!fromHeaders && bubbleSplit(id)) {
       const child = fallbackChild(id, loaded.bubble);
@@ -518,6 +586,53 @@ export function readComposerView(db: Kv, cid: string): ComposerView | null {
   }
   const bubbles = fromHeaders ? rows.map((r) => r.bubble) : orderTurnsByCreatedAt(rows);
   return parseComposer(cid, composer, bubbles);
+}
+
+type ComposerLite = {
+  status: string;
+  generationId: string | null;
+  unfinishedRunAt: number | null;
+  hasBlockingPendingActions: boolean;
+  hasPendingPlan: boolean;
+  subagentIds: string[];
+};
+
+function readComposerLite(db: Kv, cid: string): ComposerLite | null {
+  const cell = db.query("SELECT value FROM cursorDiskKV WHERE key=?1").get(`composerData:${cid}`) as { value?: unknown } | null;
+  const raw = cellText(cell?.value);
+  if (!raw) return null;
+  try {
+    const o = asRecord(JSON.parse(raw));
+    if (!o) return null;
+    const unfinishedRaw = o.unfinishedRunAt;
+    const ids = Array.isArray(o.subagentComposerIds)
+      ? o.subagentComposerIds.filter((x): x is string => typeof x === "string" && !!x)
+      : [];
+    return {
+      status: typeof o.status === "string" ? o.status : "",
+      generationId: generationField(o, "chatGenerationUUID"),
+      unfinishedRunAt: typeof unfinishedRaw === "number" && unfinishedRaw > 0 ? unfinishedRaw : null,
+      hasBlockingPendingActions: o.hasBlockingPendingActions === true,
+      hasPendingPlan: o.hasPendingPlan === true,
+      subagentIds: ids,
+    };
+  } catch {
+    return null;
+  }
+}
+
+/** Header fields only. A completed chat is idle without opening bubble rows. */
+export function cheapComposerBusy(db: Kv, cid: string): boolean {
+  const snap = readComposerLite(db, cid);
+  if (!snap) return false;
+  return composerTurnInFlight(snap);
+}
+
+export function cheapComposerTreeBusy(db: Kv, cid: string): boolean {
+  const snap = readComposerLite(db, cid);
+  if (!snap) return false;
+  if (composerTurnInFlight(snap)) return true;
+  return snap.subagentIds.some((id) => cheapComposerBusy(db, id));
 }
 
 function childOf(cursor: ComposerCursor, cid: string): ChildCursor {

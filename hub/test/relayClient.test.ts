@@ -817,7 +817,7 @@ describe("hub outbound to relay", () => {
       send: (msg) => sent.push(msg),
     });
     await handle({ type: "cmd.chatGet", requestId: "c1", runId: "r/1" });
-    expect(calls[0]).toBe("/api/runs/r%2F1/chat");
+    expect(calls[0]).toBe("/api/runs/r%2F1/chat?turns=1");
     expect(sent).toEqual([{ type: "cmd.result", requestId: "c1", ok: true, turns }]);
   });
 

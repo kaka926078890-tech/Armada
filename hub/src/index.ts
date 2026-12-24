@@ -22,6 +22,7 @@ import { REQUIRED_EXTENSION_VERSION } from "../web/src/boardState";
 import { cmpSemver } from "../../desktop-core/src/cursorReload";
 import { fileHttpStatus, WorkspaceFileBroker } from "./workspaceFileBroker";
 import { operatorChatTurns, phoneChatItems } from "../web/src/chatView";
+import { parseTurnLimit, readThreadPage } from "./threadPage";
 import type { RunEvent } from "../web/src/types";
 import { pruneHubLogs } from "./pruneLogs";
 import { ChatgptBridge } from "./chatgptBridge";
@@ -287,8 +288,34 @@ export function createServer(opts: { port?: number; hostname?: string; home?: st
   app.get("/api/runs/:id/chat", (c) => {
     const id = c.req.param("id");
     if (!runs.get(id)) return c.json({ error: "NOT_FOUND" }, 404);
-    const events = db.query("SELECT * FROM run_events WHERE run_id=?1 ORDER BY seq").all(id) as RunEvent[];
-    return c.json({ turns: operatorChatTurns(events), items: phoneChatItems(events) });
+    const beforeRaw = c.req.query("beforeSeq");
+    const beforeSeq = beforeRaw != null && beforeRaw !== "" ? Number(beforeRaw) : undefined;
+    const page = readThreadPage(db, id, {
+      turns: parseTurnLimit(c.req.query("turns"), 1),
+      beforeSeq: Number.isFinite(beforeSeq) ? beforeSeq : undefined,
+    });
+    const items = phoneChatItems(page.events).filter((item) => item.kind !== "process");
+    return c.json({
+      turns: operatorChatTurns(page.events),
+      items,
+      hasOlder: page.hasOlder,
+      oldestSeq: page.oldestSeq,
+    });
+  });
+  app.get("/api/runs/:id/thread", (c) => {
+    const id = c.req.param("id");
+    if (!runs.get(id)) return c.json({ error: "NOT_FOUND" }, 404);
+    const beforeRaw = c.req.query("beforeSeq");
+    const beforeSeq = beforeRaw != null && beforeRaw !== "" ? Number(beforeRaw) : undefined;
+    const page = readThreadPage(db, id, {
+      turns: parseTurnLimit(c.req.query("turns"), 1),
+      beforeSeq: Number.isFinite(beforeSeq) ? beforeSeq : undefined,
+    });
+    return c.json({
+      events: clientEventRows(page.events),
+      hasOlder: page.hasOlder,
+      oldestSeq: page.oldestSeq,
+    });
   });
   app.patch("/api/runs/:id", async (c) => {
     const body = await c.req.json().catch(() => ({}));

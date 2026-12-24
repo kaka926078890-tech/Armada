@@ -49,14 +49,19 @@ describe("GET /api/runs/:id/chat", () => {
     insertEvent(run.id, 5, "hook", { text: "第二答" }, "afterAgentResponse");
     const r = await api(`/api/runs/${run.id}/chat`);
     expect(r.status).toBe(200);
-    expect(await r.json()).toEqual({
-      turns: [
-        { role: "user", text: "第一问" },
-        { role: "assistant", text: "第一答" },
-        { role: "user", text: "第二问" },
-        { role: "assistant", text: "第二答" },
-      ],
-    });
+    const latest = await r.json() as { turns: { role: string; text: string }[]; hasOlder?: boolean };
+    expect(latest.turns).toEqual([
+      { role: "user", text: "第二问" },
+      { role: "assistant", text: "第二答" },
+    ]);
+    expect(latest.hasOlder).toBe(true);
+    const all = await (await api(`/api/runs/${run.id}/chat?turns=all`)).json() as { turns: { role: string; text: string }[] };
+    expect(all.turns).toEqual([
+      { role: "user", text: "第一问" },
+      { role: "assistant", text: "第一答" },
+      { role: "user", text: "第二问" },
+      { role: "assistant", text: "第二答" },
+    ]);
     expect((await api("/api/runs/nope/chat")).status).toBe(404);
   });
 });

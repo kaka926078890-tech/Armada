@@ -1208,7 +1208,9 @@ export function createRelayServer(opts: {
     const row = db.query("SELECT id FROM runs WHERE id=?1 AND fleet_id=?2").get(runId, fleet.id);
     if (!row) return c.json({ error: "NOT_FOUND" }, 404);
     const requestId = `r${++reqSeq}`;
-    if (!sendHub(fleet.id, { type: "cmd.chatGet", requestId, runId })) {
+    const turns = c.req.query("turns") ?? "1";
+    const beforeSeq = c.req.query("beforeSeq");
+    if (!sendHub(fleet.id, { type: "cmd.chatGet", requestId, runId, turns, ...(beforeSeq ? { beforeSeq } : {}) })) {
       return c.json({ error: "HUB_OFFLINE" }, 503);
     }
     const result = await waitHub(requestId);

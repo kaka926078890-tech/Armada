@@ -92,7 +92,8 @@ class RelayClient(base: String, private val token: String) {
         )
     }
 
-    suspend fun chat(runId: String): ChatPageDto = parseChatPage(JSONObject(get("/mobile/runs/$runId/chat")))
+    suspend fun chat(runId: String, turns: String = "1"): ChatPageDto =
+        parseChatPage(JSONObject(get("/mobile/runs/$runId/chat?turns=$turns")))
 
     suspend fun dispatch(workspaceId: String, prompt: String, attachmentIds: List<String> = emptyList(), model: String? = null, modelParams: List<CursorModelParamValue>? = null): RunDto {
         val body = JSONObject().put("workspaceId", workspaceId).put("prompt", prompt)

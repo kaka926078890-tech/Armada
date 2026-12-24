@@ -33,6 +33,16 @@ export const api = {
     else if (opts?.afterSeq != null) p.set("afterSeq", String(opts.afterSeq));
     return req(`/api/runs/${id}/events?${p}`).then((r) => r.json());
   },
+  thread: (id: string, opts?: { turns?: number; beforeSeq?: number }) => {
+    const p = new URLSearchParams();
+    p.set("turns", String(opts?.turns ?? 1));
+    if (opts?.beforeSeq != null) p.set("beforeSeq", String(opts.beforeSeq));
+    return req(`/api/runs/${id}/thread?${p}`).then((r) => r.json()) as Promise<{
+      events: unknown[];
+      hasOlder: boolean;
+      oldestSeq: number | null;
+    }>;
+  },
   monitorChatgpt: () =>
     req("/api/chatgpt/monitor", { method: "POST", body: "{}" }).then((r) => r.json()),
   openChatgpt: (root: string) =>
