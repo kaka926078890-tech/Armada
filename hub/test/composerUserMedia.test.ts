@@ -5,7 +5,7 @@ import { tmpdir } from "os";
 import { join } from "path";
 import { BlobStore } from "../src/blobs";
 import { openDb } from "../src/db";
-import { enrichComposerUserEvents } from "../src/composerUserMedia";
+import { enrichComposerUserEvents, openCursorDb } from "../src/composerUserMedia";
 
 const PNG_1x1 = Buffer.from(
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
@@ -53,5 +53,17 @@ describe("enrichComposerUserEvents", () => {
     ]);
     cursor.close();
     hub.close();
+  });
+
+  test("openCursorDb opens a readonly sqlite file", () => {
+    const home = mkdtempSync(join(tmpdir(), "armada-cursor-db-"));
+    const path = join(home, "state.vscdb");
+    const seed = new Database(path);
+    seed.exec("CREATE TABLE cursorDiskKV (key TEXT PRIMARY KEY, value TEXT)");
+    seed.close();
+    const opened = openCursorDb(path);
+    expect(opened).not.toBeNull();
+    expect(opened?.query("SELECT 1 AS n").get()).toEqual({ n: 1 });
+    opened?.close();
   });
 });

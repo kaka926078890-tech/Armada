@@ -1,7 +1,7 @@
 import { existsSync, readFileSync } from "fs";
 import { homedir } from "os";
 import { basename, join } from "path";
-import type { Database } from "bun:sqlite";
+import { Database } from "bun:sqlite";
 import type { BlobStore } from "./blobs";
 import { readComposerBubbleMedia } from "./composerDb";
 
