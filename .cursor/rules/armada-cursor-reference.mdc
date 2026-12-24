@@ -13,11 +13,12 @@ alwaysApply: true
 
 | 操作员看见的 | Cursor 落地判据 | Armada 只准调用同一组输入 |
 | --- | --- | --- |
-| 后台任务完成芯片 | `oj`：HUMAN 且 `isSimulatedMsg===true` 且 `simulatedMsgReason===BACKGROUND_TASK_COMPLETION`（3）。`suppressUIDisplay` 则芯片也不画 | `isSimulatedMsg`、`simulatedMsgReason`、`simulatedMessageMetadata` |
-| 合成用户句显不显示 | `Eyo`：`isSimulatedMsg` 为真时，只放行一组 reason；其余不画成人话 | 同一组 reason。旧事件没有该字段时才允许文案兜底，并在注释里写明不是主判据 |
-| 侧栏是否在跑 | `isComposerRunning` / `isComposerLive`：`generating`、applying、Ask、待确认计划 | `composerTurnInFlight` 的输入必须能指回这些字段 |
+| 后台任务完成芯片 | `Rj`（旧名 `oj`）：HUMAN 且 `isSimulatedMsg===true` 且 `simulatedMsgReason===BACKGROUND_TASK_COMPLETION`（3）。`suppressUIDisplay` 则芯片也不画 | `isSimulatedMsg`、`simulatedMsgReason`、`simulatedMessageMetadata` |
+| 合成用户句显不显示 | `Csd`（旧名 `Eyo`）：`isSimulatedMsg` 为真时，只放行一组 reason；其余不画成人话 | 同一组 reason。旧事件没有该字段时才允许文案兜底，并在注释里写明不是主判据 |
+| 通知之后的正文 | `akl` / `lkl`：连续通知折叠；有工具留最后一条 assistant markdown，无工具全折 | 通知分组、工具、最后一条正文。详情只画正文，工具仍参与分组 |
+| 侧栏是否在跑 | `isComposerRunning` / `isComposerLive`：`generating`、applying、Ask、待确认计划。Agents Window 磁盘壳另读 `conversationState.lastRun` | `composerTurnInFlight`：generating/Ask/plan，或匹配 live uuid 的 `lastRun.status===RUNNING` |
 
-Agents Window 常把 `status` 停在 `aborted`，同时留下 `unfinishedRunAt` 和 `chatGenerationUUID`。这是磁盘壳，不是操作员又发了一句。是否算 busy，仍看上面那条函数读到的开轮，不另造「有没有 `<user_query>`」。
+Agents Window 常把 `status` 停在 `aborted`，同时留下 `unfinishedRunAt` 和 `chatGenerationUUID`。这是磁盘壳。忙闲跟 `lastRun`，不跟通知显不显示，也不另造「有没有 `<user_query>`」。
 
 ## 必须
 
@@ -36,6 +37,6 @@ Agents Window 常把 `status` 停在 `aborted`，同时留下 `unfinishedRunAt` 
 ```
 
 ```text
-✅ oj / Eyo / isComposerRunning 的字段原样进 composerDb 与 chatView
+✅ Rj / Csd / lastRun / akl·lkl / isComposerRunning 的字段原样进 composerDb 与 chatView
 ✅ 真气泡进测试；函数名写在注释里，方便下次对拍
 ```

@@ -47,6 +47,11 @@ Armada 按 **面** 发版：扩展、桌面、iOS、Android 可以不同号。RE
 
 ## Unreleased
 
+### 修复
+
+- 卡片忙闲改跟 Cursor `conversationState.lastRun`：Agents Window 通知轮磁盘仍是 `aborted`+`unfinishedRunAt`+uuid 时，`lastRun.status===RUNNING` 且 runId 对上 live uuid 就继续转；`COMPLETED`/`FAILED`/`INTERRUPTED` 即使壳还在也收口。不再用通知显隐当执行态（`r-1b059366` 提前 completed，同时保住 `r-dc6e907a` / `r-f7b200f9` 停转）。Mac hub 与 Windows 扩展仍共用 `composerTurnInFlight`。
+- 详情、手机对话、复制正文按 Cursor `akl`/`lkl` 折叠后台任务通知：连续提醒合成一颗 Finished 芯片；有工具时只留最后一条助手正文，没有工具时提醒回复全部不进正文。操作员自己的正文仍在。
+
 ### 工程化
 
 - 删除已无写入路径的 `writeDeferredStop` / `maybeReplayDeferredStop`、子 jsonl `BG_DRAIN` latch、以及无引用的 `QUEUE_DRAIN_MS`；出站/队列不再通过 deferred 重放挡收口。`deferred_stop` 列仅作历史残留清理。matching live stop 仍立刻终态；迟到旧 gen 仍只审计 ignore。

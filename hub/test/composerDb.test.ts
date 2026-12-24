@@ -31,6 +31,28 @@ function snap(partial: Partial<ComposerView> & { cid: string }): ComposerView {
   return { status: "generating", generationId: "gen-1", subagentIds: [], bubbles: [], ...partial };
 }
 
+/** Cursor `conversationState` is `~` + base64(protobuf). Field 52 is lastRun. */
+function encodeConversationStateLastRun(runId: string, status: number, startedAtMs: number, finishedAtMs?: number): string {
+  const runIdBytes = Buffer.from(runId, "utf8");
+  const inner: number[] = [0x0a, runIdBytes.length, ...runIdBytes, 0x10, status];
+  const started = encodeVarint(startedAtMs);
+  inner.push(0x18, ...started);
+  if (typeof finishedAtMs === "number") inner.push(0x20, ...encodeVarint(finishedAtMs));
+  const outer = [0xa2, 0x03, inner.length, ...inner];
+  return `~${Buffer.from(outer).toString("base64")}`;
+}
+
+function encodeVarint(n: number): number[] {
+  const out: number[] = [];
+  let v = n;
+  while (v >= 0x80) {
+    out.push((v & 0x7f) | 0x80);
+    v = Math.floor(v / 128);
+  }
+  out.push(v);
+  return out;
+}
+
 describe("composer table plan", () => {
   test("a cold replay does not arm tools that belong to a closed turn", () => {
     const { events } = planComposerTick(snap({
@@ -920,6 +942,76 @@ describe("composer table plan", () => {
         }),
       ],
     })).toBe(true);
+  });
+
+  // r-1b059366: Agents Window reason-3 通知轮磁盘仍是 aborted+ura+uuid，
+  // 但 conversationState.lastRun 仍是 RUNNING，且 runId 等于 live uuid。
+  test("r-1b059366: reason-3 aborted ura+uuid with lastRun RUNNING stays busy", () => {
+    const inform = "<timestamp>Thursday, Dec 24, 2026, 7:35 PM (UTC+8)</timestamp>\n<system_notification>\nThe following task has finished.\n</system_notification>\n<user_query>Briefly inform the user about the task result.</user_query>";
+    const live = "f3b69656-4a63-437d-8858-0848579d52a5";
+    const running = snap({
+      cid: "cid-1",
+      status: "aborted",
+      generationId: live,
+      unfinishedRunAt: 1_798_112_571_219,
+      lastRun: { runId: live, status: 1 },
+      bubbles: [
+        bubble({ id: "u1", type: 1, text: "主要是你现在任务的实现变成针对测试任务的逻辑跑偏", requestId: "g-old" }),
+        bubble({ id: "a1", type: 2, text: "理解。现在要做的是通用闭环。", turnDurationMs: 10 }),
+        bubble({
+          id: "u2", type: 1, text: inform, requestId: "",
+          simulated: true, simulatedReason: 3,
+        }),
+        bubble({ id: "tool", toolName: "Shell", toolStatus: "completed", toolInput: { command: "echo" } }),
+      ],
+    });
+    expect(composerTurnInFlight(running)).toBe(true);
+
+    const armed = planComposerTick(snap({
+      cid: "cid-1",
+      status: "generating",
+      generationId: "g-old",
+      bubbles: running.bubbles.slice(0, 2),
+    }), [], emptyCursor()).cursor;
+    const mid = planComposerTick(running, [], armed);
+    expect(mid.events.find((e) => e.hook === "stop")).toBeUndefined();
+    expect(mid.cursor.stopped).toBe(false);
+  });
+
+  test("r-1b059366: lastRun COMPLETED with leftover ura+uuid is idle and stops once", () => {
+    const inform = "<timestamp>Thursday, Dec 24, 2026, 7:35 PM (UTC+8)</timestamp>\n<system_notification>\nThe following task has finished.\n</system_notification>\n<user_query>Briefly inform the user about the task result.</user_query>";
+    const live = "f3b69656-4a63-437d-8858-0848579d52a5";
+    const hung = snap({
+      cid: "cid-1",
+      status: "aborted",
+      generationId: live,
+      unfinishedRunAt: 1_798_112_571_219,
+      lastRun: { runId: live, status: 2, finishedAtMs: 1_798_112_580_000 },
+      bubbles: [
+        bubble({ id: "u1", type: 1, text: "主要是你现在任务的实现变成针对测试任务的逻辑跑偏", requestId: "g-old" }),
+        bubble({ id: "a1", type: 2, text: "理解。现在要做的是通用闭环。", turnDurationMs: 10 }),
+        bubble({
+          id: "u2", type: 1, text: inform, requestId: "",
+          simulated: true, simulatedReason: 3,
+        }),
+        bubble({ id: "a2", type: 2, text: "窗口文本那次 classic 重启也已被后续重启停掉。当前进程仍在运行。" }),
+      ],
+    });
+    expect(composerTurnInFlight(hung)).toBe(false);
+
+    const armed = planComposerTick(snap({
+      cid: "cid-1",
+      status: "generating",
+      generationId: "g-old",
+      bubbles: hung.bubbles.slice(0, 2),
+    }), [], emptyCursor()).cursor;
+    const stopped = planComposerTick(hung, [], armed);
+    expect(stopped.events.find((e) => e.hook === "stop")?.payload).toMatchObject({
+      status: "completed",
+    });
+    expect(stopped.cursor.stopped).toBe(true);
+    const again = planComposerTick(hung, [], stopped.cursor);
+    expect(again.events.find((e) => e.hook === "stop")).toBeUndefined();
   });
 
   test("an operator follow-up with no assistant text still aborts the open turn", () => {
@@ -1978,6 +2070,22 @@ describe("windows composer bind", () => {
     expect(view?.errorText).toContain("map");
   });
 
+  test("parseComposer reads conversationState lastRun field 52", () => {
+    const live = "f3b69656-4a63-437d-8858-0848579d52a5";
+    const view = parseComposer("cid-1", {
+      status: "aborted",
+      chatGenerationUUID: live,
+      unfinishedRunAt: 1_798_112_571_219,
+      conversationState: encodeConversationStateLastRun(live, 1, 1_798_112_566_503),
+    }, []);
+    expect(view?.lastRun).toEqual({
+      runId: live,
+      status: 1,
+      startedAtMs: 1_798_112_566_503,
+    });
+    expect(composerTurnInFlight(view!)).toBe(true);
+  });
+
   test("binds the composer createNew wrote, without a user bubble and across Windows path case", () => {
     const anchor = 1_794_360_201_000;
     const headers = [
@@ -2324,6 +2432,43 @@ describe("cheap composer busy", () => {
       fullConversationHeadersOnly: [],
     }));
     expect(cheapComposerTreeBusy(db, "cid-done")).toBe(false);
+    db.close();
+  });
+
+  test("cheap busy follows lastRun RUNNING without opening bubbles", () => {
+    const live = "f3b69656-4a63-437d-8858-0848579d52a5";
+    const db = new Database(":memory:");
+    db.exec("CREATE TABLE cursorDiskKV (key TEXT PRIMARY KEY, value TEXT)");
+    db.query("INSERT INTO cursorDiskKV (key, value) VALUES (?1,?2)").run("composerData:cid-run", JSON.stringify({
+      status: "aborted",
+      chatGenerationUUID: live,
+      unfinishedRunAt: 1_798_112_571_219,
+      conversationState: encodeConversationStateLastRun(live, 1, 1_798_112_566_503),
+      fullConversationHeadersOnly: [],
+    }));
+    expect(cheapComposerTreeBusy(db, "cid-run")).toBe(true);
+    expect(readComposerTurnInFlight(db, "cid-run")).toBe(true);
+    db.close();
+  });
+
+  test("idle key changes when lastRun status changes and uuid stays", () => {
+    const live = "f3b69656-4a63-437d-8858-0848579d52a5";
+    const db = new Database(":memory:");
+    db.exec("CREATE TABLE cursorDiskKV (key TEXT PRIMARY KEY, value TEXT)");
+    const put = (status: number, finished?: number) => {
+      db.query("INSERT OR REPLACE INTO cursorDiskKV (key, value) VALUES (?1,?2)").run("composerData:cid-run", JSON.stringify({
+        status: "aborted",
+        chatGenerationUUID: live,
+        unfinishedRunAt: 1_798_112_571_219,
+        conversationState: encodeConversationStateLastRun(live, status, 1_798_112_566_503, finished),
+        fullConversationHeadersOnly: [],
+      }));
+    };
+    put(1);
+    const before = readComposerHead(db, "cid-run");
+    put(2, 1_798_112_580_000);
+    const after = readComposerHead(db, "cid-run");
+    expect(before?.idleKey).not.toBe(after?.idleKey);
     db.close();
   });
 

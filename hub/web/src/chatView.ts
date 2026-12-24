@@ -212,7 +212,7 @@ const BACKGROUND_TASK_COMPLETION = 3;
  * notification chip, and the acknowledgement sentence is not the chip.
  */
 const VISIBLE_SIMULATED_REASONS = new Set([
-  1, 4, 5, 6, 7, 8, 12, 13, 14, 15, 16, 17, 18, 19, 20, 22, 23, 24, 25, 26, 27, 29, 32, 33, 34,
+  1, 4, 5, 6, 7, 8, 12, 13, 14, 15, 16, 17, 18, 19, 20, 22, 23, 24, 25, 26, 27, 28, 29, 31, 32, 33, 34,
 ]);
 
 function cursorOmitsSimulatedUser(text: string, opts?: UserEmitOpts): boolean {
@@ -239,9 +239,9 @@ function finishedChip(title: string): string {
 
 function isBackgroundTaskNotice(text: string, opts?: UserEmitOpts): boolean {
   if (opts?.simulated === true) return opts.simulatedReason === BACKGROUND_TASK_COMPLETION;
-  if (text.trim().startsWith("Briefly inform the user about the task result")) return true;
-  const raw = opts?.raw ?? "";
-  return raw.includes("<system_notification>") && !!notificationTitle(raw, opts?.simulatedTitle);
+  const raw = opts?.raw ?? text;
+  // jsonl 协议确认句走 Csd 隐藏，不进 Finished 折叠组。折叠只跟 Rj：reason 3 或 system_notification。
+  return raw.includes("<system_notification>");
 }
 
 function emitTaskNotice(seq: number, opts?: UserEmitOpts): ChatBlock[] {
@@ -528,6 +528,12 @@ function applyCursorGenerations(blocks: ChatBlock[]): ChatBlock[] {
     const keep = new Set<ChatBlock>();
     if (first) keep.add(first);
     if (last) keep.add(last);
+    const noticeAt = turn.findIndex((b) => b.kind === "notice" && b.task);
+    if (noticeAt > 0) {
+      for (const b of turn.slice(0, noticeAt)) {
+        if (b.kind === "assistant") keep.add(b);
+      }
+    }
     let keptLen = 0;
     for (const b of keep) if (b.kind === "assistant") keptLen = Math.max(keptLen, b.text.length);
     for (const gen of gens) {
@@ -575,10 +581,77 @@ export function stripTrailingThoughts(text: string, thoughts: readonly string[])
   return out;
 }
 
+function isTaskNotice(b: ChatBlock): b is Extract<ChatBlock, { kind: "notice" }> {
+  return b.kind === "notice" && b.task === true;
+}
+
+function groupHasTool(rows: ChatBlock[]): boolean {
+  return rows.some((b) => b.kind === "tool" || b.kind === "file" || b.kind === "subagent");
+}
+
+/**
+ * Cursor `akl`/`lkl`: consecutive background-task notifications collapse.
+ * Tool batches keep the last assistant markdown; batches without tools hide every reminder reply.
+ * Detail is body-only, but tools still decide which reply Cursor leaves visible.
+ */
+function foldCursorNotificationGroups(blocks: ChatBlock[]): ChatBlock[] {
+  const out: ChatBlock[] = [];
+  let i = 0;
+  while (i < blocks.length) {
+    const cur = blocks[i]!;
+    if (!isTaskNotice(cur)) {
+      out.push(cur);
+      i += 1;
+      continue;
+    }
+    const batch: ChatBlock[] = [];
+    while (i < blocks.length) {
+      const b = blocks[i]!;
+      if (b.kind === "user") break;
+      if (isTaskNotice(b) || batch.length > 0) {
+        batch.push(b);
+        i += 1;
+        continue;
+      }
+      break;
+    }
+    const tools = groupHasTool(batch);
+    let lastAssistant = -1;
+    if (tools) {
+      for (let k = batch.length - 1; k >= 0; k--) {
+        if (batch[k]?.kind === "assistant") {
+          lastAssistant = k;
+          break;
+        }
+      }
+    }
+    let keptNotice = false;
+    for (let k = 0; k < batch.length; k++) {
+      const b = batch[k]!;
+      if (isTaskNotice(b)) {
+        if (!keptNotice && b.text.trim()) {
+          out.push(b);
+          keptNotice = true;
+        } else if (!keptNotice && !b.text.trim()) {
+          out.push(b);
+          keptNotice = true;
+        }
+        continue;
+      }
+      if (b.kind === "assistant" && k !== lastAssistant) {
+        out.push({ kind: "thought", text: b.text, seq: b.seq });
+        continue;
+      }
+      out.push(b);
+    }
+  }
+  return out;
+}
+
 function finish(blocks: ChatBlock[]): ChatBlock[] {
   const hasSub = blocks.some((b) => b.kind === "subagent");
   const filtered = hasSub ? blocks.filter((b) => !(b.kind === "tool" && b.name === "Task")) : blocks;
-  return collapseRepeatedTools(applyCursorGenerations(dedupe(filtered)));
+  return collapseRepeatedTools(applyCursorGenerations(foldCursorNotificationGroups(dedupe(filtered))));
 }
 
 /** Stable by seq so same-seq transcript parts keep relative order. */

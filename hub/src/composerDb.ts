@@ -44,6 +44,15 @@ export type ComposerBubble = {
   simulatedSuppressUi?: boolean;
 };
 
+/** Cursor `agent.v1.TurnRunRecord` on `conversationState.lastRun` (field 52). */
+export type ComposerLastRun = {
+  runId: string;
+  /** 1 RUNNING, 2 COMPLETED, 3 FAILED, 4 INTERRUPTED. */
+  status: number;
+  startedAtMs?: number;
+  finishedAtMs?: number;
+};
+
 export type ComposerView = {
   cid: string;
   status: string;
@@ -62,6 +71,8 @@ export type ComposerView = {
    * while this is set — that is still busy. Idle `completed` clears it.
    */
   unfinishedRunAt?: number | null;
+  /** Cursor `conversationState.lastRun`. Disk busy follows this, not notification type. */
+  lastRun?: ComposerLastRun | null;
   /** Composer-level `errorDetails`. A bubble may carry its own `errorText`. */
   errorText?: string;
   subagentIds: string[];
@@ -252,6 +263,109 @@ function generationField(o: Record<string, unknown>, key: string): string | null
   return typeof v === "string" && v.trim() ? v.trim() : null;
 }
 
+const LAST_RUN_RUNNING = 1;
+const LAST_RUN_SETTLED = new Set([2, 3, 4]);
+
+function decodeVarint(buf: Uint8Array, i: number): { n: number; i: number } | null {
+  let n = 0;
+  let mul = 1;
+  while (i < buf.length) {
+    const b = buf[i]!;
+    i += 1;
+    n += (b & 0x7f) * mul;
+    if ((b & 0x80) === 0) return { n, i };
+    mul *= 128;
+    if (mul > 2 ** 56) return null;
+  }
+  return null;
+}
+
+function parseProtoFields(buf: Uint8Array): { fn: number; wt: number; n?: number; bytes?: Uint8Array }[] | null {
+  const out: { fn: number; wt: number; n?: number; bytes?: Uint8Array }[] = [];
+  let i = 0;
+  while (i < buf.length) {
+    const key = decodeVarint(buf, i);
+    if (!key) return null;
+    i = key.i;
+    const fn = key.n >> 3;
+    const wt = key.n & 7;
+    if (wt === 0) {
+      const val = decodeVarint(buf, i);
+      if (!val) return null;
+      out.push({ fn, wt, n: val.n });
+      i = val.i;
+    } else if (wt === 1) {
+      if (i + 8 > buf.length) return null;
+      i += 8;
+    } else if (wt === 2) {
+      const ln = decodeVarint(buf, i);
+      if (!ln) return null;
+      i = ln.i;
+      if (i + ln.n > buf.length) return null;
+      out.push({ fn, wt, bytes: buf.subarray(i, i + ln.n) });
+      i += ln.n;
+    } else if (wt === 5) {
+      if (i + 4 > buf.length) return null;
+      i += 4;
+    } else {
+      return null;
+    }
+  }
+  return out;
+}
+
+/** Cursor disk `conversationState` is `~` + base64(agent.v1.ConversationState). Field 52 is lastRun. */
+export function parseConversationLastRun(raw: unknown): ComposerLastRun | null {
+  if (typeof raw !== "string" || !raw.trim()) return null;
+  try {
+    const t = raw.startsWith("~") ? raw.slice(1) : raw;
+    const buf = Uint8Array.from(Buffer.from(t, "base64"));
+    const fields = parseProtoFields(buf);
+    if (!fields) return null;
+    const rec = fields.find((f) => f.fn === 52 && f.bytes);
+    if (!rec?.bytes) return null;
+    const inner = parseProtoFields(rec.bytes);
+    if (!inner) return null;
+    let runId = "";
+    let status = 0;
+    let startedAtMs: number | undefined;
+    let finishedAtMs: number | undefined;
+    for (const f of inner) {
+      if (f.fn === 1 && f.bytes) runId = Buffer.from(f.bytes).toString("utf8").trim();
+      if (f.fn === 2 && typeof f.n === "number") status = f.n;
+      if (f.fn === 3 && typeof f.n === "number") startedAtMs = f.n;
+      if (f.fn === 4 && typeof f.n === "number") finishedAtMs = f.n;
+    }
+    if (!runId) return null;
+    return {
+      runId,
+      status,
+      ...(startedAtMs ? { startedAtMs } : {}),
+      ...(finishedAtMs ? { finishedAtMs } : {}),
+    };
+  } catch {
+    return null;
+  }
+}
+
+function lastRunOf(o: Record<string, unknown>): ComposerLastRun | null {
+  return parseConversationLastRun(o.conversationState);
+}
+
+function lastRunMatches(snap: { generationId?: string | null; lastRun?: ComposerLastRun | null }): boolean {
+  const live = snap.generationId?.trim() || "";
+  const runId = snap.lastRun?.runId?.trim() || "";
+  return !!(live && runId && live === runId);
+}
+
+function lastRunBusy(snap: { generationId?: string | null; lastRun?: ComposerLastRun | null }): boolean {
+  return lastRunMatches(snap) && snap.lastRun?.status === LAST_RUN_RUNNING;
+}
+
+function lastRunSettled(snap: { generationId?: string | null; lastRun?: ComposerLastRun | null }): boolean {
+  return lastRunMatches(snap) && LAST_RUN_SETTLED.has(snap.lastRun?.status ?? 0);
+}
+
 export function workspacePathFromHeader(value: unknown): string {
   const o = asRecord(value);
   const ident = asRecord(o?.workspaceIdentifier);
@@ -320,6 +434,7 @@ export function parseComposer(cid: string, raw: unknown, bubbles: ComposerBubble
     hasBlockingPendingActions: o.hasBlockingPendingActions === true,
     hasPendingPlan: o.hasPendingPlan === true,
     unfinishedRunAt,
+    lastRun: lastRunOf(o),
     errorText: composerErrorText(o.errorDetails),
     subagentIds: ids,
     bubbles,
@@ -592,6 +707,7 @@ type ComposerLite = {
   status: string;
   generationId: string | null;
   unfinishedRunAt: number | null;
+  lastRun: ComposerLastRun | null;
   hasBlockingPendingActions: boolean;
   hasPendingPlan: boolean;
   subagentIds: string[];
@@ -612,6 +728,7 @@ function readComposerLite(db: Kv, cid: string): ComposerLite | null {
       status: typeof o.status === "string" ? o.status : "",
       generationId: generationField(o, "chatGenerationUUID"),
       unfinishedRunAt: typeof unfinishedRaw === "number" && unfinishedRaw > 0 ? unfinishedRaw : null,
+      lastRun: lastRunOf(o),
       hasBlockingPendingActions: o.hasBlockingPendingActions === true,
       hasPendingPlan: o.hasPendingPlan === true,
       subagentIds: ids,
@@ -646,12 +763,12 @@ function doneStatus(status: string): boolean {
 /**
  * Cursor loading / glass busy：
  * - `generating` / Ask / plan
- * - Agents Window：status 常停在 `aborted`，但 `unfinishedRunAt` **且**仍有 live
- *   `chatGenerationUUID` 时算 busy（直接 Cursor 续聊可 reopen / 收完成通知）
- * 不认：裸 unfinishedRunAt（旧 Task 子会粘数年）、裸 uuid、queueItems、
- * 纯 aborted/error。Cursor 自己插入的通知/协议开轮即使磁盘仍是 aborted+ura+uuid，
- * 也不是操作员续聊；Cursor 已 idle 时不得钉 busy（r-dc6e907a、r-f7b200f9）。
- * 后台任务完成气泡常带 `isSimulatedMsg`+reason 3，并附上 Briefly inform 的 user_query。
+ * - Agents Window：status 常停在 `aborted`。忙闲跟 `conversationState.lastRun`，
+ *   不跟通知显隐。`lastRun.status===RUNNING` 且 runId 等于 live uuid 才 busy
+ *   （r-1b059366）。`COMPLETED`/`FAILED`/`INTERRUPTED` 即使 ura+uuid 残留也 idle
+ *   （r-dc6e907a、r-f7b200f9）。
+ * 不认：裸 unfinishedRunAt（旧 Task 子会粘数年）、裸 uuid、queueItems。
+ * lastRun 缺失时才退回旧壳：ura+uuid，且开轮不是 Cursor 合成通知。
  */
 const BACKGROUND_TASK_COMPLETION = 3;
 
@@ -674,17 +791,30 @@ export function composerTurnInFlight(snap: {
   hasBlockingPendingActions?: boolean;
   hasPendingPlan?: boolean;
   unfinishedRunAt?: number | null;
+  lastRun?: ComposerLastRun | null;
   bubbles?: readonly ComposerBubble[];
 }): boolean {
+  if (snap.status === "generating") return true;
+  if (lastRunBusy(snap)) return true;
   const ura = typeof snap.unfinishedRunAt === "number" && snap.unfinishedRunAt > 0;
   const liveGen = !!(snap.generationId && String(snap.generationId).trim());
+  // lastRun 已收口：残留 ura+uuid 不当 busy。
+  if (lastRunSettled(snap)) {
+    if (snap.status === "aborted" || snap.status === "error") return false;
+    if (snap.hasBlockingPendingActions) return true;
+    if (snap.hasPendingPlan) return true;
+    return false;
+  }
   // NAL 直接续聊：aborted + ura + live uuid。无 uuid 的 ura 是粘滞，不当 busy。
-  // 通知/协议轮沿用同一磁盘壳，但不是操作员续聊；generating 时仍算 busy。
   if (ura && liveGen && snap.status !== "completed") {
-    if (snap.status === "generating" || !openTurnIsCursorSynthetic(snap.bubbles)) return true;
+    if (!snap.lastRun) {
+      if (!openTurnIsCursorSynthetic(snap.bubbles)) return true;
+    } else if (!lastRunMatches(snap)) {
+      // 新 uuid 已签发、lastRun 仍是上一轮：未知，保持 busy，避免提前收口。
+      return true;
+    }
   }
   if (snap.status === "aborted" || snap.status === "error") return false;
-  if (snap.status === "generating") return true;
   if (snap.hasBlockingPendingActions) return true;
   if (snap.hasPendingPlan) return true;
   return false;
@@ -925,8 +1055,14 @@ export function composerFeedWatches(run: {
   return run.status === "completed" || run.status === "error" || run.status === "aborted" || run.status === "cancelled";
 }
 
-export function composerIdleKey(status: string, generationId: string | null, bubbleIds: readonly string[]): string {
-  return `${status}\n${generationId ?? ""}\n${bubbleIds.join("\n")}`;
+export function composerIdleKey(
+  status: string,
+  generationId: string | null,
+  bubbleIds: readonly string[],
+  lastRun?: ComposerLastRun | null,
+): string {
+  const run = lastRun ? `${lastRun.runId}:${lastRun.status}:${lastRun.finishedAtMs ?? ""}` : "";
+  return `${status}\n${generationId ?? ""}\n${run}\n${bubbleIds.join("\n")}`;
 }
 
 /** Header list empty: the turn lives in bubble rows. Lengths change when `/s:n` text arrives. */
@@ -969,7 +1105,7 @@ export function readComposerHead(db: Kv, cid: string): { generationId: string | 
   }
   // An empty header never changes when step text lands in bubbleId rows.
   const watch = ids.length > 0 ? ids : bubbleRowFingerprint(db, cid);
-  return { generationId: gen, idleKey: composerIdleKey(status, gen, watch) };
+  return { generationId: gen, idleKey: composerIdleKey(status, gen, watch, lastRunOf(o)) };
 }
 
 /** One composer row. Follow-up wait uses this so it does not scan bubbles. */
@@ -987,18 +1123,23 @@ export function readComposerTurnInFlight(db: Kv, cid: string): boolean {
     const gen = typeof o.chatGenerationUUID === "string" && o.chatGenerationUUID.trim()
       ? o.chatGenerationUUID.trim()
       : null;
+    const lastRun = lastRunOf(o);
     const cheap = composerTurnInFlight({
       status,
       generationId: gen,
       hasBlockingPendingActions: o.hasBlockingPendingActions === true,
       hasPendingPlan: o.hasPendingPlan === true,
       unfinishedRunAt,
+      lastRun,
     });
     if (!cheap) return false;
     if (status === "generating" || o.hasBlockingPendingActions === true || o.hasPendingPlan === true) {
       return true;
     }
-    // ura+uuid 可能是纯通知轮残留。读开轮用户句，避免 ingest probe 把终态卡拉回。
+    if (lastRunBusy({ generationId: gen, lastRun }) || lastRunSettled({ generationId: gen, lastRun })) {
+      return cheap;
+    }
+    // lastRun 缺失时 ura+uuid 可能是纯通知轮残留。读开轮用户句，避免 ingest probe 把终态卡拉回。
     const view = readComposerView(db, cid);
     return view ? composerTurnInFlight(view) : cheap;
   } catch {
@@ -1522,10 +1663,11 @@ export function planComposerTick(
     const lived = !!(g && next.livedGens.includes(g));
     // Agents Window 通知/协议轮常不写 generating，livedGens 为空，uuid 又清不掉。
     // busy 已灭时按 idle 收口，否则卡会钉在运行中（r-dc6e907a、r-f7b200f9）。
-    const hungNotification = openTurnIsCursorSynthetic(snap.bubbles)
+    const hungNotification = !snap.lastRun
+      && openTurnIsCursorSynthetic(snap.bubbles)
       && typeof snap.unfinishedRunAt === "number" && snap.unfinishedRunAt > 0
       && !!g;
-    if (uuidGone || lived || hungNotification) {
+    if (uuidGone || lived || hungNotification || lastRunSettled(snap)) {
       const owned = turnSlice(snap.bubbles, gen);
       for (const b of owned.slice) flushText(b, gen);
       const hadText = owned.slice.some((b) => b.type === 2 && !!b.text.trim() && !b.toolName && next.assistants.includes(b.id));

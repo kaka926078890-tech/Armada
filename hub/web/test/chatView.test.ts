@@ -882,8 +882,9 @@ describe("Cursor generation rendering", () => {
     expect(users.some((b) => b.kind === "user" && b.text.includes("Briefly inform"))).toBe(false);
     expect(users.every((b) => b.kind !== "user" || !b.text.includes("system_notification"))).toBe(true);
     const assts = blocks.filter((b) => b.kind === "assistant");
-    expect(assts.map((b) => b.kind === "assistant" ? b.text : "")).toEqual([report, note]);
-    expect(blocks.some((b) => b.kind === "thought" && b.text.startsWith("先看广发"))).toBe(true);
+    expect(assts.map((b) => b.kind === "assistant" ? b.text : "")).toEqual([]);
+    expect(blocks.some((b) => b.kind === "user" && b.text === "帮我在OPC上测试一下")).toBe(true);
+    expect(blocks.some((b) => b.kind === "thought" && (b.text === report || b.text === note || b.text.startsWith("先看广发")))).toBe(true);
   });
 
   test("simulated background-task text is omitted; plan execution and the assistant reply stay", () => {
@@ -907,7 +908,8 @@ describe("Cursor generation rendering", () => {
       "看看",
       "Implement the plan as specified, it is attached for your reference.",
     ]);
-    expect(blocks.some((b) => b.kind === "assistant" && b.text.includes("测试已经通过"))).toBe(true);
+    expect(blocks.some((b) => b.kind === "assistant" && b.text.includes("上一轮的正文已经写完"))).toBe(true);
+    expect(blocks.some((b) => b.kind === "assistant" && b.text.includes("测试已经通过"))).toBe(false);
     expect(blocks.some((b) => b.kind === "thought" && b.text.startsWith("The user wants"))).toBe(true);
     expect(blocks.some((b) => b.kind === "notice" && b.text === "Finished")).toBe(true);
     const segs = segmentChat(blocks);
@@ -969,6 +971,83 @@ describe("Cursor generation rendering", () => {
     expect(phone.map((item) => item.kind)).toEqual(["user", "assistant", "notice", "process", "assistant"]);
     expect(phone.some((item) => item.kind === "notice" && item.text === "Finished Check empty excerpts and reextract samples")).toBe(true);
     expect(phone.some((item) => item.kind === "process" && item.label.startsWith("思考过程"))).toBe(false);
+    expect(phone.some((item) => item.kind === "assistant" && item.text === reply)).toBe(true);
+  });
+
+  test("seven shell notifications match Cursor lkl: fold six replies, keep the last body", () => {
+    const replies = [
+      "路线证据那次 classic 重启已被后续重启停掉。当前仍是后面拉起的进程。",
+      "窗口身份过滤那次 classic 重启也已被后续重启停掉。当前进程没有变。",
+      "可信窗口列表那次 classic 重启也已被后续重启停掉。当前进程仍在运行。",
+      "视觉重试那次 classic 重启也已被后续重启停掉。当前进程仍在运行。",
+      "唯一标签点击那次 classic 重启也已被后续重启停掉。当前进程仍在运行。",
+      "更严操作提示那次 classic 重启也已被后续重启停掉。当前进程仍在运行。",
+      "窗口文本那次 classic 重启也已被后续重启停掉。当前进程仍在运行。",
+    ];
+    const events = [
+      ev({ seq: 1, source: "db", hook_event_name: "beforeSubmitPrompt", payload: JSON.stringify({ prompt: "主要是你现在任务的实现变成针对测试任务的逻辑跑偏" }) }),
+      ev({ seq: 2, source: "db", hook_event_name: "afterAgentResponse", payload: JSON.stringify({ text: "理解。现在要做的是通用闭环。" }) }),
+    ];
+    replies.forEach((reply, i) => {
+      const seq = 3 + i * 4;
+      events.push(ev({
+        seq, source: "db", hook_event_name: "beforeSubmitPrompt", payload: JSON.stringify({
+          prompt: `<timestamp>t</timestamp>\n<system_notification>\nThe following task has finished.\n<task>\ntitle: classic restart ${i + 1}\n</task>\n</system_notification>\n<user_query>Briefly inform the user about the task result.</user_query>`,
+          simulated: true,
+          simulated_reason: 3,
+          simulated_title: `classic restart ${i + 1}`,
+        }),
+      }));
+      events.push(ev({
+        seq: seq + 1, source: "db", hook_event_name: "afterAgentThought", payload: JSON.stringify({ text: "briefly inform" }),
+      }));
+      events.push(ev({
+        seq: seq + 2, source: "db", hook_event_name: "preToolUse", payload: JSON.stringify({
+          tool_name: "run_terminal_command_v2",
+          tool_input: { command: "echo check" },
+        }),
+      }));
+      events.push(ev({
+        seq: seq + 3, source: "db", hook_event_name: "afterAgentResponse", payload: JSON.stringify({ text: reply }),
+      }));
+    });
+    const blocks = eventsToChat(events);
+    const body = blocks.filter((b) => b.kind === "assistant").map((b) => b.kind === "assistant" ? b.text : "");
+    expect(body).toEqual(["理解。现在要做的是通用闭环。", replies[6]]);
+    expect(blocks.filter((b) => b.kind === "notice")).toHaveLength(1);
+    const phone = phoneChatItems(events);
+    expect(phone.filter((item) => item.kind === "assistant").map((item) => item.kind === "assistant" ? item.text : "")).toEqual([
+      "理解。现在要做的是通用闭环。",
+      replies[6],
+    ]);
+    expect(operatorChatTurns(events).filter((t) => t.role === "assistant").map((t) => t.text)).toEqual([
+      `理解。现在要做的是通用闭环。\n\n${replies[6]}`,
+    ]);
+  });
+
+  test("seven notifications without tools fold every reminder reply", () => {
+    const events = [
+      ev({ seq: 1, source: "db", hook_event_name: "beforeSubmitPrompt", payload: JSON.stringify({ prompt: "看看" }) }),
+      ev({ seq: 2, source: "db", hook_event_name: "afterAgentResponse", payload: JSON.stringify({ text: "上一轮正文。" }) }),
+    ];
+    for (let i = 0; i < 7; i++) {
+      const seq = 3 + i * 2;
+      events.push(ev({
+        seq, source: "db", hook_event_name: "beforeSubmitPrompt", payload: JSON.stringify({
+          prompt: `<timestamp>t</timestamp>\n<system_notification>task ${i + 1} finished</system_notification>`,
+          simulated: true,
+          simulated_reason: 3,
+          simulated_title: `task ${i + 1}`,
+        }),
+      }));
+      events.push(ev({
+        seq: seq + 1, source: "db", hook_event_name: "afterAgentResponse",
+        payload: JSON.stringify({ text: `提醒回复 ${i + 1}，这一句故意写得很长，避免按字数又被抬回正文。`.repeat(3) }),
+      }));
+    }
+    const blocks = eventsToChat(events);
+    expect(blocks.filter((b) => b.kind === "assistant").map((b) => b.kind === "assistant" ? b.text : "")).toEqual(["上一轮正文。"]);
+    expect(phoneChatItems(events).some((item) => item.kind === "assistant" && item.text.includes("提醒回复"))).toBe(false);
   });
 
   test("suppressUIDisplay hides the Finished chip and still drops the acknowledgement sentence", () => {
@@ -985,7 +1064,7 @@ describe("Cursor generation rendering", () => {
     ]);
     expect(blocks.some((b) => b.kind === "notice" && b.text.trim())).toBe(false);
     expect(blocks.some((b) => b.kind === "user" && b.text.includes("Briefly inform"))).toBe(false);
-    expect(blocks.some((b) => b.kind === "assistant" && b.text.includes("后台任务已经结束"))).toBe(true);
+    expect(blocks.some((b) => b.kind === "assistant" && b.text.includes("后台任务已经结束"))).toBe(false);
   });
 });
 

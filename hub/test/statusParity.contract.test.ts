@@ -69,6 +69,30 @@ describe("status parity contracts", () => {
         }),
       ],
     })).toBe(false);
+    // 同一通知气泡：lastRun RUNNING 才 busy，COMPLETED 才 idle（r-1b059366）。
+    const live = "f3b69656-4a63-437d-8858-0848579d52a5";
+    const notice = [
+      bubble({ id: "u1", type: 1, text: "继续", requestId: "g-old" }),
+      bubble({
+        id: "u2", type: 1, requestId: "",
+        simulated: true, simulatedReason: 3,
+        text: "<timestamp>t</timestamp>\n<system_notification>task notified</system_notification>\n<user_query>Briefly inform the user about the task result.</user_query>",
+      }),
+    ];
+    expect(composerTurnInFlight({
+      status: "aborted",
+      unfinishedRunAt: 1_798_112_571_219,
+      generationId: live,
+      lastRun: { runId: live, status: 1 },
+      bubbles: notice,
+    })).toBe(true);
+    expect(composerTurnInFlight({
+      status: "aborted",
+      unfinishedRunAt: 1_798_112_571_219,
+      generationId: live,
+      lastRun: { runId: live, status: 2 },
+      bubbles: notice,
+    })).toBe(false);
   });
 
   test("C2: matching live stop applies; late retired/mismatch ignored only while live exists", () => {
