@@ -74,6 +74,29 @@ describe("composer table plan", () => {
       .toEqual(["gen-old", "gen-open"]);
   });
 
+  test("a user bubble BSP carries Cursor selectedImages and richText mentions", () => {
+    const { events } = planComposerTick(snap({
+      cid: "cid-1",
+      status: "generating",
+      generationId: "gen-1",
+      bubbles: [
+        bubble({
+          id: "u1",
+          type: 1,
+          text: "@hualong/ai-web/sdk-chatkit 帮我看看",
+          requestId: "gen-1",
+          imagePaths: ["/tmp/cursor-shot.png"],
+          mentions: [{ text: "hualong/ai-web/sdk-chatkit", name: "sdk-chatkit", kind: "folder" }],
+        }),
+      ],
+    }), [], emptyCursor());
+    const bsp = events.find((e) => e.hook === "beforeSubmitPrompt");
+    expect(bsp?.payload.image_paths).toEqual(["/tmp/cursor-shot.png"]);
+    expect(bsp?.payload.mentions).toEqual([
+      { text: "hualong/ai-web/sdk-chatkit", name: "sdk-chatkit", kind: "folder" },
+    ]);
+  });
+
   test("a simulated background-task bubble is still a BSP and carries Cursor's reason", () => {
     const { events } = planComposerTick(snap({
       cid: "cid-1",
@@ -150,6 +173,40 @@ describe("composer table plan", () => {
     expect(sim?.simulatedReason).toBe(3);
     expect(sim?.simulatedTitle).toBe("Check empty excerpts and reextract samples");
     expect(real?.simulated).toBeUndefined();
+    db.close();
+  });
+
+  test("readComposerView keeps selectedImages paths and richText mentions", () => {
+    const db = new Database(":memory:");
+    const cid = "media-cid";
+    db.exec("CREATE TABLE cursorDiskKV (key TEXT PRIMARY KEY, value TEXT)");
+    db.query("INSERT INTO cursorDiskKV (key, value) VALUES (?1,?2)").run(`composerData:${cid}`, JSON.stringify({
+      status: "completed",
+      fullConversationHeadersOnly: [{ bubbleId: "u1" }],
+    }));
+    db.query("INSERT INTO cursorDiskKV (key, value) VALUES (?1,?2)").run(`bubbleId:${cid}:u1`, JSON.stringify({
+      type: 1,
+      text: "@hualong/ai-web/sdk-chatkit 帮我看看",
+      context: {
+        selectedImages: [{ uuid: "img", path: "/tmp/cursor-shot.png" }],
+      },
+      richText: JSON.stringify({
+        root: {
+          children: [{
+            children: [
+              { type: "mention", text: "hualong/ai-web/sdk-chatkit", mentionName: "sdk-chatkit", typeaheadType: "folder" },
+              { type: "text", text: " 帮我看看" },
+            ],
+          }],
+        },
+      }),
+    }));
+    const view = readComposerView(db, cid);
+    const user = view?.bubbles.find((b) => b.id === "u1");
+    expect(user?.imagePaths).toEqual(["/tmp/cursor-shot.png"]);
+    expect(user?.mentions).toEqual([
+      { text: "hualong/ai-web/sdk-chatkit", name: "sdk-chatkit", kind: "folder" },
+    ]);
     db.close();
   });
 

@@ -184,6 +184,42 @@ function UserMarkdown({ text }: { text: string }) {
   );
 }
 
+function splitUserMentions(text: string, mentions: { text: string; name: string; kind: string }[]) {
+  const parts: ({ kind: "text"; text: string } | { kind: "mention"; name: string; mentionKind: string })[] = [];
+  let rest = text;
+  for (const mention of mentions) {
+    const token = rest.includes(`@${mention.text}`) ? `@${mention.text}` : mention.text;
+    const at = rest.indexOf(token);
+    if (at < 0) continue;
+    if (at > 0) parts.push({ kind: "text", text: rest.slice(0, at) });
+    parts.push({ kind: "mention", name: mention.name, mentionKind: mention.kind });
+    rest = rest.slice(at + token.length);
+  }
+  if (rest) parts.push({ kind: "text", text: rest });
+  return parts.length ? parts : [{ kind: "text" as const, text }];
+}
+
+function UserBody({ text, mentions }: { text: string; mentions?: { text: string; name: string; kind: string }[] }) {
+  if (!mentions?.length) return <UserMarkdown text={text} />;
+  const parts = splitUserMentions(text, mentions);
+  return (
+    <div className={`min-w-0 max-w-full break-words leading-[1.65] [overflow-wrap:anywhere] ${UI_BODY} text-foreground`}>
+      {parts.map((part, i) => part.kind === "mention" ? (
+        <span
+          key={`m-${i}`}
+          data-mention-chip=""
+          data-mention-kind={part.mentionKind}
+          className="mx-0.5 inline-flex max-w-full items-center rounded-md bg-primary/15 px-1.5 py-0.5 text-[13px] text-primary align-baseline"
+        >
+          {part.name}
+        </span>
+      ) : (
+        <UserMarkdown key={`t-${i}`} text={part.text} />
+      ))}
+    </div>
+  );
+}
+
 function CopyIcon() {
   return (
     <svg viewBox="0 0 16 16" className="size-3.5" fill="none" stroke="currentColor" strokeWidth="1.3" aria-hidden>
@@ -534,7 +570,7 @@ export default function ChatThread({ blocks, onAnswerAsk, onOpenFile, askFailSeq
                       <HubImageRow ids={s.imageIds} />
                     </div>
                   ) : null}
-                  {caption ? <UserMarkdown text={caption} /> : null}
+                  {caption ? <UserBody text={caption} mentions={s.kind === "user" ? s.mentions : undefined} /> : null}
                 </div>
                 {caption ? <CopyIconButton text={caption} label="复制消息" /> : null}
               </div>

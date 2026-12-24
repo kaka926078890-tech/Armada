@@ -28,6 +28,7 @@ import { pruneHubLogs } from "./pruneLogs";
 import { ChatgptBridge } from "./chatgptBridge";
 import { parseChatgptRoot } from "./chatgptDesktop";
 import { clientEventRows } from "./clientEvent";
+import { defaultCursorDbPath, enrichComposerUserEvents, openCursorDb } from "./composerUserMedia";
 import { cursorModelId, parseModelParamValues } from "../../extension/src/cursorModels";
 
 export interface HubServer {
@@ -63,6 +64,24 @@ export function createServer(opts: { port?: number; hostname?: string; home?: st
   const runs = new RunService(db, registry, sse, { limits, blobs });
   const chatgpt = new ChatgptBridge(db, runs, registry, sse, blobs);
   const fileBroker = new WorkspaceFileBroker(opts.fileReadTimeoutMs);
+  const cursorPath = opts.composerCursorPath === undefined ? defaultCursorDbPath() : opts.composerCursorPath;
+  const enrichRunEvents = <T extends { seq?: number; hook_event_name?: string | null; payload?: unknown }>(runId: string, rows: T[]): T[] => {
+    const run = runs.get(runId) as { conversation_id?: string | null } | null;
+    const cursor = openCursorDb(cursorPath);
+    if (!cursor) return rows;
+    try {
+      return enrichComposerUserEvents(rows, {
+        conversationId: run?.conversation_id,
+        cursor,
+        blobs,
+        persist: (seq, payload) => {
+          db.query("UPDATE run_events SET payload=?1 WHERE run_id=?2 AND seq=?3").run(payload, runId, seq);
+        },
+      });
+    } finally {
+      cursor.close();
+    }
+  };
   const vsixDirs = opts.vsixSearchDirs ?? vsixPackSearchDirs(process.cwd());
   const packPresent = () => findVsixPack(REQUIRED_EXTENSION_VERSION, vsixDirs) != null;
   const reloadView = () => cursorReloadView(home, registry.listMachines(), packPresent());
@@ -294,9 +313,10 @@ export function createServer(opts: { port?: number; hostname?: string; home?: st
       turns: parseTurnLimit(c.req.query("turns"), 1),
       beforeSeq: Number.isFinite(beforeSeq) ? beforeSeq : undefined,
     });
-    const items = phoneChatItems(page.events).filter((item) => item.kind !== "process");
+    const events = enrichRunEvents(id, page.events);
+    const items = phoneChatItems(events).filter((item) => item.kind !== "process");
     return c.json({
-      turns: operatorChatTurns(page.events),
+      turns: operatorChatTurns(events),
       items,
       hasOlder: page.hasOlder,
       oldestSeq: page.oldestSeq,
@@ -312,7 +332,7 @@ export function createServer(opts: { port?: number; hostname?: string; home?: st
       beforeSeq: Number.isFinite(beforeSeq) ? beforeSeq : undefined,
     });
     return c.json({
-      events: clientEventRows(page.events),
+      events: clientEventRows(enrichRunEvents(id, page.events)),
       hasOlder: page.hasOlder,
       oldestSeq: page.oldestSeq,
     });
@@ -350,17 +370,17 @@ export function createServer(opts: { port?: number; hostname?: string; home?: st
       const rows = db.query(
         "SELECT * FROM run_events WHERE run_id=?1 AND seq<?2 ORDER BY seq DESC LIMIT ?3",
       ).all(runId, beforeSeq, limit) as any[];
-      return c.json(clientEventRows(rows.reverse()));
+      return c.json(clientEventRows(enrichRunEvents(runId, rows.reverse())));
     }
     if (fromEnd && afterOk <= 0) {
       const rows = db.query(
         "SELECT * FROM run_events WHERE run_id=?1 ORDER BY seq DESC LIMIT ?2",
       ).all(runId, limit) as any[];
-      return c.json(clientEventRows(rows.reverse()));
+      return c.json(clientEventRows(enrichRunEvents(runId, rows.reverse())));
     }
     const rows = db.query("SELECT * FROM run_events WHERE run_id=?1 AND seq>?2 ORDER BY seq LIMIT ?3")
       .all(runId, afterOk, limit);
-    return c.json(clientEventRows(rows as any[]));
+    return c.json(clientEventRows(enrichRunEvents(runId, rows as any[])));
   });
   app.get("/api/runs/:id/stream", (c) => sse.response(c.req.param("id"), c.req.raw.signal));
   app.get("/api/events", (c) => sse.response("*", c.req.raw.signal));

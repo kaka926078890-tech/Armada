@@ -397,6 +397,24 @@ describe("eventsToChat", () => {
     expect(blocks).toEqual([{ kind: "user", text: "[图片]", seq: 1, imageIds: ["abc"] }]);
   });
 
+  test("a Cursor user bubble keeps attachmentIds and mention chips", () => {
+    const blocks = eventsToChat([
+      ev({ seq: 1, source: "db", hook_event_name: "beforeSubmitPrompt", payload: JSON.stringify({
+        prompt: "@hualong/ai-web/sdk-chatkit 帮我看看这个sdk发包的Token在哪里",
+        bubble_id: "u-mention",
+        attachmentIds: ["img-1"],
+        mentions: [{ text: "hualong/ai-web/sdk-chatkit", name: "sdk-chatkit", kind: "folder" }],
+      }) }),
+    ]);
+    expect(blocks[0]).toEqual({
+      kind: "user",
+      text: "[图片] @hualong/ai-web/sdk-chatkit 帮我看看这个sdk发包的Token在哪里",
+      seq: 1,
+      imageIds: ["img-1"],
+      mentions: [{ text: "hualong/ai-web/sdk-chatkit", name: "sdk-chatkit", kind: "folder" }],
+    });
+  });
+
   test("transcript [图片] keeps hook attachmentIds for thumbnails", () => {
     const blocks = eventsToChat([
       ev({ seq: 1, hook_event_name: "beforeSubmitPrompt", payload: JSON.stringify({ prompt: "", attachmentIds: ["abc"] }) }),
@@ -1048,6 +1066,83 @@ describe("Cursor generation rendering", () => {
     const blocks = eventsToChat(events);
     expect(blocks.filter((b) => b.kind === "assistant").map((b) => b.kind === "assistant" ? b.text : "")).toEqual(["上一轮正文。"]);
     expect(phoneChatItems(events).some((item) => item.kind === "assistant" && item.text.includes("提醒回复"))).toBe(false);
+  });
+
+  test("composer progress lines before the final body stay out of the detail body", () => {
+    const blocks = eventsToChat([
+      ev({ seq: 1, source: "db", hook_event_name: "beforeSubmitPrompt", payload: JSON.stringify({
+        prompt: "Armada有问题，任务明明还在跑。",
+        bubble_id: "u1",
+      }) }),
+      ev({ seq: 62, source: "db", hook_event_name: "afterAgentResponse", payload: JSON.stringify({
+        text: "任务还在跑但 loading 提前结束，同时通知变频繁，这两件事可能同源。我先查 Armada 里任务状态、loading 结束条件和通知触发。",
+        bubble_id: "u1/s:1",
+      }) }),
+      ev({ seq: 63, source: "db", hook_event_name: "afterAgentResponse", payload: JSON.stringify({
+        text: "排查前先读 Armada 的调查规则，再对照代码和日志找 loading 提前结束、通知变频繁的原因。",
+        bubble_id: "u1/s:2",
+      }) }),
+    ]);
+    expect(blocks.filter((b) => b.kind === "assistant").map((b) => b.kind === "assistant" ? b.text : "")).toEqual([
+      "排查前先读 Armada 的调查规则，再对照代码和日志找 loading 提前结束、通知变频繁的原因。",
+    ]);
+  });
+
+  test("a reminder reply stored before its Finished chip stays out of the body", () => {
+    const body = "卡片忙闲和详情正文现在都跟 Cursor 自己的落地字段走。通知显不显示，不再拿来判断任务还在不在跑。";
+    const reminder = "先前那次检查 Cursor composerData 的 lastRun 和 header 存储被中途停掉了。后面已经改用精确 key 读完，忙闲和详情折叠也按这个结果落地了。";
+    const events = [
+      ev({ seq: 116, source: "db", hook_event_name: "beforeSubmitPrompt", payload: JSON.stringify({
+        prompt: "这个问题处理过很多遍了，我需要你一次性的解决好。",
+        bubble_id: "u-op",
+        generation_id: "gen-op",
+      }) }),
+      ev({ seq: 408, source: "db", hook_event_name: "afterAgentResponse", payload: JSON.stringify({
+        text: "这个问题已经反复修过，这次按 Cursor 的显示和忙闲一次对齐。",
+        bubble_id: "u-op/s:1",
+        generation_id: "gen-op",
+      }) }),
+      ev({ seq: 410, source: "db", hook_event_name: "afterAgentResponse", payload: JSON.stringify({
+        text: "先写会失败的测试，锁住 lastRun 忙闲和 Cursor 通知折叠。",
+        bubble_id: "u-op/s:158",
+        generation_id: "gen-op",
+      }) }),
+      ev({ seq: 411, source: "db", hook_event_name: "afterAgentResponse", payload: JSON.stringify({
+        text: body,
+        bubble_id: "u-op/s:282",
+        generation_id: "gen-op",
+      }) }),
+      ev({ seq: 413, source: "db", hook_event_name: "afterAgentThought", payload: JSON.stringify({
+        text: "The user query is a system notification about a background shell task.",
+        bubble_id: "u-note/s:0",
+        generation_id: "gen-op",
+      }) }),
+      ev({ seq: 414, source: "db", hook_event_name: "afterAgentResponse", payload: JSON.stringify({
+        text: reminder,
+        bubble_id: "u-note/s:1",
+        generation_id: "gen-note",
+      }) }),
+      ev({ seq: 416, source: "db", hook_event_name: "beforeSubmitPrompt", payload: JSON.stringify({
+        prompt: "<timestamp>t</timestamp>\n<system_notification>\nThe following task has finished.\n<task>\ntitle: Inspect composerData lastRun and header storage\n</task>\n</system_notification>",
+        bubble_id: "u-note",
+        generation_id: "gen-note",
+        simulated: true,
+        simulated_reason: 3,
+        simulated_title: "Inspect composerData lastRun and header storage",
+      }) }),
+      ev({ seq: 418, source: "db", hook_event_name: "beforeSubmitPrompt", payload: JSON.stringify({
+        prompt: "图一是Cursor的正文，图二是Armada的，显示的也不对。",
+        bubble_id: "u-next",
+        generation_id: "gen-next",
+      }) }),
+    ];
+    const blocks = eventsToChat(events);
+    expect(blocks.filter((b) => b.kind === "assistant").map((b) => b.kind === "assistant" ? b.text : "")).toEqual([body]);
+    expect(blocks.filter((b) => b.kind === "notice").map((b) => b.kind === "notice" ? b.text : "")).toEqual([
+      "Finished Inspect composerData lastRun and header storage",
+    ]);
+    expect(phoneChatItems(events).filter((item) => item.kind === "assistant").map((item) => item.kind === "assistant" ? item.text : "")).toEqual([body]);
+    expect(phoneChatItems(events).some((item) => item.kind === "assistant" && item.text.includes("先前那次检查"))).toBe(false);
   });
 
   test("suppressUIDisplay hides the Finished chip and still drops the acknowledgement sentence", () => {

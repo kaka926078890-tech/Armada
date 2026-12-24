@@ -51,6 +51,8 @@ Armada 按 **面** 发版：扩展、桌面、iOS、Android 可以不同号。RE
 
 - 卡片忙闲改跟 Cursor `conversationState.lastRun`：Agents Window 通知轮磁盘仍是 `aborted`+`unfinishedRunAt`+uuid 时，`lastRun.status===RUNNING` 且 runId 对上 live uuid 就继续转；`COMPLETED`/`FAILED`/`INTERRUPTED` 即使壳还在也收口。不再用通知显隐当执行态（`r-1b059366` 提前 completed，同时保住 `r-dc6e907a` / `r-f7b200f9` 停转）。Mac hub 与 Windows 扩展仍共用 `composerTurnInFlight`。
 - 详情、手机对话、复制正文按 Cursor `akl`/`lkl` 折叠后台任务通知：连续提醒合成一颗 Finished 芯片；有工具时只留最后一条助手正文，没有工具时提醒回复全部不进正文。操作员自己的正文仍在。
+- 提醒回复若先于 Finished 芯片入库（`r-3fda0d78` seq 414 再 416），按父气泡把回复排到芯片后面再折叠。操作员轮次只留最后一条正文，中间进度不进详情。
+- 详情用户气泡补上 Cursor `selectedImages` 缩略图，并把 richText mention 画成芯片。Cursor 里直接发的图和 `@文件` 不再只剩纯文本。
 
 ### 工程化
 

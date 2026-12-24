@@ -193,6 +193,22 @@ describe("user bubble markdown", () => {
     expect(html).toContain("max-w-[78%]");
   });
 
+  test("user bubble renders Cursor mention chips instead of raw @path markdown", () => {
+    const html = renderToStaticMarkup(
+      <ChatThread blocks={[{
+        kind: "user",
+        seq: 1,
+        text: "@sdk_chatkit/foo_bar.ts 帮我看看",
+        mentions: [{ text: "sdk_chatkit/foo_bar.ts", name: "foo_bar.ts", kind: "file" }],
+      }]} />,
+    );
+    expect(html).toContain("data-mention-chip");
+    expect(html).toContain("foo_bar.ts");
+    expect(html).toContain("帮我看看");
+    expect(html).not.toContain("@sdk_chatkit/foo_bar.ts");
+    expect(html).not.toContain("<em");
+  });
+
   test("user bubble with imageIds shows a Cursor-sized thumb and hides [图片]", () => {
     const html = renderToStaticMarkup(
       <ChatThread blocks={[{ kind: "user", seq: 1, text: "[图片] 看这张", imageIds: ["abc"] }]} />,

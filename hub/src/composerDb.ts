@@ -42,6 +42,16 @@ export type ComposerBubble = {
   simulatedTitle?: string;
   /** Cursor `simulatedMessageMetadata.suppressUIDisplay`. */
   simulatedSuppressUi?: boolean;
+  /** Cursor `context.selectedImages[].path`. */
+  imagePaths?: string[];
+  /** Cursor richText mention chips. */
+  mentions?: ComposerMention[];
+};
+
+export type ComposerMention = {
+  text: string;
+  name: string;
+  kind: string;
 };
 
 /** Cursor `agent.v1.TurnRunRecord` on `conversationState.lastRun` (field 52). */
@@ -393,7 +403,46 @@ function parseBubble(id: string, raw: unknown): ComposerBubble {
     ...(o.isSimulatedMsg === true ? { simulated: true } : {}),
     ...(typeof o.simulatedMsgReason === "number" ? { simulatedReason: o.simulatedMsgReason } : {}),
     ...simulatedMeta(o.simulatedMessageMetadata),
+    ...bubbleMedia(o),
   };
+}
+
+function bubbleMedia(o: Record<string, unknown>): { imagePaths?: string[]; mentions?: ComposerMention[] } {
+  const ctx = asRecord(o.context);
+  const selected = Array.isArray(ctx?.selectedImages) ? ctx.selectedImages : [];
+  const imagePaths = selected.flatMap((row) => {
+    const path = asRecord(row)?.path;
+    return typeof path === "string" && path.trim() ? [path.trim()] : [];
+  });
+  const mentions = parseRichTextMentions(o.richText);
+  return {
+    ...(imagePaths.length ? { imagePaths } : {}),
+    ...(mentions.length ? { mentions } : {}),
+  };
+}
+
+function parseRichTextMentions(raw: unknown): ComposerMention[] {
+  let root: unknown = raw;
+  if (typeof raw === "string" && raw.trim()) {
+    try { root = JSON.parse(raw); } catch { return []; }
+  }
+  const out: ComposerMention[] = [];
+  const walk = (node: unknown) => {
+    const rec = asRecord(node);
+    if (!rec) return;
+    if (rec.type === "mention") {
+      const text = typeof rec.text === "string" ? rec.text.trim() : "";
+      const name = typeof rec.mentionName === "string" && rec.mentionName.trim()
+        ? rec.mentionName.trim()
+        : text.split(/[\\/]/).filter(Boolean).at(-1) ?? text;
+      const kind = typeof rec.typeaheadType === "string" ? rec.typeaheadType : "file";
+      if (text) out.push({ text, name, kind });
+    }
+    if (Array.isArray(rec.children)) for (const child of rec.children) walk(child);
+    if (rec.root) walk(rec.root);
+  };
+  walk(root);
+  return out;
 }
 
 function simulatedMeta(raw: unknown): { simulatedTitle?: string; simulatedSuppressUi?: boolean } {
@@ -560,6 +609,15 @@ function fallbackBubbleIds(db: Kv, cid: string): string[] {
     }
   }
   return out;
+}
+
+export function readComposerBubbleMedia(db: Kv, cid: string, id: string): { imagePaths: string[]; mentions: ComposerMention[] } | null {
+  const loaded = loadBubble(db, cid, id);
+  if (!loaded) return null;
+  return {
+    imagePaths: loaded.bubble.imagePaths ?? [],
+    mentions: loaded.bubble.mentions ?? [],
+  };
 }
 
 function loadBubble(db: Kv, cid: string, id: string): { bubble: ComposerBubble; createdAt: number | null } | null {
@@ -1009,6 +1067,8 @@ function bsp(snap: ComposerView, bubble: ComposerBubble, generationId?: string |
         ...(bubble.simulatedTitle ? { simulated_title: bubble.simulatedTitle } : {}),
         ...(bubble.simulatedSuppressUi ? { simulated_suppress_ui: true } : {}),
       } : {}),
+      ...(bubble.imagePaths?.length ? { image_paths: bubble.imagePaths } : {}),
+      ...(bubble.mentions?.length ? { mentions: bubble.mentions } : {}),
     },
   };
 }

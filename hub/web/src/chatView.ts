@@ -5,8 +5,10 @@ import { optionIdsCollide } from "./askOptions";
 
 export { CURSOR_INTERNAL_CONTEXT_MARKERS, CURSOR_PROTOCOL_USER_PREFIXES };
 
+export type UserMention = { text: string; name: string; kind: string };
+
 export type ChatBlock =
-  | { kind: "user"; text: string; seq: number; imageIds?: string[] }
+  | { kind: "user"; text: string; seq: number; imageIds?: string[]; mentions?: UserMention[] }
   | { kind: "assistant"; text: string; seq: number }
   | { kind: "notice"; text: string; seq: number; task?: boolean }
   | { kind: "thought"; text: string; seq: number }
@@ -194,12 +196,26 @@ function parseHookAttachmentIds(raw: unknown): string[] {
   return raw.filter((x): x is string => typeof x === "string" && x.length > 0);
 }
 
+function parseHookMentions(raw: unknown): UserMention[] {
+  if (!Array.isArray(raw)) return [];
+  return raw.flatMap((row) => {
+    if (!row || typeof row !== "object") return [];
+    const o = row as { text?: unknown; name?: unknown; kind?: unknown };
+    const text = typeof o.text === "string" ? o.text.trim() : "";
+    if (!text) return [];
+    const name = typeof o.name === "string" && o.name.trim() ? o.name.trim() : text;
+    const kind = typeof o.kind === "string" && o.kind.trim() ? o.kind.trim() : "file";
+    return [{ text, name, kind }];
+  });
+}
+
 type UserEmitOpts = {
   simulated?: boolean;
   simulatedReason?: number;
   simulatedTitle?: string;
   suppressUi?: boolean;
   raw?: string;
+  mentions?: UserMention[];
 };
 
 /** Cursor `SimulatedMsgReason.BACKGROUND_TASK_COMPLETION`. */
@@ -256,7 +272,13 @@ function emitUser(text: string, seq: number, imageIds?: string[], opts?: UserEmi
   if (isCursorInternalContext(text) && !isCursorProtocolUser(text)) {
     return [{ kind: "thought", text, seq }];
   }
-  return [{ kind: "user", text, seq, ...(imageIds?.length ? { imageIds } : {}) }];
+  return [{
+    kind: "user",
+    text,
+    seq,
+    ...(imageIds?.length ? { imageIds } : {}),
+    ...(opts?.mentions?.length ? { mentions: opts.mentions } : {}),
+  }];
 }
 
 /** 首轮派发的 Cursor hook 没有 blob id；run.attachments 仍是当轮引用。多条无 id 的图片用户句只盖最后一条。 */
@@ -273,7 +295,7 @@ export function stampFallbackImageIds(blocks: ChatBlock[], attachmentIds: string
 /** transcript 用户句没有 blob id；hook BSP 有。同文案按出现顺序盖回去，供缩略图。 */
 function stampUserImageIds(blocks: ChatBlock[], donors: ChatBlock[]): ChatBlock[] {
   const unused = donors.filter((b): b is Extract<ChatBlock, { kind: "user" }> =>
-    b.kind === "user" && !!b.imageIds?.length,
+    b.kind === "user" && (!!b.imageIds?.length || !!b.mentions?.length),
   );
   if (!unused.length) return blocks;
   return blocks.map((b) => {
@@ -282,7 +304,12 @@ function stampUserImageIds(blocks: ChatBlock[], donors: ChatBlock[]): ChatBlock[
     const i = unused.findIndex((h) => attachmentTextKey(h.text) === key);
     if (i < 0) return b;
     const [h] = unused.splice(i, 1);
-    return h?.imageIds?.length ? { ...b, imageIds: h.imageIds } : b;
+    if (!h) return b;
+    return {
+      ...b,
+      ...(h.imageIds?.length ? { imageIds: h.imageIds } : {}),
+      ...(h.mentions?.length && !b.mentions?.length ? { mentions: h.mentions } : {}),
+    };
   });
 }
 
@@ -391,11 +418,13 @@ function hookBlocks(ev: RunEvent, p: any): ChatBlock[] {
     const simulated = p.simulated === true;
     const reason = typeof p.simulated_reason === "number" ? p.simulated_reason : undefined;
     const title = typeof p.simulated_title === "string" ? p.simulated_title : undefined;
+    const mentions = parseHookMentions(p?.mentions);
     return emitUser(shown, ev.seq, ids, {
       raw: p.prompt,
       ...(simulated ? { simulated: true, simulatedReason: reason } : {}),
       ...(title ? { simulatedTitle: title } : {}),
       ...(p.simulated_suppress_ui === true ? { suppressUi: true } : {}),
+      ...(mentions.length ? { mentions } : {}),
     });
   }
   if (hook === "afterAgentThought" && typeof p?.text === "string" && p.text.trim()) {
@@ -507,8 +536,8 @@ function lastAssistantBlock(blocks: ChatBlock[]): Extract<ChatBlock, { kind: "as
  * Cursor jsonl: one assistant line is one UI unit; turn_ended closes a generation.
  * Keep the last text-only of the first generation (operator answer) and of the last
  * generation (latest protocol status). Other assistants become thoughts.
- * A longer assistant in that same generation stays a body. Composer db can append
- * the short protocol note after the operator report with no turn_ended between them.
+ * Composer db progress lines before the final body become thoughts. Cursor folds
+ * those into Worked for; the detail body keeps the last operator answer.
  */
 function applyCursorGenerations(blocks: ChatBlock[]): ChatBlock[] {
   const turns = splitChatTurns(blocks);
@@ -530,17 +559,13 @@ function applyCursorGenerations(blocks: ChatBlock[]): ChatBlock[] {
     if (last) keep.add(last);
     const noticeAt = turn.findIndex((b) => b.kind === "notice" && b.task);
     if (noticeAt > 0) {
-      for (const b of turn.slice(0, noticeAt)) {
-        if (b.kind === "assistant") keep.add(b);
-      }
+      const operatorBody = lastAssistantBlock(turn.slice(0, noticeAt));
+      if (operatorBody) keep.add(operatorBody);
     }
-    let keptLen = 0;
-    for (const b of keep) if (b.kind === "assistant") keptLen = Math.max(keptLen, b.text.length);
     for (const gen of gens) {
       for (const b of gen) {
         if (b.kind === "assistant" && !keep.has(b)) {
-          if (b.text.length > keptLen) out.push(b);
-          else out.push({ kind: "thought", text: b.text, seq: b.seq });
+          out.push({ kind: "thought", text: b.text, seq: b.seq });
         } else {
           out.push(b);
         }
@@ -736,6 +761,7 @@ export function eventsToChat(events: RunEvent[]): ChatBlock[] {
   const hookThoughts: string[] = [];
   const assistantByBubble = new Map<string, Extract<ChatBlock, { kind: "assistant" }>>();
   const userBubbleSeq: { id: string; seq: number }[] = [];
+  const lateParentSeq: { seq: number; parent: string }[] = [];
 
   for (const ev of sorted) {
     const p = parsePayload(ev.payload);
@@ -762,6 +788,9 @@ export function eventsToChat(events: RunEvent[]): ChatBlock[] {
     const hb = hookBlocks(ev, p);
     if (ev.hook_event_name === "beforeSubmitPrompt" && typeof p?.bubble_id === "string" && p.bubble_id) {
       userBubbleSeq.push({ id: p.bubble_id, seq: ev.seq });
+    }
+    if (typeof p?.bubble_id === "string" && p.bubble_id) {
+      lateParentSeq.push({ seq: ev.seq, parent: stepParentId(p.bubble_id) ?? "" });
     }
     if (ev.hook_event_name === "afterAgentResponse" && typeof p?.bubble_id === "string" && hb[0]?.kind === "assistant") {
       const parent = stepParentId(p.bubble_id);
@@ -796,13 +825,26 @@ export function eventsToChat(events: RunEvent[]): ChatBlock[] {
     if (ev.seq > lastTx) liveHooks.push(...hb);
   }
 
+  // r-3fda0d78: the reminder reply landed at seq 414, then its reason-3 BSP at 416.
+  // Cursor draws the Finished chip first. Move those child rows to just after the parent.
+  const lateSeq = new Map<number, number>();
+  for (const row of lateParentSeq) {
+    if (!row.parent) continue;
+    const mine = userBubbleSeq.find((u) => u.id === row.parent);
+    if (mine && row.seq < mine.seq) lateSeq.set(row.seq, mine.seq + 0.25 + row.seq / 1e6);
+  }
+  const placeLate = (b: ChatBlock): ChatBlock => {
+    const next = lateSeq.get(b.seq);
+    return next == null ? b : { ...b, seq: next };
+  };
+
   const clipReply = (b: ChatBlock): ChatBlock => {
     if (b.kind === "assistant") return { ...b, text: stripAppendedThought(b.text, hookReplies) };
     if (b.kind === "ask" && b.context) return { ...b, context: stripTrailingThoughts(b.context, hookThoughts) };
     return b;
   };
   const txBlocks = fromTx.map(clipReply);
-  const liveBlocks = liveHooks.map(clipReply);
+  const liveBlocks = liveHooks.map(clipReply).map(placeLate);
   const txUser = new Set(txBlocks.filter((b) => b.kind === "user").map((b) => b.kind === "user" ? b.text : ""));
   const txAsst = new Set(txBlocks.filter((b) => b.kind === "assistant").map((b) => b.kind === "assistant" ? b.text : ""));
   const txNotice = txBlocks.filter((b): b is Extract<ChatBlock, { kind: "notice" }> => b.kind === "notice").map((b) => b.text);
@@ -820,13 +862,13 @@ export function eventsToChat(events: RunEvent[]): ChatBlock[] {
   };
   // 前缀只留助手/过程；用户句走 extraUsers，避免 fromEnd 下 hub+hook 同文案在 prefix 里各画一条。
   const prefixHooks = Number.isFinite(firstTx)
-    ? fromHooks.filter((b) => b.seq < firstTx && b.kind !== "user").map(clipReply).filter(dropTxDup)
+    ? fromHooks.filter((b) => b.seq < firstTx && b.kind !== "user").map(clipReply).map(placeLate).filter(dropTxDup)
     : [];
   const live = liveBlocks.filter(dropTxDup);
   const extraUsers = uniqueUserText(
     pendingUsers.filter((b) => b.kind === "user" && !txUser.has(b.text)),
   );
-  const extraNotes = pendingNotes.filter(dropTxDup);
+  const extraNotes = pendingNotes.map(placeLate).filter(dropTxDup);
   const skeleton = [...prefixHooks, ...txBlocks];
   return attachChildText(
     finish(orderBySeq(stampUserImageIds([...skeleton, ...extraUsers, ...extraNotes, ...live, ...subFromHooks], pendingUsers))),

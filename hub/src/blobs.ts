@@ -168,6 +168,27 @@ export class BlobStore {
     return { blob: { id: sha256, sha256, mime: row.mime, name: row.name || storedName, size: row.size } };
   }
 
+  /** Hub-side ingest of a Cursor screenshot. Skips the upload rate window. */
+  putLocal(bytes: Buffer, name: string, now = Date.now()): { error?: string; blob?: BlobMeta } {
+    if (bytes.length > MAX_BLOB_BYTES) return { error: "ATTACHMENT_TOO_LARGE" };
+    const kind = detectBlobKind(bytes, name);
+    if (!kind) return { error: "ATTACHMENT_INVALID_MIME" };
+    const mime = kind.mime;
+    const storedName = safeBlobName(name, mime);
+    const sha256 = createHash("sha256").update(bytes).digest("hex");
+    const path = join(blobsDir(this.home), sha256);
+    const existing = this.db.query("SELECT sha256, name FROM blobs WHERE sha256=?1").get(sha256) as { sha256: string; name?: string } | null;
+    if (!existing) {
+      writeFileSync(path, bytes);
+      this.db.query("INSERT INTO blobs (sha256, mime, size, refcount, created_at, unref_at, name) VALUES (?1,?2,?3,0,?4,?4,?5)")
+        .run(sha256, mime, bytes.length, now, storedName);
+    } else if (!(existing.name ?? "").trim()) {
+      this.db.query("UPDATE blobs SET name=?1 WHERE sha256=?2").run(storedName, sha256);
+    }
+    const row = this.db.query("SELECT mime, size, name FROM blobs WHERE sha256=?1").get(sha256) as { mime: string; size: number; name: string };
+    return { blob: { id: sha256, sha256, mime: row.mime, name: row.name || storedName, size: row.size } };
+  }
+
   get(id: string): { bytes: Buffer; mime: string; name: string } | null {
     const row = this.db.query("SELECT mime, size, name FROM blobs WHERE sha256=?1").get(id) as { mime: string; size: number; name: string } | null;
     if (!row) return null;
@@ -213,10 +234,28 @@ export class BlobStore {
     const outRows = this.db.query(
       "SELECT attachments FROM run_outbound WHERE state IN ('injecting','queued','steered','consumed','held','sending')",
     ).all() as { attachments: string }[];
+    const eventRows = this.db.query(
+      "SELECT payload FROM run_events WHERE hook_event_name='beforeSubmitPrompt'",
+    ).all() as { payload: string }[];
     const counts = new Map<string, number>();
     for (const r of [...runRows, ...outRows]) {
       const seen = new Set<string>();
       for (const id of parseAttachmentIds(r.attachments)) {
+        if (seen.has(id)) continue;
+        seen.add(id);
+        counts.set(id, (counts.get(id) ?? 0) + 1);
+      }
+    }
+    for (const row of eventRows) {
+      let ids: string[] = [];
+      try {
+        const payload = JSON.parse(row.payload) as { attachmentIds?: unknown };
+        ids = Array.isArray(payload.attachmentIds)
+          ? payload.attachmentIds.filter((x): x is string => typeof x === "string" && !!x)
+          : [];
+      } catch { ids = []; }
+      const seen = new Set<string>();
+      for (const id of ids) {
         if (seen.has(id)) continue;
         seen.add(id);
         counts.set(id, (counts.get(id) ?? 0) + 1);
