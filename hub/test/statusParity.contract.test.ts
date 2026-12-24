@@ -54,6 +54,21 @@ describe("status parity contracts", () => {
         }),
       ],
     })).toBe(false);
+    // 后台任务完成气泡附带 Briefly inform 时，同样不得钉 busy（r-f7b200f9）。
+    expect(composerTurnInFlight({
+      status: "aborted",
+      unfinishedRunAt: 1_798_080_138_390,
+      generationId: "2e768521-6d36-469c-9ecd-7ffddf7c51d2",
+      bubbles: [
+        bubble({ id: "u1", type: 1, text: "拉取一下最新的Findesk", requestId: "g-old" }),
+        bubble({ id: "a1", type: 2, text: "done", turnDurationMs: 10 }),
+        bubble({
+          id: "u2", type: 1, requestId: "",
+          simulated: true, simulatedReason: 3,
+          text: "<timestamp>t</timestamp>\n<system_notification>task notified</system_notification>\n<user_query>Briefly inform the user about the task result.</user_query>",
+        }),
+      ],
+    })).toBe(false);
   });
 
   test("C2: matching live stop applies; late retired/mismatch ignored only while live exists", () => {

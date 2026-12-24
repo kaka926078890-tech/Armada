@@ -2214,6 +2214,10 @@ struct DetailThreadBlock: View {
             ForEach(Array(items.enumerated()), id: \.offset) { _, item in
                 if item.kind == "process" {
                     ProcessFoldRow(label: item.label ?? "思考过程", steps: item.steps ?? [])
+                } else if item.kind == "notice", let text = item.text?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty {
+                    Text(text)
+                        .font(.system(size: 12))
+                        .foregroundStyle(.secondary)
                 } else if item.kind == "user" || item.kind == "assistant", let text = item.text?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty {
                     ChatTurnBubble(turn: ChatTurnDTO(role: item.kind, text: text))
                 }
@@ -2356,6 +2360,10 @@ struct ChatHistoryView: View {
                             ForEach(Array(shownItems.enumerated()), id: \.offset) { _, item in
                                 if item.kind == "process", let label = item.label, let steps = item.steps, !steps.isEmpty {
                                     ProcessFoldRow(label: label, steps: steps)
+                                } else if item.kind == "notice", let text = item.text?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty {
+                                    Text(text)
+                                        .font(.system(size: 12))
+                                        .foregroundStyle(hub.mutedForeground)
                                 } else if item.kind == "user" || item.kind == "assistant", let text = item.text?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty {
                                     ChatTurnBubble(turn: ChatTurnDTO(role: item.kind, text: text))
                                 }

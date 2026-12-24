@@ -7,6 +7,10 @@ alwaysApply: true
 
 **Mission:** LAN Cursor 舰队指挥台。任务在被控机真实 IDE 里跑；全网 **一套 hub**（中台建议 macOS）。
 
+## 核心思想
+
+操作员看见的和卡片转不转，都按 Cursor 已经落地的函数做薄映射。权威是本机 workbench 源码和它读写的字段。禁止用自造文案闸代替 `isSimulatedMsg`、`simulatedMsgReason`、`generating`。Mac 与 Windows 共用同一函数。源码与规格冲突时先改 Armada 去贴源码。全文见 `armada-cursor-reference.mdc`。
+
 ## Layout
 
 | Path | Owns |
@@ -19,7 +23,7 @@ alwaysApply: true
 
 ## Write policy
 
-- 开发、提交、推送都打在 **`master`**。见 `armada-trunk.mdc`。不要切 `feat/*` 独立开发。
+- 提交和推送见 `armada-trunk.mdc`。
 - 只改本仓。Findesk / chatkit 只读，除非开发者点名。
 - 停跑/详情契约规格：`docs/superpowers/specs/`（若无，则父仓 `desk/docs/superpowers/specs/`）。**代码与规格冲突时先改规格或停手**，禁止再加第三套口说例外。
 - IDE/CDP/未知弹窗：真机可行性过关前 **不写实施计划或生产代码**。见 `armada-feasibility-before-solution`。

@@ -8,7 +8,7 @@ export { CURSOR_INTERNAL_CONTEXT_MARKERS, CURSOR_PROTOCOL_USER_PREFIXES };
 export type ChatBlock =
   | { kind: "user"; text: string; seq: number; imageIds?: string[] }
   | { kind: "assistant"; text: string; seq: number }
-  | { kind: "notice"; text: string; seq: number }
+  | { kind: "notice"; text: string; seq: number; task?: boolean }
   | { kind: "thought"; text: string; seq: number }
   | { kind: "turn_end"; seq: number }
   | { kind: "tool"; name: string; summary: string; seq: number; count?: number }
@@ -194,7 +194,16 @@ function parseHookAttachmentIds(raw: unknown): string[] {
   return raw.filter((x): x is string => typeof x === "string" && x.length > 0);
 }
 
-type UserEmitOpts = { simulated?: boolean; simulatedReason?: number };
+type UserEmitOpts = {
+  simulated?: boolean;
+  simulatedReason?: number;
+  simulatedTitle?: string;
+  suppressUi?: boolean;
+  raw?: string;
+};
+
+/** Cursor `SimulatedMsgReason.BACKGROUND_TASK_COMPLETION`. */
+const BACKGROUND_TASK_COMPLETION = 3;
 
 /**
  * Cursor `Eyo` returns false for these `SimulatedMsgReason` numbers: the bubble is a
@@ -216,7 +225,32 @@ function cursorOmitsSimulatedUser(text: string, opts?: UserEmitOpts): boolean {
   return isCursorProtocolUser(text) && !text.trim().startsWith("Implement the plan as specified");
 }
 
+function notificationTitle(raw: string, payloadTitle?: string): string {
+  if (payloadTitle?.trim()) return payloadTitle.trim();
+  const tagged = raw.match(/<title>\s*([\s\S]*?)\s*<\/title>/i);
+  if (tagged?.[1]?.trim()) return tagged[1].trim();
+  const line = raw.match(/(?:^|\n)title:\s*(.+)/i);
+  return line?.[1]?.trim() ?? "";
+}
+
+function finishedChip(title: string): string {
+  return title ? `Finished ${title}` : "Finished";
+}
+
+function isBackgroundTaskNotice(text: string, opts?: UserEmitOpts): boolean {
+  if (opts?.simulated === true) return opts.simulatedReason === BACKGROUND_TASK_COMPLETION;
+  if (text.trim().startsWith("Briefly inform the user about the task result")) return true;
+  const raw = opts?.raw ?? "";
+  return raw.includes("<system_notification>") && !!notificationTitle(raw, opts?.simulatedTitle);
+}
+
+function emitTaskNotice(seq: number, opts?: UserEmitOpts): ChatBlock[] {
+  if (opts?.suppressUi === true) return [{ kind: "notice", text: "", seq, task: true }];
+  return [{ kind: "notice", text: finishedChip(notificationTitle(opts?.raw ?? "", opts?.simulatedTitle)), seq, task: true }];
+}
+
 function emitUser(text: string, seq: number, imageIds?: string[], opts?: UserEmitOpts): ChatBlock[] {
+  if (isBackgroundTaskNotice(text, opts)) return emitTaskNotice(seq, opts);
   if (!text) return [];
   if (cursorOmitsSimulatedUser(text, opts)) return [];
   if (isCursorInternalContext(text) && !isCursorProtocolUser(text)) {
@@ -278,7 +312,7 @@ function transcriptBlocks(ev: RunEvent, p: any): ChatBlock[] {
   if (role === "user") {
     const text = parts.filter((c) => c?.type === "text").map((c) => String(c.text ?? "")).join("\n");
     const shown = displayUserText(extractUserText(text));
-    return emitUser(shown, ev.seq);
+    return emitUser(shown, ev.seq, undefined, { raw: text });
   }
   if (role === "assistant") {
     const hasToolUse = parts.some((c) => c?.type === "tool_use" && c.name);
@@ -356,7 +390,13 @@ function hookBlocks(ev: RunEvent, p: any): ChatBlock[] {
     const shown = displayUserText(hookUserBody(p.prompt), ids.length);
     const simulated = p.simulated === true;
     const reason = typeof p.simulated_reason === "number" ? p.simulated_reason : undefined;
-    return emitUser(shown, ev.seq, ids, simulated ? { simulated: true, simulatedReason: reason } : undefined);
+    const title = typeof p.simulated_title === "string" ? p.simulated_title : undefined;
+    return emitUser(shown, ev.seq, ids, {
+      raw: p.prompt,
+      ...(simulated ? { simulated: true, simulatedReason: reason } : {}),
+      ...(title ? { simulatedTitle: title } : {}),
+      ...(p.simulated_suppress_ui === true ? { suppressUi: true } : {}),
+    });
   }
   if (hook === "afterAgentThought" && typeof p?.text === "string" && p.text.trim()) {
     return [{ kind: "thought", text: p.text.trim(), seq: ev.seq }];
@@ -614,6 +654,7 @@ export function eventsToChat(events: RunEvent[]): ChatBlock[] {
   const firstTx = sorted.reduce((m, e) => e.source === "transcript" ? Math.min(m, e.seq) : m, Infinity);
   const fromTx: ChatBlock[] = [];
   const pendingUsers: ChatBlock[] = [];
+  const pendingNotes: ChatBlock[] = [];
   const fromHooks: ChatBlock[] = [];
   const liveHooks: ChatBlock[] = [];
   const subFromHooks: ChatBlock[] = [];
@@ -669,8 +710,10 @@ export function eventsToChat(events: RunEvent[]): ChatBlock[] {
     for (const b of hb) if (b.kind === "subagent") subFromHooks.push(b);
     // Hook 用户句一律进 pendingUsers，由 extraUsers uniqueUserText 收口。
     // lastTx===0 时若跟 thought/AAR 一起进 liveHooks，hub+composer 双 BSP 会画出两条相同气泡。
+    // 后台任务 Finished 芯片不是用户句，跟其它 hook 走同一条时间线。
     if (ev.hook_event_name === "beforeSubmitPrompt") {
-      pendingUsers.push(...hb);
+      pendingUsers.push(...hb.filter((b) => b.kind === "user"));
+      pendingNotes.push(...hb.filter((b) => b.kind !== "user"));
       continue;
     }
     if (lastTx === 0) {
@@ -689,9 +732,17 @@ export function eventsToChat(events: RunEvent[]): ChatBlock[] {
   const liveBlocks = liveHooks.map(clipReply);
   const txUser = new Set(txBlocks.filter((b) => b.kind === "user").map((b) => b.kind === "user" ? b.text : ""));
   const txAsst = new Set(txBlocks.filter((b) => b.kind === "assistant").map((b) => b.kind === "assistant" ? b.text : ""));
+  const txNotice = txBlocks.filter((b): b is Extract<ChatBlock, { kind: "notice" }> => b.kind === "notice").map((b) => b.text);
   const dropTxDup = (b: ChatBlock) => {
     if (b.kind === "user" && txUser.has(b.text)) return false;
     if (b.kind === "assistant" && txAsst.has(b.text)) return false;
+    if (b.kind === "notice") {
+      const i = txNotice.indexOf(b.text);
+      if (i >= 0) {
+        txNotice.splice(i, 1);
+        return false;
+      }
+    }
     return true;
   };
   // 前缀只留助手/过程；用户句走 extraUsers，避免 fromEnd 下 hub+hook 同文案在 prefix 里各画一条。
@@ -702,9 +753,10 @@ export function eventsToChat(events: RunEvent[]): ChatBlock[] {
   const extraUsers = uniqueUserText(
     pendingUsers.filter((b) => b.kind === "user" && !txUser.has(b.text)),
   );
+  const extraNotes = pendingNotes.filter(dropTxDup);
   const skeleton = [...prefixHooks, ...txBlocks];
   return attachChildText(
-    finish(orderBySeq(stampUserImageIds([...skeleton, ...extraUsers, ...live, ...subFromHooks], pendingUsers))),
+    finish(orderBySeq(stampUserImageIds([...skeleton, ...extraUsers, ...extraNotes, ...live, ...subFromHooks], pendingUsers))),
     children,
   );
 }
@@ -773,7 +825,7 @@ export type PhoneChatStep =
   | { kind: "subagent"; title: string; status: string; text?: string };
 
 export type PhoneChatItem =
-  | { kind: "user" | "assistant"; text: string }
+  | { kind: "user" | "assistant" | "notice"; text: string }
   | { kind: "process"; label: string; steps: PhoneChatStep[] };
 
 function phoneStep(block: ChatBlock): PhoneChatStep | null {
@@ -818,8 +870,19 @@ export function phoneChatItems(events: RunEvent[]): PhoneChatItem[] {
       out.push({ kind: "process", label: processFoldLabel(seg.steps), steps });
       continue;
     }
-    if ((seg.kind === "user" || seg.kind === "assistant") && seg.text.trim()) {
+    if (seg.kind === "notice" && !seg.text.trim()) continue;
+    if ((seg.kind === "user" || seg.kind === "assistant" || seg.kind === "notice") && seg.text.trim()) {
       out.push({ kind: seg.kind, text: seg.text.trim() });
+      continue;
+    }
+    if (seg.kind === "tool" || seg.kind === "file" || seg.kind === "subagent") {
+      const step = phoneStep(seg);
+      if (!step) continue;
+      const label = seg.kind === "tool" ? seg.summary.trim() : seg.kind === "file"
+        ? (seg.path.split(/[\\/]/).pop()?.trim() || seg.path.trim())
+        : (seg.title.trim() || "子代理");
+      if (!label) continue;
+      out.push({ kind: "process", label, steps: [step] });
     }
   }
   return out;
@@ -878,6 +941,7 @@ export function segmentChat(blocks: ChatBlock[]): ChatSegment[] {
   const out: ChatSegment[] = [];
   for (const turn of turns) {
     const buf: ChatBlock[] = [];
+    let notify = false;
     const flush = () => {
       if (buf.length === 0) return;
       out.push({ kind: "process", collapsed: true, steps: [...buf], seq: buf[0]!.seq });
@@ -885,6 +949,14 @@ export function segmentChat(blocks: ChatBlock[]): ChatSegment[] {
     };
     for (const b of turn) {
       if (b.kind === "turn_end") continue;
+      if (b.kind === "user") notify = false;
+      if (b.kind === "notice" && b.task) notify = true;
+      if (notify && b.kind === "thought") continue;
+      if (notify && PROCESS.has(b.kind)) {
+        flush();
+        out.push(b);
+        continue;
+      }
       if (PROCESS.has(b.kind)) buf.push(b);
       else {
         flush();

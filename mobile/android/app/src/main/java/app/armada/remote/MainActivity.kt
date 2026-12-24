@@ -1921,6 +1921,11 @@ fun DetailThread(items: List<ChatItemDto>) {
         items.forEach { item ->
             when (item) {
                 is ChatItemDto.Line -> ChatTurnBubble(ChatTurnDto(item.role, item.text))
+                is ChatItemDto.Notice -> Text(
+                    item.text,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    fontSize = 12.sp,
+                )
                 is ChatItemDto.Process -> ProcessFold(item)
             }
         }

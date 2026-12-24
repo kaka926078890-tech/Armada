@@ -152,6 +152,51 @@ describe("windows composer feed", () => {
     sqlite.close();
   });
 
+  test("r-f7b200f9: a finished card does not reopen for a hung reason-3 inform turn", async () => {
+    const sqlite = db();
+    const noteGen = "2e768521-6d36-469c-9ecd-7ffddf7c51d2";
+    sqlite.query("UPDATE cursorDiskKV SET value=?1 WHERE key=?2").run(JSON.stringify({
+      status: "aborted",
+      chatGenerationUUID: noteGen,
+      unfinishedRunAt: 1_798_080_138_390,
+      fullConversationHeadersOnly: [{ bubbleId: "u-open" }, { bubbleId: "a1" }, { bubbleId: "u-inform" }],
+      subagentComposerIds: [],
+    }), `composerData:${cid}`);
+    const put = (id: string, bubble: Record<string, unknown>) => {
+      sqlite.query("INSERT OR REPLACE INTO cursorDiskKV (key, value) VALUES (?1,?2)").run(
+        `bubbleId:${cid}:${id}`, JSON.stringify(bubble),
+      );
+    };
+    put("u-open", { type: 1, text: "拉取一下最新的Findesk", requestId: gen });
+    put("a1", { type: 2, text: "并行抽取已经改完。", turnDurationMs: 20 });
+    put("u-inform", {
+      type: 1,
+      text: "<timestamp>t</timestamp>\n<system_notification>task notified</system_notification>\n<user_query>Briefly inform the user about the task result and perform any follow-up actions (if needed).</user_query>",
+      requestId: "",
+      isSimulatedMsg: true,
+      simulatedMsgReason: 3,
+    });
+    const reopened: Array<string | null> = [];
+    const feed = createWindowsComposerFeed({
+      enabled: true,
+      open: async () => ({ db: sqlite, close: () => {} }),
+      onBind: () => {},
+      onEvent: () => {},
+      runState: () => ({ status: "completed", endReason: "completed" }),
+      reopenBusy: async (_runId, generationId) => {
+        reopened.push(generationId);
+        return generationId;
+      },
+    });
+    feed.watch("r-1", cid, cursorFromEmitted([
+      { source: "db", hook: "beforeSubmitPrompt", payload: { bubble_id: "u-open", generation_id: gen, conversation_id: cid } },
+      { source: "db", hook: "stop", payload: { status: "completed", generation_id: gen, conversation_id: cid } },
+    ]), 2);
+    await feed.poll();
+    expect(reopened).toEqual([]);
+    sqlite.close();
+  });
+
   test("idle stop uses the hub live generation, not a retired request id", async () => {
     const hubLive = "163fe013-2b74-4c50-b038-16a4ce681443";
     const retired = "2cf567a9-2d6b-4577-9ba5-65ebff00fa87";

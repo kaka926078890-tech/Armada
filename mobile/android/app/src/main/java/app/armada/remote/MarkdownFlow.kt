@@ -541,6 +541,13 @@ fun LazyListScope.chatHistoryMarkdownRows(
                     onToggle = { expanded[key] = expanded[key] != true },
                 )
             }
+            is ChatItemDto.Notice -> item(key = "notice-$index") {
+                Text(
+                    item.text,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    fontSize = 12.sp,
+                )
+            }
             is ChatItemDto.Process -> item(key = "process-${item.label}-$index") {
                 ProcessFold(item)
             }

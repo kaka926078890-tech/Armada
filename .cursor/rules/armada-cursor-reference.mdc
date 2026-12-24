@@ -1,0 +1,41 @@
+---
+description: Match Cursor from its landed functions and fields; do not invent a parallel predicate
+alwaysApply: true
+---
+
+# 对齐 Cursor：以参考代码为准
+
+操作员在 Cursor 里看见的、以及卡片转不转，Armada 只做薄映射。权威是本机已安装 Cursor 的落地函数和它读写的字段，不是 Armada 事后总结的文案。
+
+本机参考：`%LOCALAPPDATA%\Programs\cursor\resources\app\out\vs\workbench\workbench.desktop.main.js`（Mac 为 Grok Build / Cursor.app 内同名 workbench）。
+
+## 先对上函数，再写 Armada
+
+| 操作员看见的 | Cursor 落地判据 | Armada 只准调用同一组输入 |
+| --- | --- | --- |
+| 后台任务完成芯片 | `oj`：HUMAN 且 `isSimulatedMsg===true` 且 `simulatedMsgReason===BACKGROUND_TASK_COMPLETION`（3）。`suppressUIDisplay` 则芯片也不画 | `isSimulatedMsg`、`simulatedMsgReason`、`simulatedMessageMetadata` |
+| 合成用户句显不显示 | `Eyo`：`isSimulatedMsg` 为真时，只放行一组 reason；其余不画成人话 | 同一组 reason。旧事件没有该字段时才允许文案兜底，并在注释里写明不是主判据 |
+| 侧栏是否在跑 | `isComposerRunning` / `isComposerLive`：`generating`、applying、Ask、待确认计划 | `composerTurnInFlight` 的输入必须能指回这些字段 |
+
+Agents Window 常把 `status` 停在 `aborted`，同时留下 `unfinishedRunAt` 和 `chatGenerationUUID`。这是磁盘壳，不是操作员又发了一句。是否算 busy，仍看上面那条函数读到的开轮，不另造「有没有 `<user_query>`」。
+
+## 必须
+
+1. 改显示或忙闲之前，在 workbench 里点名函数，记下它读的字段和返回条件。
+2. 测试夹具用 composer 气泡的真形状（`isSimulatedMsg`、reason、`requestId` 空、通知正文里再包 `Briefly inform`）。
+3. Mac hub feed 与 Windows 扩展调用同一函数。禁止按操作系统各写一套判据。
+4. Cursor 源码与 Armada 规格冲突时，先改 Armada 去贴源码，再改规格。禁止加第三套文案闸把两边凑齐。
+
+## 禁止
+
+```text
+❌ 用「含 system_notification 且不含 user_query」代替 isSimulatedMsg + reason
+❌ 用 Briefly inform / 字数 / prompt includes 当主闸
+❌ 源码已给出字段，仍加超时、静默扫、第二套 reopen 去补「看起来像 Cursor」
+❌ 只改中台或只改扩展，让另一端继续用旧判据
+```
+
+```text
+✅ oj / Eyo / isComposerRunning 的字段原样进 composerDb 与 chatView
+✅ 真气泡进测试；函数名写在注释里，方便下次对拍
+```

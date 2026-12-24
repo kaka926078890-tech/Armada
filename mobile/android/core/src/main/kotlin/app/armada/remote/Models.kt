@@ -203,6 +203,7 @@ sealed class ChatStepDto {
 
 sealed class ChatItemDto {
     data class Line(val role: String, val text: String) : ChatItemDto()
+    data class Notice(val text: String) : ChatItemDto()
     data class Process(val label: String, val steps: List<ChatStepDto>) : ChatItemDto()
 }
 

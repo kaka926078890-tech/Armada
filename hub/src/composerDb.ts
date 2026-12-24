@@ -2,7 +2,7 @@ import { hasImageMarkers, stripImageMarkers } from "../../extension/src/imageMar
 import { stripLeadingInboxMentions, TRANSCRIPT_BIND_WINDOW_MS } from "../../extension/src/transcriptBind";
 import { workspacePathsEqual } from "../../extension/src/workspacePath";
 import { CHATGPT_LOCAL_MACHINE, sameHost } from "./chatgptAttach";
-import { isNotificationOnlyPrompt } from "./outboundClaim";
+import { extractUserText, isCursorProtocolUser, isNotificationOnlyPrompt } from "./outboundClaim";
 
 /** Header createdAt may land a few milliseconds around dispatch. */
 export const HEADER_CREATED_SKEW_MS = 5_000;
@@ -38,6 +38,10 @@ export type ComposerBubble = {
   simulated?: boolean;
   /** Cursor `simulatedMsgReason` (`agent.v1.SimulatedMsgReason`). */
   simulatedReason?: number;
+  /** Cursor `simulatedMessageMetadata.title`. Finished chip text. */
+  simulatedTitle?: string;
+  /** Cursor `simulatedMessageMetadata.suppressUIDisplay`. */
+  simulatedSuppressUi?: boolean;
 };
 
 export type ComposerView = {
@@ -274,6 +278,17 @@ function parseBubble(id: string, raw: unknown): ComposerBubble {
     errorText: composerErrorText(o.errorDetails),
     ...(o.isSimulatedMsg === true ? { simulated: true } : {}),
     ...(typeof o.simulatedMsgReason === "number" ? { simulatedReason: o.simulatedMsgReason } : {}),
+    ...simulatedMeta(o.simulatedMessageMetadata),
+  };
+}
+
+function simulatedMeta(raw: unknown): { simulatedTitle?: string; simulatedSuppressUi?: boolean } {
+  const meta = asRecord(raw);
+  if (!meta) return {};
+  const title = typeof meta.title === "string" ? meta.title.trim() : "";
+  return {
+    ...(title ? { simulatedTitle: title } : {}),
+    ...(meta.suppressUIDisplay === true ? { simulatedSuppressUi: true } : {}),
   };
 }
 
@@ -519,14 +534,20 @@ function doneStatus(status: string): boolean {
  * - Agents Window：status 常停在 `aborted`，但 `unfinishedRunAt` **且**仍有 live
  *   `chatGenerationUUID` 时算 busy（直接 Cursor 续聊可 reopen / 收完成通知）
  * 不认：裸 unfinishedRunAt（旧 Task 子会粘数年）、裸 uuid、queueItems、
- * 纯 aborted/error。纯 system_notification 开轮即使磁盘仍是 aborted+ura+uuid，
- * 也不是操作员续聊；Cursor 已 idle 时不得钉 busy（r-dc6e907a）。
+ * 纯 aborted/error。Cursor 自己插入的通知/协议开轮即使磁盘仍是 aborted+ura+uuid，
+ * 也不是操作员续聊；Cursor 已 idle 时不得钉 busy（r-dc6e907a、r-f7b200f9）。
+ * 后台任务完成气泡常带 `isSimulatedMsg`+reason 3，并附上 Briefly inform 的 user_query。
  */
-function openTurnIsNotificationOnly(bubbles: readonly ComposerBubble[] | undefined): boolean {
+const BACKGROUND_TASK_COMPLETION = 3;
+
+function openTurnIsCursorSynthetic(bubbles: readonly ComposerBubble[] | undefined): boolean {
   if (!bubbles?.length) return false;
   for (let i = bubbles.length - 1; i >= 0; i--) {
     const b = bubbles[i];
-    if (b?.type === 1 && b.text.trim()) return isNotificationOnlyPrompt(b.text);
+    if (b?.type !== 1 || !b.text.trim()) continue;
+    if (b.simulated === true && b.simulatedReason === BACKGROUND_TASK_COMPLETION) return true;
+    if (isNotificationOnlyPrompt(b.text)) return true;
+    return isCursorProtocolUser(extractUserText(b.text));
   }
   return false;
 }
@@ -543,9 +564,9 @@ export function composerTurnInFlight(snap: {
   const ura = typeof snap.unfinishedRunAt === "number" && snap.unfinishedRunAt > 0;
   const liveGen = !!(snap.generationId && String(snap.generationId).trim());
   // NAL 直接续聊：aborted + ura + live uuid。无 uuid 的 ura 是粘滞，不当 busy。
-  // 纯通知轮沿用同一磁盘壳，但不是操作员续聊；generating 时仍算 busy。
+  // 通知/协议轮沿用同一磁盘壳，但不是操作员续聊；generating 时仍算 busy。
   if (ura && liveGen && snap.status !== "completed") {
-    if (snap.status === "generating" || !openTurnIsNotificationOnly(snap.bubbles)) return true;
+    if (snap.status === "generating" || !openTurnIsCursorSynthetic(snap.bubbles)) return true;
   }
   if (snap.status === "aborted" || snap.status === "error") return false;
   if (snap.status === "generating") return true;
@@ -740,6 +761,8 @@ function bsp(snap: ComposerView, bubble: ComposerBubble, generationId?: string |
       ...(bubble.simulated ? {
         simulated: true,
         ...(typeof bubble.simulatedReason === "number" ? { simulated_reason: bubble.simulatedReason } : {}),
+        ...(bubble.simulatedTitle ? { simulated_title: bubble.simulatedTitle } : {}),
+        ...(bubble.simulatedSuppressUi ? { simulated_suppress_ui: true } : {}),
       } : {}),
     },
   };
@@ -1382,9 +1405,9 @@ export function planComposerTick(
     const g = gen?.trim() || "";
     const uuidGone = !snap.generationId;
     const lived = !!(g && next.livedGens.includes(g));
-    // Agents Window 通知轮常不写 generating，livedGens 为空，uuid 又清不掉。
-    // busy 已灭时按 idle 收口，否则卡会钉在运行中（r-dc6e907a）。
-    const hungNotification = openTurnIsNotificationOnly(snap.bubbles)
+    // Agents Window 通知/协议轮常不写 generating，livedGens 为空，uuid 又清不掉。
+    // busy 已灭时按 idle 收口，否则卡会钉在运行中（r-dc6e907a、r-f7b200f9）。
+    const hungNotification = openTurnIsCursorSynthetic(snap.bubbles)
       && typeof snap.unfinishedRunAt === "number" && snap.unfinishedRunAt > 0
       && !!g;
     if (uuidGone || lived || hungNotification) {

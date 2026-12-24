@@ -15,6 +15,7 @@
 | `.cursor/rules/armada-desktop-packaged-verify.mdc` | `desktop/**`：验收=覆盖安装，停 7380 源码 hub |
 | `.cursor/rules/armada-quality-gate.mdc` | TS 变更：先跑对应 `bun test` |
 | `.cursor/rules/armada-investigate-code-and-logs.mdc` | 总是：先查代码与日志，不默认用户操作失误 |
+| `.cursor/rules/armada-cursor-reference.mdc` | 总是：显示与忙闲只跟 Cursor 落地函数和字段，禁止自造文案闸 |
 
 ## 测试
 

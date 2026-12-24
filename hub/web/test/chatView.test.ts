@@ -889,7 +889,7 @@ describe("Cursor generation rendering", () => {
   test("simulated background-task text is omitted; plan execution and the assistant reply stay", () => {
     const blocks = eventsToChat([
       ev({ seq: 1, source: "db", hook_event_name: "beforeSubmitPrompt", payload: JSON.stringify({ prompt: "看看" }) }),
-      ev({ seq: 2, source: "db", hook_event_name: "afterAgentResponse", payload: JSON.stringify({ text: "上一轮的正文。" }) }),
+      ev({ seq: 2, source: "db", hook_event_name: "afterAgentResponse", payload: JSON.stringify({ text: "上一轮的正文已经写完，这一句比后面的状态更长。" }) }),
       ev({ seq: 3, source: "db", hook_event_name: "beforeSubmitPrompt", payload: JSON.stringify({
         prompt: "internal ack that is not a known prefix",
         simulated: true,
@@ -909,6 +909,83 @@ describe("Cursor generation rendering", () => {
     ]);
     expect(blocks.some((b) => b.kind === "assistant" && b.text.includes("测试已经通过"))).toBe(true);
     expect(blocks.some((b) => b.kind === "thought" && b.text.startsWith("The user wants"))).toBe(true);
+    expect(blocks.some((b) => b.kind === "notice" && b.text === "Finished")).toBe(true);
+    const segs = segmentChat(blocks);
+    expect(segs.some((s) => s.kind === "process")).toBe(false);
+    expect(segs.filter((s) => s.kind === "notice").map((s) => s.kind === "notice" ? s.text : "")).toEqual(["Finished"]);
+  });
+
+  test("background-task completion matches Cursor: Finished chip, no thought fold, assistant stays", () => {
+    const prompt = [
+      "<timestamp>Thursday, Dec 24, 2026, 2:40 AM (UTC+8)</timestamp>",
+      "<system_notification>",
+      "The following task has finished. If you were already aware, ignore this notification and do not restate prior responses.",
+      "",
+      "<task>",
+      "kind: shell",
+      "status: success",
+      "task_id: 421000",
+      "title: Check empty excerpts and reextract samples",
+      "tool_call_id: call-10187847-0fbb-4966-9b30-229459a7be71-76",
+      "</task>",
+      "</system_notification>",
+      "<user_query>Briefly inform the user about the task result and perform any follow-up actions (if needed). If there's no follow-ups needed, don't explicitly say that.</user_query>",
+    ].join("\n");
+    const reply = "第一次进程池抽取的空摘要检查已经完成。当时 340 个文件里有 98 个摘要为空。";
+    const events = [
+      ev({ seq: 1, source: "db", hook_event_name: "beforeSubmitPrompt", payload: JSON.stringify({ prompt: "看看" }) }),
+      ev({ seq: 2, source: "db", hook_event_name: "afterAgentResponse", payload: JSON.stringify({
+        text: "上一轮的正文已经写完。这一句故意写得比后面的后台任务状态更长，避免 generation 折叠把它收成思考。",
+      }) }),
+      ev({ seq: 3, source: "db", hook_event_name: "beforeSubmitPrompt", payload: JSON.stringify({
+        prompt,
+        simulated: true,
+        simulated_reason: 3,
+        simulated_title: "Check empty excerpts and reextract samples",
+      }) }),
+      ev({ seq: 4, source: "db", hook_event_name: "afterAgentThought", payload: JSON.stringify({
+        text: "The user wants a brief update about task 421000 which was \"Check empty excerpts and reextract samples\".",
+      }) }),
+      ev({ seq: 5, source: "db", hook_event_name: "afterAgentThought", payload: JSON.stringify({
+        text: "Brief Chinese summary of this diagnostic task.",
+      }) }),
+      ev({ seq: 6, source: "db", hook_event_name: "preToolUse", payload: JSON.stringify({
+        tool_name: "read_file_v2",
+        tool_input: { path: "C:\\Users\\PC\\.cursor\\projects\\c-Users-PC-Desktop-work\\terminals\\421000.txt" },
+      }) }),
+      ev({ seq: 7, source: "db", hook_event_name: "afterAgentResponse", payload: JSON.stringify({ text: reply }) }),
+    ];
+    const blocks = eventsToChat(events);
+    expect(blocks.filter((b) => b.kind === "user").map((b) => b.kind === "user" ? b.text : "")).toEqual(["看看"]);
+    expect(blocks.some((b) => b.kind === "user" && b.text.includes("Briefly inform"))).toBe(false);
+    expect(blocks.filter((b) => b.kind === "notice").map((b) => b.kind === "notice" ? b.text : "")).toEqual([
+      "Finished Check empty excerpts and reextract samples",
+    ]);
+    const segs = segmentChat(blocks);
+    expect(segs.map((s) => s.kind)).toEqual(["user", "assistant", "notice", "tool", "assistant"]);
+    expect(segs.some((s) => s.kind === "process")).toBe(false);
+    expect(segs.some((s) => s.kind === "assistant" && s.text === reply)).toBe(true);
+    const phone = phoneChatItems(events);
+    expect(phone.map((item) => item.kind)).toEqual(["user", "assistant", "notice", "process", "assistant"]);
+    expect(phone.some((item) => item.kind === "notice" && item.text === "Finished Check empty excerpts and reextract samples")).toBe(true);
+    expect(phone.some((item) => item.kind === "process" && item.label.startsWith("思考过程"))).toBe(false);
+  });
+
+  test("suppressUIDisplay hides the Finished chip and still drops the acknowledgement sentence", () => {
+    const blocks = eventsToChat([
+      ev({ seq: 1, source: "db", hook_event_name: "beforeSubmitPrompt", payload: JSON.stringify({ prompt: "看看" }) }),
+      ev({ seq: 2, source: "db", hook_event_name: "beforeSubmitPrompt", payload: JSON.stringify({
+        prompt: "<system_notification>\n<task>\ntitle: Hidden task\n</task>\n</system_notification>\n<user_query>Briefly inform the user about the task result.</user_query>",
+        simulated: true,
+        simulated_reason: 3,
+        simulated_title: "Hidden task",
+        simulated_suppress_ui: true,
+      }) }),
+      ev({ seq: 3, source: "db", hook_event_name: "afterAgentResponse", payload: JSON.stringify({ text: "后台任务已经结束。" }) }),
+    ]);
+    expect(blocks.some((b) => b.kind === "notice" && b.text.trim())).toBe(false);
+    expect(blocks.some((b) => b.kind === "user" && b.text.includes("Briefly inform"))).toBe(false);
+    expect(blocks.some((b) => b.kind === "assistant" && b.text.includes("后台任务已经结束"))).toBe(true);
   });
 });
 

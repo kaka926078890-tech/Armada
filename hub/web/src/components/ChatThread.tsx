@@ -542,6 +542,12 @@ export default function ChatThread({ blocks, onAnswerAsk, onOpenFile, askFailSeq
           );
         }
         if (s.kind === "notice") {
+          if (s.task) {
+            if (!s.text.trim()) return null;
+            return (
+              <div key={key} className="text-[12px] text-muted-foreground px-0.5">{s.text}</div>
+            );
+          }
           return (
             <div key={key} className={`${UI_TYPE} text-destructive px-0.5`} role="alert">{s.text}</div>
           );

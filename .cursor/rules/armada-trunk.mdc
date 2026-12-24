@@ -9,7 +9,7 @@ alwaysApply: true
 
 ## 必须
 
-- 检出 `master` 后直接改、提交、`git push origin master`。
+- 检出 `master` 后直接改。验证通过后立刻 `git commit` 并 `git push origin master`，不要等开发者再说一次「提交 / 推送」。开发者点名「先别推」才停在本地。不要把无关脏文件塞进这一笔。
 - 已有 `feat/*` / `fix/*` 上的未合入改动：**立刻合进 `master` 并推送**，不要继续在该分支上叠功能。
 - 平时只推自己的源 `origin`（`kaka926078890-tech/Armada`）。公司仓 `finogeeks-armada` 的内容和自己的仓可以不同。哪一段要推过去、哪一段要拿回来，只按开发者点名的做。见 `armada-remotes`。
 
@@ -20,6 +20,8 @@ alwaysApply: true
 ❌ 为一次修复或功能开独立长期分支
 ❌ 把该合主干的提交只推到 origin/feat/…
 ❌ 日常提交推到 `finogeeks-armada`。开发者没点名就不要推这个源
+❌ 功能已可用还把 diff 留着等下一句「帮我提交」
+❌ --no-verify；force push master
 ```
 
 ```text

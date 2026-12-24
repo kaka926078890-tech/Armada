@@ -76,6 +76,29 @@ describe("composer table plan", () => {
     expect(plain?.payload.simulated).toBeUndefined();
   });
 
+  test("a background-task bubble forwards Cursor's notification title and suppress flag", () => {
+    const { events } = planComposerTick(snap({
+      cid: "cid-1",
+      status: "generating",
+      generationId: "gen-1",
+      bubbles: [
+        bubble({ id: "u1", type: 1, text: "看看", requestId: "gen-0" }),
+        bubble({
+          id: "sim",
+          type: 1,
+          text: "<user_query>Briefly inform the user about the task result.</user_query>",
+          requestId: "gen-1",
+          simulated: true,
+          simulatedReason: 3,
+          simulatedTitle: "Check empty excerpts and reextract samples",
+        }),
+      ],
+    }), [], emptyCursor());
+    const marked = events.find((e) => e.hook === "beforeSubmitPrompt" && e.payload.bubble_id === "sim");
+    expect(marked?.payload.simulated_title).toBe("Check empty excerpts and reextract samples");
+    expect(marked?.payload.simulated_suppress_ui).toBeUndefined();
+  });
+
   test("readComposerView keeps isSimulatedMsg on the bubble", () => {
     const db = new Database(":memory:");
     const cid = "sim-cid";
@@ -93,12 +116,17 @@ describe("composer table plan", () => {
       text: "<user_query>Briefly inform the user about the task result.</user_query>",
       isSimulatedMsg: true,
       simulatedMsgReason: 3,
+      simulatedMessageMetadata: {
+        title: "Check empty excerpts and reextract samples",
+        taskId: "421000",
+      },
     }));
     const view = readComposerView(db, cid);
     const sim = view?.bubbles.find((b) => b.id === "sim");
     const real = view?.bubbles.find((b) => b.id === "real");
     expect(sim?.simulated).toBe(true);
     expect(sim?.simulatedReason).toBe(3);
+    expect(sim?.simulatedTitle).toBe("Check empty excerpts and reextract samples");
     expect(real?.simulated).toBeUndefined();
     db.close();
   });
@@ -839,6 +867,57 @@ describe("composer table plan", () => {
         bubble({ id: "u1", type: 1, text: "开始落地吧", requestId: "df6a2400-51c5-455f-802f-4bed8c0ee877" }),
         bubble({ id: "a1", type: 2, text: "三个子仓都已提交。", turnDurationMs: 20 }),
         bubble({ id: "u2", type: 1, text: "你没有forcebuild启动起来实际测试么？", requestId: "66144c2d-4012-433a-9d5e-fcf4f5d3a4a8" }),
+      ],
+    })).toBe(true);
+  });
+
+  // r-f7b200f9: 后台任务完成气泡带 reason 3，并附上 Briefly inform。
+  // 纯 notification 判定对不上，Cursor 已 idle 后卡片仍 loading。
+  test("r-f7b200f9: finished reason-3 inform with ura+uuid is idle and stops", () => {
+    const inform = "<timestamp>Thursday, Dec 24, 2026, 10:42 AM (UTC+8)</timestamp>\n<system_notification>\nThe following task has notified.\n</system_notification>\n<user_query>Briefly inform the user about the task result and perform any follow-up actions (if needed). If there's no follow-ups needed, don't explicitly say that.</user_query>";
+    const hung = snap({
+      cid: "cid-1",
+      status: "aborted",
+      generationId: "2e768521-6d36-469c-9ecd-7ffddf7c51d2",
+      unfinishedRunAt: 1_798_080_138_390,
+      bubbles: [
+        bubble({ id: "u1", type: 1, text: "拉取一下最新的Findesk", requestId: "1248b450-1be7-413e-8b81-84d98c354c3a" }),
+        bubble({ id: "a1", type: 2, text: "并行抽取和继续上限都已按你的要求改完。", turnDurationMs: 20 }),
+        bubble({
+          id: "u2", type: 1, text: inform, requestId: "",
+          simulated: true, simulatedReason: 3,
+        }),
+        bubble({ id: "a2", type: 2, text: "这些都是先前任务的补发通知，结果没有变化。" }),
+      ],
+    });
+    expect(composerTurnInFlight(hung)).toBe(false);
+
+    const armed = planComposerTick(snap({
+      cid: "cid-1",
+      status: "generating",
+      generationId: "1248b450-1be7-413e-8b81-84d98c354c3a",
+      bubbles: hung.bubbles.slice(0, 2),
+    }), [], emptyCursor()).cursor;
+    const stopped = planComposerTick(hung, [], armed);
+    expect(stopped.events.find((e) => e.hook === "stop")?.payload).toMatchObject({
+      status: "completed",
+    });
+    expect(stopped.cursor.stopped).toBe(true);
+  });
+
+  test("r-f7b200f9: generating reason-3 inform with ura+uuid stays busy", () => {
+    const inform = "<timestamp>t</timestamp>\n<system_notification>task notified</system_notification>\n<user_query>Briefly inform the user about the task result.</user_query>";
+    expect(composerTurnInFlight({
+      status: "generating",
+      generationId: "2e768521-6d36-469c-9ecd-7ffddf7c51d2",
+      unfinishedRunAt: 1_798_080_138_390,
+      bubbles: [
+        bubble({ id: "u1", type: 1, text: "拉取一下最新的Findesk", requestId: "g-old" }),
+        bubble({ id: "a1", type: 2, text: "done", turnDurationMs: 10 }),
+        bubble({
+          id: "u2", type: 1, text: inform, requestId: "",
+          simulated: true, simulatedReason: 3,
+        }),
       ],
     })).toBe(true);
   });
@@ -2084,6 +2163,34 @@ describe("composer sqlite read", () => {
       type: 1,
       text: "<timestamp>t</timestamp>\n<system_notification>task finished</system_notification>",
       requestId: noteGen,
+    });
+    expect(readComposerTurnInFlight(db, cid)).toBe(false);
+    db.close();
+  });
+
+  test("r-f7b200f9: probe reads reason-3 inform so leftover ura+uuid is idle", () => {
+    const db = new Database(":memory:");
+    db.exec("CREATE TABLE cursorDiskKV (key TEXT PRIMARY KEY, value TEXT)");
+    const cid = "cid-inform";
+    const liveGen = "2e768521-6d36-469c-9ecd-7ffddf7c51d2";
+    db.query("INSERT INTO cursorDiskKV (key, value) VALUES (?1,?2)").run(`composerData:${cid}`, JSON.stringify({
+      status: "aborted",
+      chatGenerationUUID: liveGen,
+      unfinishedRunAt: 1_798_080_138_390,
+      fullConversationHeadersOnly: [{ bubbleId: "u-open" }, { bubbleId: "a1" }, { bubbleId: "u-inform" }],
+      subagentComposerIds: [],
+    }));
+    const put = (id: string, bubble: Record<string, unknown>) => {
+      db.query("INSERT INTO cursorDiskKV (key, value) VALUES (?1,?2)").run(`bubbleId:${cid}:${id}`, JSON.stringify(bubble));
+    };
+    put("u-open", { type: 1, text: "拉取一下最新的Findesk", requestId: "1248b450-1be7-413e-8b81-84d98c354c3a" });
+    put("a1", { type: 2, text: "并行抽取已经改完。", turnDurationMs: 20 });
+    put("u-inform", {
+      type: 1,
+      text: "<timestamp>t</timestamp>\n<system_notification>task notified</system_notification>\n<user_query>Briefly inform the user about the task result and perform any follow-up actions (if needed).</user_query>",
+      requestId: "",
+      isSimulatedMsg: true,
+      simulatedMsgReason: 3,
     });
     expect(readComposerTurnInFlight(db, cid)).toBe(false);
     db.close();

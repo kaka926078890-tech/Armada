@@ -125,7 +125,7 @@ export type PhoneChatStep =
   | { kind: "file"; name: string }
   | { kind: "subagent"; title: string; status: string; text?: string };
 export type PhoneChatItem =
-  | { kind: "user" | "assistant"; text: string }
+  | { kind: "user" | "assistant" | "notice"; text: string }
   | { kind: "process"; label: string; steps: PhoneChatStep[] };
 
 type Pending = {
@@ -173,7 +173,7 @@ export function phoneChatItemsOf(raw: unknown): PhoneChatItem[] | undefined {
   for (const item of raw) {
     if (!item || typeof item !== "object") continue;
     const row = item as { kind?: unknown; text?: unknown; label?: unknown; steps?: unknown };
-    if ((row.kind === "user" || row.kind === "assistant") && typeof row.text === "string" && row.text.trim()) {
+    if ((row.kind === "user" || row.kind === "assistant" || row.kind === "notice") && typeof row.text === "string" && row.text.trim()) {
       out.push({ kind: row.kind, text: row.text });
       continue;
     }

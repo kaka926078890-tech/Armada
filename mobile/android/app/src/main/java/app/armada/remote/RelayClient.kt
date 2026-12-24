@@ -540,6 +540,10 @@ private fun parseChatPage(o: JSONObject): ChatPageDto {
                     val text = item.optString("text")
                     if (text.isNotBlank()) add(ChatItemDto.Line(item.optString("kind"), text))
                 }
+                "notice" -> {
+                    val text = item.optString("text").trim()
+                    if (text.isNotEmpty()) add(ChatItemDto.Notice(text))
+                }
                 "process" -> {
                     val label = item.optString("label").trim()
                     val steps = parseChatSteps(item.optJSONArray("steps"))

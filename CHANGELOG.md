@@ -55,6 +55,7 @@ Armada 按 **面** 发版：扩展、桌面、iOS、Android 可以不同号。RE
 
 ### 修复
 
+- 详情按 Cursor 同一判据画后台任务完成：`isSimulatedMsg` 且 `simulatedMsgReason===3` 时不把确认句画成用户气泡，改画 `Finished` 加 `simulatedMessageMetadata.title`；`suppressUIDisplay` 则整颗芯片也不画。这一折不展示思考，工具按紧凑行露出，助手正文仍在。
 - `r-dc6e907a`：Agents Window 纯 `system_notification` 轮磁盘仍可能停在 `aborted`+`unfinishedRunAt`+live uuid，Cursor 已 idle。共享 `composerTurnInFlight` 不再把这拍当成操作员续聊 busy；Mac hub feed 与 Windows 扩展 feed 同一套。操作员直聊 `ura+uuid` 仍 busy；通知轮仍 `generating` 也仍 busy。探针 `readComposerTurnInFlight` 读开轮用户句，避免 ingest 把终态卡拉回。
 - 详情收到终态时补拉事件。`run.status` 只刷新了标题，正文还停在第一句用户气泡上时，打开着的卡片会整页空白（`r-6feb639e`）。`/api` 响应带 `Cache-Control: no-store`。
 - 详情不再把 Cursor 的合成确认句画成用户气泡。后台任务完成和子代理 hidden summary 在 Cursor 里不是用户消息；`Implement the plan as specified` 仍显示。已入库、没有 `isSimulatedMsg` 的旧事件按确认文案隐藏。收口逻辑不变。
@@ -84,6 +85,19 @@ Armada 按 **面** 发版：扩展、桌面、iOS、Android 可以不同号。RE
 ### 操作员注意
 
 扩展升到 **0.4.110** 后须 overlay 中台，并空闲 Reload。桌面仍是 **0.1.0**。iOS 仍是 TestFlight **61**。Android 仍是 **0.1.36**。
+
+---
+
+## 2026-12-24 — 扩展 0.4.111 · iOS TF 61 · Android 0.1.36 · 桌面 0.1.0
+
+### 修复
+
+- 后台任务完成气泡带 `isSimulatedMsg` 且 reason 3，并附上 `Briefly inform` 时，Cursor 已经 idle 后卡片不再继续 loading。判断跟 Cursor 的 `oj`，不再用「有没有 user_query」代替。
+- 详情按 Cursor 同一判据画后台任务完成：reason 3 画 Finished 芯片；`suppressUIDisplay` 则整颗芯片也不画。这一折不展示思考。
+
+### 操作员注意
+
+装扩展 **0.4.111**。同号 **0.4.110** 不会覆盖。中台须 overlay 到含 `REQUIRED_EXTENSION_VERSION=0.4.111` 的包装 hub，覆盖安装后空闲 Reload。桌面仍是 **0.1.0**。iOS 仍是 TestFlight **61**。Android 仍是 **0.1.36**（versionCode 37）。中转不用升。
 
 ---
 

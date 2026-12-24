@@ -429,6 +429,7 @@ describe("relay serve", () => {
           items: [
             { kind: "user", text: "第一问" },
             { kind: "note", text: "丢掉" },
+            { kind: "notice", text: "Finished Check empty excerpts and reextract samples" },
             {
               kind: "process",
               label: "思考过程 · 2 步",
@@ -459,6 +460,7 @@ describe("relay serve", () => {
       ],
       items: [
         { kind: "user", text: "第一问" },
+        { kind: "notice", text: "Finished Check empty excerpts and reextract samples" },
         {
           kind: "process",
           label: "思考过程 · 2 步",

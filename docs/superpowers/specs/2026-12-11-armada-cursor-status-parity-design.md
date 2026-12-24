@@ -17,7 +17,7 @@
 | 项 | 内容 |
 | --- | --- |
 | 问题 | 看板 busy/idle 仍被 generation 武装、`decideStop` 闸门、静默扫、协议/队列/子代理旁路左右；不是 Cursor 小豆子的薄映射。操作员要求：**完整按 Cursor，冗余/兜底/特殊逻辑都不应存在。** |
-| 核心方案 | **`runs.status` busy = `composerTreeBusy`（父∪Task 子 `composerTurnInFlight`：generating/Ask/plan，或操作员开轮的 `unfinishedRunAt`+live uuid）。纯 `system_notification` 开轮在非 generating 时，即使磁盘仍是 aborted+ura+uuid，也不钉 busy。双 idle → 立刻终态。终态且仍 busy → 单一 `reopenWhenDbBusy`（武装 Cursor uuid / hub_unarmed），收口后按操作员轮次通知手机。** 详情原样映射。按 §12 **拆除**静默扫、QUEUE/BG_DRAIN、文案三分、transcript reopen、裸 ura 粘滞、双 reopen 入口等旁路。 |
+| 核心方案 | **`runs.status` busy = `composerTreeBusy`（父∪Task 子 `composerTurnInFlight`：generating/Ask/plan，或操作员开轮的 `unfinishedRunAt`+live uuid）。Cursor 自己插入的开轮在非 generating 时，即使磁盘仍是 aborted+ura+uuid，也不钉 busy。判据跟 `oj` / `Eyo`：`isSimulatedMsg` 且 reason 3，或纯 `system_notification`，不是「有没有 user_query」。双 idle → 立刻终态。终态且仍 busy → 单一 `reopenWhenDbBusy`（武装 Cursor uuid / hub_unarmed），收口后按操作员轮次通知手机。** 详情原样映射。按 §12 **拆除**静默扫、QUEUE/BG_DRAIN、文案三分、transcript reopen、裸 ura 粘滞、双 reopen 入口等旁路。 |
 | 关键约束 | ① 不另造状态机与文案。② 一卡一 `conversation_id`。③ 收口 p95 ≤ 读库 2 周期（默认 ≤2s）；>3s 无协议托底算回归。④ 取消 = 代停 Cursor，**失败不先改卡**。⑤ Windows 库内 `aborted`+正文 → `completed`（跟 UI done）。⑥ 有 live 时迟到 RETIRED/MISMATCH 只审计 ignore；**无 live 时 retired stop 仍 apply**（避免假 loading）。⑦ Task 子 busy 只认子 inFlight；feed **一条** reopen 路径并同步武装 live。 |
 | 明确不做 | 进程/DOM 猜状态；任何静默时长结卡（含 `NO_ACTIVITY`、phantom/orphan/unstarted）；为协议句拖延收口；idle 时用协议 BSP 拉回 running；双入口 `reopenWhenComposerInFlight`+`reopenWhenDbBusy` 分叉；用 `closed`/正文事件钉死父卡；关窗映射成 completed；推公司仓（除非点名）。 |
 
@@ -49,7 +49,7 @@ flowchart LR
 | # | 原始诉求 | 设计映射 |
 | --- | --- | --- |
 | R1 | 卡片运行结束跟随 Cursor | busy = `composerTurnInFlight`；灭则 stop |
-| R2 | Cursor 停了又跑，卡也跟随 | **本拍 `composerTreeBusy`** 才 `running`（含 Agents Window 操作员续聊：`aborted`+`unfinishedRunAt`+live uuid）；纯通知开轮非 generating 不因残留 ura+uuid 拉回；单一 `reopenWhenDbBusy` 并武装 Cursor uuid |
+| R2 | Cursor 停了又跑，卡也跟随 | **本拍 `composerTreeBusy`** 才 `running`（含 Agents Window 操作员续聊：`aborted`+`unfinishedRunAt`+live uuid）；Cursor 自插入开轮（`oj`：reason 3，或纯通知）在非 generating 时不因残留 ura+uuid 拉回；单一 `reopenWhenDbBusy` 并武装 Cursor uuid |
 | R3 | 详情完整对照 Cursor | 主对话+思考+工具；纯 notification 折叠；协议句进时间线；subagent 可展开 |
 | R4 | 完成要通知；reopen 不重复吵 | 操作员轮次首次 completed 通知一次 |
 | R5 | 不另造状态机/文案 | 删静默文案与全部静默结卡；薄映射 |
@@ -90,13 +90,14 @@ flowchart LR
 
 ## 3. 设计原则
 
-1. **单一真相**：执行态只信父 composer `composerTurnInFlight`（及可读到的 applying）。
+1. **单一真相**：执行态只信父 composer `composerTurnInFlight`（及可读到的 applying）。输入必须能指回 Cursor `isComposerRunning` / `isComposerLive`。
 2. **idle 立刻收口**：小豆子灭了就终态；禁止静默时长、队列、子代理、文案分支拖延。
 3. **再亮再跟**：只有读到又 in flight 才回到 `running`；不靠 hook 文案猜。
 4. **闸门降级为审计**：`decideArm` / `decideStop` / live / retired **不得**把已确认的 idle stop 丢掉。
-5. **详情保真**：Cursor 对话里能看见的，详情能对上；纯系统通知不抢主线。
+5. **详情保真**：Cursor 对话里能看见的，详情能对上。显隐跟 `oj` / `Eyo` 的字段，不跟自造的「有没有 `<user_query>`」。
 6. **通知跟轮次**：同操作员轮次完成横幅 / APNs 一次。
-7. **可验证**：§12 每项拆除都有测试或「代码不存在」验收。
+7. **可验证**：§12 每项拆除都有测试或「代码不存在」验收。夹具是 composer 真气泡。
+8. **参考代码优先**：本机 workbench 与本文冲突时，先改本文和代码去贴源码。见 `armada-cursor-reference.mdc`。
 
 ---
 
@@ -307,6 +308,7 @@ idle 收口初版、删 `NO_ACTIVITY`/「已无活动」、通知去重、详情
 | 2026-12-14 | 中途 steer 空 requestId：`shouldHoldStopBeforeTurnLived` — 空 openReq 认 hub live ∈ livedGens 放行 stop；未 lived 仍挡误早停；契约 C10。 |
 | 2026-12-17 | 空 requestId 插话的收口改看这一轮自己的 settled step。`livedGens` 只在 `generating` 时写入，Agents Window 用不上，不能当放行条件。无自身回复的新用户仍不收。 |
 | 2026-12-23 | `r-dc6e907a`：纯通知开轮在非 generating 时，残留 `aborted`+ura+uuid 不钉 busy、不 reopen；uuid 未清且从未 lived 时仍允许 stop。操作员 Agents Window 续聊仍认 ura+uuid。Mac/Windows 共用 `composerTurnInFlight`。 |
+| 2026-12-24 | `r-f7b200f9`：reason 3 后台任务完成气泡附带 Briefly inform 时，同样不把残留 ura+uuid 当成操作员续聊。核心思想改为：显示与忙闲只跟 Cursor 落地函数，禁止自造文案闸。 |
 
 ---
 
