@@ -102,11 +102,12 @@ export function createWindowsComposerFeed(opts: {
           }
         }
         for (const [runId, cid] of cidByRun) {
-          const head = readComposerHead(opened.db, cid);
+          const cache = cacheFor(cid);
           let cur = cursors.get(runId);
           const busy = cheapComposerTreeBusy(opened.db, cid);
+          let head = cur && !busy && cur.stopped ? readComposerHead(opened.db, cid, cache) : null;
           if (cur && head && !busy && cur.stopped && cur.idleKey === head.idleKey) continue;
-          const view = readComposerView(opened.db, cid, cacheFor(cid));
+          const view = readComposerView(opened.db, cid, cache);
           if (!view) continue;
           const children = [];
           for (const id of view.subagentIds) {
@@ -130,9 +131,10 @@ export function createWindowsComposerFeed(opts: {
             }
           }
           const planned = planComposerTick(view, children, cur, live);
-          planned.cursor.idleKey = planned.cursor.stopped && !cheapComposerTreeBusy(opened.db, cid) && head
-            ? head.idleKey
-            : "";
+          if (planned.cursor.stopped && !cheapComposerTreeBusy(opened.db, cid)) {
+            head = head ?? readComposerHead(opened.db, cid, cache);
+            planned.cursor.idleKey = head?.idleKey ?? "";
+          } else planned.cursor.idleKey = "";
           cursors.set(runId, planned.cursor);
           for (const ev of planned.events) opts.onEvent(runId, ev);
         }

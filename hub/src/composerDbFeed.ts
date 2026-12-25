@@ -218,8 +218,7 @@ export function startComposerFeed(opts: {
     for (const run of runs) {
       const cid = run.conversation_id;
       if (!cid) continue;
-      const head = readComposerHead(db, cid);
-      if (!head) continue;
+      const cache = cacheFor(cid);
       let cur = cursors.get(run.id);
       if (!cur) {
         const dbEvents = opts.hub.query(
@@ -239,8 +238,10 @@ export function startComposerFeed(opts: {
       }
       // 有过子代理记录时仍要读库看子 inFlight；勿用 closed 粘滞跳过。
       const busy = cheapComposerTreeBusy(db, cid);
-      if (cur && !busy && cur.stopped && cur.idleKey === head.idleKey) continue;
-      const snap = readComposerView(db, cid, cacheFor(cid));
+      // Busy cards always ingest. Idle skip must not fingerprint every historical bubble.
+      let head = cur && !busy && cur.stopped ? readComposerHead(db, cid, cache) : null;
+      if (cur && !busy && cur.stopped && head && cur.idleKey === head.idleKey) continue;
+      const snap = readComposerView(db, cid, cache);
       if (!snap) continue;
       const children: ComposerView[] = [];
       for (const id of snap.subagentIds) {
@@ -275,7 +276,10 @@ export function startComposerFeed(opts: {
         }
       }
       const planned = planComposerTick(snap, children, cur, run.live_generation_id);
-      planned.cursor.idleKey = planned.cursor.stopped && !cheapComposerTreeBusy(db, cid) ? head.idleKey : "";
+      if (planned.cursor.stopped && !cheapComposerTreeBusy(db, cid)) {
+        head = head ?? readComposerHead(db, cid, cache);
+        planned.cursor.idleKey = head?.idleKey ?? "";
+      } else planned.cursor.idleKey = "";
       cursors.set(run.id, planned.cursor);
       let sentStop = false;
       for (const ev of planned.events) {

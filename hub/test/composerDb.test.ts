@@ -5,7 +5,7 @@ import { hostname, tmpdir } from "os";
 import { join } from "path";
 import { TRANSCRIPT_BIND_WINDOW_MS } from "../../extension/src/transcriptBind";
 import {
-  STOP_RESEND_MAX, cheapComposerTreeBusy, composerBindAnchor, composerErrorText, composerFeedWatches, composerTurnInFlight, cursorFromEmitted, dispatchUserText, emptyCursor, matchComposer, matchComposerByCreatedAt, parseComposer, planComposerTick, readComposerHead, readComposerTurnInFlight, readComposerView, readHeaderCandidates, seedCursor, unlatchForStopResend,
+  STOP_RESEND_MAX, cheapComposerTreeBusy, composerBindAnchor, composerErrorText, composerFeedWatches, composerTurnInFlight, cursorFromEmitted, dispatchUserText, emptyComposerReadCache, emptyCursor, matchComposer, matchComposerByCreatedAt, parseComposer, planComposerTick, readComposerHead, readComposerTurnInFlight, readComposerView, readHeaderCandidates, seedCursor, unlatchForStopResend,
   type ComposerBubble, type ComposerView,
 } from "../src/composerDb";
 import { createServer, type HubServer } from "../src/index";
@@ -2550,5 +2550,121 @@ describe("cheap composer busy", () => {
     db.query("DELETE FROM cursorDiskKV WHERE key=?1").run("bubbleId:cid-1:u");
     expect(readHeaderCandidates(db, 0, cache)[0]?.firstUserText).toBe("hello");
     db.close();
+  });
+});
+
+describe("on-demand composer scan", () => {
+  const cid = "865f1c85-7c5f-422a-b4b4-9116291ffb3b";
+  const live = "7c53d245-0533-44e6-99e9-74958f2639cb";
+  const oldUser = "aaaaaaaa-1111-4111-8111-aaaaaaaaaaaa";
+  const openUser = "01a2ab04-e40f-755a-9b21-f20e2343a6a6";
+  const fullStart = `bubbleId:${cid}:`;
+  const fullEnd = `bubbleId:${cid};`;
+
+  function track(db: Database) {
+    const calls: { sql: string; args: unknown[] }[] = [];
+    return {
+      calls,
+      db: {
+        query(sql: string) {
+          return {
+            get(...args: unknown[]) {
+              calls.push({ sql, args });
+              return db.query(sql).get(...args);
+            },
+            all(...args: unknown[]) {
+              calls.push({ sql, args });
+              return db.query(sql).all(...args);
+            },
+          };
+        },
+      },
+    };
+  }
+
+  function fullLengthScans(calls: { sql: string; args: unknown[] }[]) {
+    return calls.filter((c) =>
+      c.sql.includes("length(value)")
+      && c.args[0] === fullStart
+      && c.args[1] === fullEnd
+    );
+  }
+
+  function seedLongChat(db: Database) {
+    db.exec("CREATE TABLE cursorDiskKV (key TEXT PRIMARY KEY, value TEXT)");
+    const put = (key: string, value: unknown) => {
+      db.query("INSERT OR REPLACE INTO cursorDiskKV (key, value) VALUES (?1,?2)").run(key, JSON.stringify(value));
+    };
+    put(`composerData:${cid}`, {
+      status: "aborted",
+      chatGenerationUUID: live,
+      unfinishedRunAt: 1_798_165_555_579,
+      conversationState: encodeConversationStateLastRun(live, 1, 1_798_165_550_000),
+      fullConversationHeadersOnly: [],
+      subagentComposerIds: [],
+    });
+    put(`bubbleId:${cid}:${oldUser}`, {
+      type: 1, text: "当前Findesk，Core，Finclaw，Finsafe的检出分支", requestId: "old-gen",
+      createdAt: "2026-12-24T08:00:00.000Z",
+    });
+    for (let i = 0; i < 40; i++) {
+      put(`bubbleId:${cid}:${oldUser}/t:call-hist-${String(i).padStart(2, "0")}`, {
+        type: 2, text: "", toolFormerData: { name: "read_file", status: "completed", rawArgs: { path: `f${i}.ts` } },
+      });
+    }
+    put(`bubbleId:${cid}:${oldUser}/s:1`, {
+      type: 2, text: "上一轮已经结束。", turnDurationMs: 1200, createdAt: "2026-12-24T08:10:00.000Z",
+    });
+    put(`bubbleId:${cid}:${openUser}`, {
+      type: 1, text: "继续核对当前分支", requestId: live, createdAt: "2026-12-25T02:25:55.579Z",
+    });
+    put(`bubbleId:${cid}:${openUser}/s:1`, { type: 2, text: "先看", thinking: "checking" });
+    put(`bubbleId:${cid}:${openUser}/t:call-live-0`, {
+      type: 2, text: "", toolFormerData: { name: "grep", status: "running", rawArgs: { pattern: "branch" } },
+    });
+    return put;
+  }
+
+  test("a primed cache does not length-scan the whole empty-header chat again", () => {
+    const raw = new Database(":memory:");
+    seedLongChat(raw);
+    const cache = emptyComposerReadCache();
+    expect(readComposerView(raw, cid, cache)?.bubbles.some((b) => b.id === `${openUser}/s:1`)).toBe(true);
+    const watched = track(raw);
+    const again = readComposerView(watched.db, cid, cache);
+    expect(again?.bubbles.find((b) => b.id === `${openUser}/s:1`)?.text).toBe("先看");
+    expect(fullLengthScans(watched.calls)).toEqual([]);
+    raw.close();
+  });
+
+  test("a primed cache still sees the open step grow and a new user bubble", () => {
+    const raw = new Database(":memory:");
+    const put = seedLongChat(raw);
+    const cache = emptyComposerReadCache();
+    readComposerView(raw, cid, cache);
+    put(`bubbleId:${cid}:${openUser}/s:1`, { type: 2, text: "先看当前分支和未提交改动", thinking: "checking" });
+    const grown = readComposerView(raw, cid, cache);
+    expect(grown?.bubbles.find((b) => b.id === `${openUser}/s:1`)?.text).toBe("先看当前分支和未提交改动");
+    const next = "bbbbbbbb-2222-4222-8222-bbbbbbbbbbbb";
+    put(`bubbleId:${cid}:${next}`, {
+      type: 1, text: "把结果写成表", requestId: "next-gen", createdAt: "2026-12-25T03:00:00.000Z",
+    });
+    const moved = readComposerView(raw, cid, cache);
+    expect(moved?.bubbles.map((b) => b.id)).toContain(next);
+    raw.close();
+  });
+
+  test("a primed idle head does not length-scan history, and still notices open-step text", () => {
+    const raw = new Database(":memory:");
+    const put = seedLongChat(raw);
+    const cache = emptyComposerReadCache();
+    readComposerView(raw, cid, cache);
+    const watched = track(raw);
+    const before = readComposerHead(watched.db, cid, cache);
+    expect(fullLengthScans(watched.calls)).toEqual([]);
+    put(`bubbleId:${cid}:${openUser}/s:1`, { type: 2, text: "先看当前分支和未提交改动", thinking: "checking" });
+    const after = readComposerHead(raw, cid, cache);
+    expect(before?.idleKey).not.toBe(after?.idleKey);
+    raw.close();
   });
 });

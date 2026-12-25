@@ -682,28 +682,144 @@ function fallbackChild(id: string, bubble: ComposerBubble): ComposerBubble | nul
 export type ComposerReadCache = {
   lens: Map<string, number>;
   loaded: Map<string, { bubble: ComposerBubble; createdAt: number | null }>;
+  /** After the first full read, later ticks only reopen the open turn and new keys. */
+  primed: boolean;
+  fromHeaders: boolean;
+  keyCount: number;
+  orderedIds: string[];
+  lastParent: string;
 };
 
 export function emptyComposerReadCache(): ComposerReadCache {
-  return { lens: new Map(), loaded: new Map() };
+  return {
+    lens: new Map(), loaded: new Map(),
+    primed: false, fromHeaders: false, keyCount: 0, orderedIds: [], lastParent: "",
+  };
 }
 
-function bubbleValueLengths(db: Kv, cid: string): Map<string, number> {
-  const start = `bubbleId:${cid}:`;
-  const end = `bubbleId:${cid};`;
+function bubbleRange(cid: string): { start: string; end: string } {
+  return { start: `bubbleId:${cid}:`, end: `bubbleId:${cid};` };
+}
+
+function parentRange(cid: string, parent: string): { start: string; end: string } {
+  return { start: `bubbleId:${cid}:${parent}`, end: `bubbleId:${cid}:${parent};` };
+}
+
+function bubbleKeyCount(db: Kv, cid: string): number {
+  const { start, end } = bubbleRange(cid);
+  try {
+    const row = db.query("SELECT COUNT(*) AS n FROM cursorDiskKV WHERE key >= ?1 AND key < ?2").get(start, end) as { n?: unknown } | null;
+    return Number(row?.n) || 0;
+  } catch {
+    return -1;
+  }
+}
+
+function bubbleValueLengths(db: Kv, cid: string, start?: string, end?: string): Map<string, number> {
+  const range = start && end ? { start, end } : bubbleRange(cid);
+  const prefix = bubbleRange(cid).start;
   const out = new Map<string, number>();
   let rows: { key?: unknown; n?: unknown }[] = [];
   try {
-    rows = db.query("SELECT key, length(value) AS n FROM cursorDiskKV WHERE key >= ?1 AND key < ?2").all(start, end) as { key?: unknown; n?: unknown }[];
+    rows = db.query("SELECT key, length(value) AS n FROM cursorDiskKV WHERE key >= ?1 AND key < ?2").all(range.start, range.end) as { key?: unknown; n?: unknown }[];
   } catch {
     return out;
   }
   for (const row of rows) {
     const key = typeof row.key === "string" ? row.key : "";
-    const rest = bubbleRest(key, start);
+    const rest = bubbleRest(key, prefix);
     if (rest) out.set(rest, Number(row.n) || 0);
   }
   return out;
+}
+
+function lastUserParent(bubbles: readonly ComposerBubble[]): string {
+  for (let i = bubbles.length - 1; i >= 0; i--) {
+    const b = bubbles[i];
+    if (b?.type === 1 && b.text.trim()) return bubbleSplit(b.id)?.parent ?? b.id;
+  }
+  return "";
+}
+
+function assembleCachedBubbles(cache: ComposerReadCache, fromHeaders: boolean): ComposerBubble[] {
+  const rows: { bubble: ComposerBubble; createdAt: number | null }[] = [];
+  for (const id of cache.orderedIds) {
+    const loaded = cache.loaded.get(id);
+    if (!loaded) continue;
+    if (!fromHeaders && bubbleSplit(id)) {
+      const child = fallbackChild(id, loaded.bubble);
+      if (!child) continue;
+      rows.push({ bubble: child, createdAt: loaded.createdAt });
+      continue;
+    }
+    rows.push(loaded);
+  }
+  return fromHeaders ? rows.map((r) => r.bubble) : orderTurnsByCreatedAt(rows);
+}
+
+function rememberLoaded(
+  cache: ComposerReadCache,
+  id: string,
+  loaded: { bubble: ComposerBubble; createdAt: number | null },
+  n: number,
+): void {
+  cache.lens.set(id, n);
+  cache.loaded.set(id, loaded);
+}
+
+function loadMissingBubbles(db: Kv, cid: string, cache: ComposerReadCache): void {
+  for (const id of cache.orderedIds) {
+    if (cache.loaded.has(id)) continue;
+    const loaded = loadBubble(db, cid, id);
+    if (!loaded) continue;
+    rememberLoaded(cache, id, loaded, cache.lens.get(id) ?? 0);
+  }
+}
+
+function refreshParentRange(db: Kv, cid: string, parent: string, cache: ComposerReadCache): void {
+  if (!parent) return;
+  const range = parentRange(cid, parent);
+  const lens = bubbleValueLengths(db, cid, range.start, range.end);
+  for (const [id, n] of lens) {
+    const hit = cache.loaded.get(id);
+    if (hit && cache.lens.get(id) === n) continue;
+    const loaded = loadBubble(db, cid, id);
+    if (loaded) rememberLoaded(cache, id, loaded, n);
+  }
+}
+
+function refreshHeaderLens(db: Kv, cid: string, ids: readonly string[], cache: ComposerReadCache): void {
+  for (const id of ids) {
+    let n = 0;
+    try {
+      const row = db.query("SELECT length(value) AS n FROM cursorDiskKV WHERE key=?1").get(`bubbleId:${cid}:${id}`) as { n?: unknown } | null;
+      n = Number(row?.n) || 0;
+    } catch {
+      n = 0;
+    }
+    const hit = cache.loaded.get(id);
+    if (hit && cache.lens.get(id) === n) continue;
+    const loaded = loadBubble(db, cid, id);
+    if (loaded) rememberLoaded(cache, id, loaded, n);
+  }
+}
+
+function sameIds(a: readonly string[], b: readonly string[]): boolean {
+  return a.length === b.length && a.every((id, i) => id === b[i]);
+}
+
+function primeComposerCache(
+  cache: ComposerReadCache,
+  fromHeaders: boolean,
+  orderedIds: string[],
+  keyCount: number,
+  bubbles: readonly ComposerBubble[],
+): void {
+  cache.primed = true;
+  cache.fromHeaders = fromHeaders;
+  cache.orderedIds = orderedIds;
+  cache.keyCount = keyCount;
+  cache.lastParent = lastUserParent(bubbles);
 }
 
 function loadBubbleCached(
@@ -743,6 +859,34 @@ export function readComposerView(db: Kv, cid: string, cache?: ComposerReadCache)
   }
   // PF39WTSM 2026-11-11: the header list stays empty while bubbleId rows hold the turn.
   const fromHeaders = ids.length > 0;
+  if (cache?.primed && cache.fromHeaders === fromHeaders) {
+    if (fromHeaders && sameIds(ids, cache.orderedIds)) {
+      refreshHeaderLens(db, cid, ids, cache);
+      return parseComposer(cid, composer, assembleCachedBubbles(cache, true));
+    }
+    if (!fromHeaders) {
+      const count = bubbleKeyCount(db, cid);
+      if (count === cache.keyCount) {
+        refreshParentRange(db, cid, cache.lastParent, cache);
+        const bubbles = assembleCachedBubbles(cache, false);
+        cache.lastParent = lastUserParent(bubbles);
+        return parseComposer(cid, composer, bubbles);
+      }
+      if (count >= 0) {
+        const prev = cache.lastParent;
+        cache.orderedIds = fallbackBubbleIds(db, cid);
+        cache.keyCount = count;
+        loadMissingBubbles(db, cid, cache);
+        refreshParentRange(db, cid, prev, cache);
+        let bubbles = assembleCachedBubbles(cache, false);
+        const nextParent = lastUserParent(bubbles);
+        if (nextParent && nextParent !== prev) refreshParentRange(db, cid, nextParent, cache);
+        bubbles = assembleCachedBubbles(cache, false);
+        cache.lastParent = lastUserParent(bubbles);
+        return parseComposer(cid, composer, bubbles);
+      }
+    }
+  }
   const bubbleIds = fromHeaders ? ids : fallbackBubbleIds(db, cid);
   const lens = cache ? bubbleValueLengths(db, cid) : null;
   const rows: { bubble: ComposerBubble; createdAt: number | null }[] = [];
@@ -758,6 +902,15 @@ export function readComposerView(db: Kv, cid: string, cache?: ComposerReadCache)
     rows.push(loaded);
   }
   const bubbles = fromHeaders ? rows.map((r) => r.bubble) : orderTurnsByCreatedAt(rows);
+  if (cache) {
+    primeComposerCache(
+      cache,
+      fromHeaders,
+      bubbleIds,
+      fromHeaders ? ids.length : bubbleKeyCount(db, cid),
+      bubbles,
+    );
+  }
   return parseComposer(cid, composer, bubbles);
 }
 
@@ -1146,7 +1299,11 @@ function bubbleRowFingerprint(db: Kv, cid: string): string[] {
   return out;
 }
 
-export function readComposerHead(db: Kv, cid: string): { generationId: string | null; idleKey: string } | null {
+export function readComposerHead(
+  db: Kv,
+  cid: string,
+  cache?: ComposerReadCache,
+): { generationId: string | null; idleKey: string } | null {
   const cell = db.query("SELECT value FROM cursorDiskKV WHERE key=?1").get(`composerData:${cid}`) as { value?: unknown } | null;
   const raw = cellText(cell?.value);
   if (!raw) return null;
@@ -1164,7 +1321,14 @@ export function readComposerHead(db: Kv, cid: string): { generationId: string | 
     }
   }
   // An empty header never changes when step text lands in bubbleId rows.
-  const watch = ids.length > 0 ? ids : bubbleRowFingerprint(db, cid);
+  // After the first full read, watch the key count and the open turn only.
+  let watch: string[];
+  if (ids.length > 0) watch = ids;
+  else if (cache?.primed && !cache.fromHeaders && cache.lastParent) {
+    const range = parentRange(cid, cache.lastParent);
+    const tail = bubbleValueLengths(db, cid, range.start, range.end);
+    watch = [`count:${bubbleKeyCount(db, cid)}`, ...[...tail.entries()].map(([id, n]) => `${id}#${n}`).sort()];
+  } else watch = bubbleRowFingerprint(db, cid);
   return { generationId: gen, idleKey: composerIdleKey(status, gen, watch, lastRunOf(o)) };
 }
 
