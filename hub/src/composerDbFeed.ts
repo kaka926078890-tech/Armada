@@ -7,7 +7,7 @@ import { ACTIVE_STATUSES } from "./concurrency";
 import { listAdoptCandidates } from "./composerAdopt";
 import {
   cheapComposerTreeBusy, composerBindAnchor, composerFeedWatches, composerTreeBusy,
-  cursorFromEmitted, emptyComposerReadCache, HEADER_CREATED_SKEW_MS, matchComposer, pickLocalMachineId, planComposerTick,
+  composerTickView, cursorFromEmitted, emptyComposerReadCache, HEADER_CREATED_SKEW_MS, matchComposer, pickLocalMachineId, planComposerTick,
   readComposerHead, readComposerTurnInFlight, readComposerView, readHeaderCandidates, seedCursor,
   unlatchForStopResend,
   type ComposerCursor, type ComposerReadCache, type ComposerView,
@@ -275,7 +275,7 @@ export function startComposerFeed(opts: {
           }
         }
       }
-      const planned = planComposerTick(snap, children, cur, run.live_generation_id);
+      const planned = planComposerTick(composerTickView(snap, cur), children, cur, run.live_generation_id);
       if (planned.cursor.stopped && !cheapComposerTreeBusy(db, cid)) {
         head = head ?? readComposerHead(db, cid, cache);
         planned.cursor.idleKey = head?.idleKey ?? "";

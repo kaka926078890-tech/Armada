@@ -2,7 +2,7 @@ import { existsSync } from "fs";
 import { homedir } from "os";
 import { listAdoptCandidates, type AdoptCandidate } from "../../hub/src/composerAdopt";
 import {
-  cheapComposerTreeBusy, composerTreeBusy, emptyComposerReadCache, emptyCursor, matchComposerByCreatedAt,
+  cheapComposerTreeBusy, composerTickView, composerTreeBusy, emptyComposerReadCache, emptyCursor, matchComposerByCreatedAt,
   planComposerTick, readComposerHead, readComposerView, readHeaderRows, seedCursor, unlatchForStopResend,
   type ComposerCursor, type ComposerReadCache, type DbEvent,
 } from "../../hub/src/composerDb";
@@ -130,7 +130,7 @@ export function createWindowsComposerFeed(opts: {
               if (cur.stopped) cur = unlatchForStopResend(cur, reopened).cursor;
             }
           }
-          const planned = planComposerTick(view, children, cur, live);
+          const planned = planComposerTick(composerTickView(view, cur), children, cur, live);
           if (planned.cursor.stopped && !cheapComposerTreeBusy(opened.db, cid)) {
             head = head ?? readComposerHead(opened.db, cid, cache);
             planned.cursor.idleKey = head?.idleKey ?? "";

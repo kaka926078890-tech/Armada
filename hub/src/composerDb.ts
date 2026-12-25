@@ -1094,6 +1094,19 @@ function lastUserIndex(bubbles: ComposerBubble[]): number {
   return last;
 }
 
+/** Warm cursor: keep the last seen user and everything after it. Cold cursor still sees the full chat. */
+export function composerTickView(snap: ComposerView, cursor: ComposerCursor): ComposerView {
+  if (!cursor.users.length) return snap;
+  const seen = new Set(cursor.users);
+  let start = -1;
+  for (let i = 0; i < snap.bubbles.length; i++) {
+    const b = snap.bubbles[i];
+    if (b?.type === 1 && b.text.trim() && seen.has(b.id)) start = i;
+  }
+  if (start <= 0) return snap;
+  return { ...snap, bubbles: snap.bubbles.slice(start) };
+}
+
 /** The user turn that contains this bubble. `chatGenerationUUID` belongs only to the open turn. */
 function generationOwning(bubbles: ComposerBubble[], index: number, openGen: string | null): string | null {
   const last = lastUserIndex(bubbles);
@@ -1401,6 +1414,22 @@ export function planComposerTick(
   const events: DbEvent[] = [];
   const emit = (ev: DbEvent) => events.push(ev);
   const flushedNow = new Set<string>();
+  const seenUsers = new Set(next.users);
+  const seenThoughts = new Set(next.thoughts);
+  const seenTools = new Set(next.tools);
+  const seenAssistants = new Set(next.assistants);
+  const priorUsers = new Set(cursor.users);
+  const priorAssistants = new Set(cursor.assistants);
+  const rememberUser = (id: string) => {
+    if (seenUsers.has(id)) return;
+    seenUsers.add(id);
+    next.users.push(id);
+  };
+  const rememberAssistant = (id: string) => {
+    if (seenAssistants.has(id)) return;
+    seenAssistants.add(id);
+    next.assistants.push(id);
+  };
   // livedGens：本 feed 见过 generating。uuid 清空收口要求本轮 lived（防陈旧壳误停）；
   // 最终 aborted 闸在 uuidGone || lived。注释勿写成「收口完全不看 lived」。
   if (snap.status === "generating") {
@@ -1416,12 +1445,12 @@ export function planComposerTick(
     // r-af47f349 s:29: the first snapshot ended at "0.4." and the same step
     // later grew. A different string is not this bubble filling in.
     if (prev && !(text.startsWith(prev) && text.length > prev.length)) return false;
-    if (!prev && next.assistants.includes(b.id)) {
+    if (!prev && seenAssistants.has(b.id)) {
       next.assistantText[b.id] = text;
       return false;
     }
     next.assistantText[b.id] = text;
-    if (!next.assistants.includes(b.id)) next.assistants.push(b.id);
+    rememberAssistant(b.id);
     flushedNow.add(b.id);
     emit({
       source: "db",
@@ -1439,7 +1468,8 @@ export function planComposerTick(
   const noteBubble = (b: ComposerBubble, gen: string | null, armGen: string | null) => {
     if (b.thinking) {
       const key = `${b.id}\0${b.thinking}`;
-      if (!next.thoughts.includes(key)) {
+      if (!seenThoughts.has(key)) {
+        seenThoughts.add(key);
         next.thoughts.push(key);
         emit({
           source: "db",
@@ -1449,7 +1479,8 @@ export function planComposerTick(
         });
       }
     }
-    if (b.toolName && !next.tools.includes(b.id)) {
+    if (b.toolName && !seenTools.has(b.id)) {
+      seenTools.add(b.id);
       next.tools.push(b.id);
       emit({
         source: "db",
@@ -1485,8 +1516,8 @@ export function planComposerTick(
       });
     }
     const toolDone = b.toolName && (b.toolStatus === "completed" || b.toolStatus === "error");
-    if (b.type === 2 && b.text.trim() && toolDone && !next.assistants.includes(b.id)) {
-      next.assistants.push(b.id);
+    if (b.type === 2 && b.text.trim() && toolDone && !seenAssistants.has(b.id)) {
+      rememberAssistant(b.id);
       emit({
         source: "db",
         hook: "afterAgentResponse",
@@ -1501,7 +1532,7 @@ export function planComposerTick(
   if (cursor.stopped) {
     for (const b of snap.bubbles) {
       const parent = stepParent(b.id);
-      if (!parent || !cursor.users.includes(parent)) continue;
+      if (!parent || !priorUsers.has(parent)) continue;
       const owner = snap.bubbles.find((u) => u.type === 1 && u.id === parent);
       flushText(b, owner?.requestId.trim() || null);
     }
@@ -1523,7 +1554,7 @@ export function planComposerTick(
         const n = snap.bubbles[j];
         if (n?.type === 1 && n.text.trim()) { boundary = j; break; }
       }
-      if (boundary < 0 || !next.users.includes(snap.bubbles[boundary]!.id)) continue;
+      if (boundary < 0 || !seenUsers.has(snap.bubbles[boundary]!.id)) continue;
       flushText(b, snap.bubbles[owner]!.requestId.trim() || null);
     }
   }
@@ -1532,7 +1563,7 @@ export function planComposerTick(
   // replaces chatGenerationUUID first. Flush the text-only answer and stop the
   // previous generation before that user is emitted, or the body is skipped and
   // the card stays running. A uuid swap with no new user is a resume — leave it.
-  const newUserAt = snap.bubbles.findIndex((b) => b.type === 1 && b.text.trim() && !next.users.includes(b.id));
+  const newUserAt = snap.bubbles.findIndex((b) => b.type === 1 && b.text.trim() && !seenUsers.has(b.id));
   const priorGen = next.generationId;
   const genChanged = !!(snap.generationId && priorGen && snap.generationId !== priorGen);
   const uuidGone = !snap.generationId && next.sawGeneration;
@@ -1543,7 +1574,7 @@ export function planComposerTick(
     let lastKnown = -1;
     for (let i = 0; i < snap.bubbles.length; i++) {
       const b = snap.bubbles[i];
-      if (b?.type === 1 && b.text.trim() && next.users.includes(b.id)) lastKnown = i;
+      if (b?.type === 1 && b.text.trim() && seenUsers.has(b.id)) lastKnown = i;
     }
     if (lastKnown > 0) cut = lastKnown;
   }
@@ -1576,7 +1607,7 @@ export function planComposerTick(
       const freshOpen = !!(openGen && closeGen === openGen && !next.livedGens.includes(openGen)
         && (snap.status === "aborted" || snap.status === "error"));
       if (!freshOpen) {
-        const hadText = snap.bubbles.slice(0, cut).some((b) => b.type === 2 && !!b.text.trim() && next.assistants.includes(b.id));
+        const hadText = snap.bubbles.slice(0, cut).some((b) => b.type === 2 && !!b.text.trim() && seenAssistants.has(b.id));
         next.stopped = true;
         emit({
           source: "db",
@@ -1605,9 +1636,9 @@ export function planComposerTick(
       const slice = snap.bubbles.slice(group.start, group.end);
       next.stopped = false;
       for (const b of slice) {
-        if (b.type === 1 && b.text.trim() && !next.users.includes(b.id)) {
+        if (b.type === 1 && b.text.trim() && !seenUsers.has(b.id)) {
           emit(bsp(snap, b, gen));
-          next.users.push(b.id);
+          rememberUser(b.id);
           if (gen) next.armedGen = gen;
         }
         noteBubble(b, gen, live ? gen : null);
@@ -1620,8 +1651,8 @@ export function planComposerTick(
       }
       if (live || hold) continue;
       {
-        const hadText = slice.some((b) => b.type === 2 && !!b.text.trim() && next.assistants.includes(b.id));
-        const freshText = slice.some((b) => b.type === 2 && !!b.text.trim() && !b.toolName && !cursor.assistants.includes(b.id));
+        const hadText = slice.some((b) => b.type === 2 && !!b.text.trim() && seenAssistants.has(b.id));
+        const freshText = slice.some((b) => b.type === 2 && !!b.text.trim() && !b.toolName && !priorAssistants.has(b.id));
         // r-5d82dd7b / r-7a755f88: status is still the previous turn's completed
         // or aborted, and a step row already emitted sits after the new user.
         // That is not this turn's reply. Cursor leaves status at aborted after
@@ -1657,10 +1688,10 @@ export function planComposerTick(
 
   for (let i = 0; i < snap.bubbles.length; i++) {
     const b = snap.bubbles[i]!;
-    if (b.type !== 1 || !b.text.trim() || next.users.includes(b.id)) continue;
+    if (b.type !== 1 || !b.text.trim() || seenUsers.has(b.id)) continue;
     const owning = generationOwning(snap.bubbles, i, snap.generationId);
     emit(bsp(snap, b, owning));
-    next.users.push(b.id);
+    rememberUser(b.id);
     // 提交已经落库。生成号此刻可能已经空了，收口仍要认这一轮开始过。
     next.sawGeneration = true;
     // 用户 requestId 才是中台 live。chatGenerationUUID 写进 armedGen 后，
@@ -1800,7 +1831,7 @@ export function planComposerTick(
       // Cursor leaves composer status at "aborted" after a normal Windows turn.
       // A reply of this generation is completion. Aborted with no reply stays aborted.
       // hadText 只把 aborted 升为 completed，不吞 error。
-      const hadText = openOwned.slice.some((b) => b.type === 2 && !!b.text.trim() && !b.toolName && next.assistants.includes(b.id));
+      const hadText = openOwned.slice.some((b) => b.type === 2 && !!b.text.trim() && !b.toolName && seenAssistants.has(b.id));
       const stopStatus = turnError || snap.status === "error" ? "error"
         : hadText || doneStatus(snap.status) ? "completed"
         : snap.status === "aborted" ? "aborted"
@@ -1894,7 +1925,7 @@ export function planComposerTick(
     if (uuidGone || lived || hungNotification || lastRunSettled(snap)) {
       const owned = turnSlice(snap.bubbles, gen);
       for (const b of owned.slice) flushText(b, gen);
-      const hadText = owned.slice.some((b) => b.type === 2 && !!b.text.trim() && !b.toolName && next.assistants.includes(b.id));
+      const hadText = owned.slice.some((b) => b.type === 2 && !!b.text.trim() && !b.toolName && seenAssistants.has(b.id));
       const stopStatus = turnError || snap.status === "error" ? "error"
         : hadText ? "completed"
         : "aborted";
@@ -1919,7 +1950,7 @@ export function planComposerTick(
   if (cursor.stopped) {
     for (const b of snap.bubbles) {
       const parent = stepParent(b.id);
-      if (!parent || !cursor.users.includes(parent)) continue;
+      if (!parent || !priorUsers.has(parent)) continue;
       const owner = snap.bubbles.find((u) => u.type === 1 && u.id === parent);
       flushText(b, owner?.requestId.trim() || null);
     }

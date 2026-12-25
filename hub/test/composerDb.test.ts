@@ -5,7 +5,7 @@ import { hostname, tmpdir } from "os";
 import { join } from "path";
 import { TRANSCRIPT_BIND_WINDOW_MS } from "../../extension/src/transcriptBind";
 import {
-  STOP_RESEND_MAX, cheapComposerTreeBusy, composerBindAnchor, composerErrorText, composerFeedWatches, composerTurnInFlight, cursorFromEmitted, dispatchUserText, emptyComposerReadCache, emptyCursor, matchComposer, matchComposerByCreatedAt, parseComposer, planComposerTick, readComposerHead, readComposerTurnInFlight, readComposerView, readHeaderCandidates, seedCursor, unlatchForStopResend,
+  STOP_RESEND_MAX, cheapComposerTreeBusy, composerBindAnchor, composerErrorText, composerFeedWatches, composerTickView, composerTurnInFlight, cursorFromEmitted, dispatchUserText, emptyComposerReadCache, emptyCursor, matchComposer, matchComposerByCreatedAt, parseComposer, planComposerTick, readComposerHead, readComposerTurnInFlight, readComposerView, readHeaderCandidates, seedCursor, unlatchForStopResend,
   type ComposerBubble, type ComposerView,
 } from "../src/composerDb";
 import { createServer, type HubServer } from "../src/index";
@@ -2666,5 +2666,44 @@ describe("on-demand composer scan", () => {
     const after = readComposerHead(raw, cid, cache);
     expect(before?.idleKey).not.toBe(after?.idleKey);
     raw.close();
+  });
+
+  test("a warm cursor plans from the last seen user, not the whole history", () => {
+    const historyTools = Array.from({ length: 30 }, (_, i) => bubble({
+      id: `${oldUser}/t:call-hist-${String(i).padStart(2, "0")}`,
+      toolName: "read_file",
+      toolStatus: "completed",
+    }));
+    const full = snap({
+      cid,
+      status: "aborted",
+      generationId: live,
+      lastRun: { runId: live, status: 1 },
+      bubbles: [
+        bubble({ id: oldUser, type: 1, text: "当前Findesk，Core，Finclaw，Finsafe的检出分支", requestId: "old-gen" }),
+        ...historyTools,
+        bubble({ id: `${oldUser}/s:1`, type: 2, text: "上一轮已经结束。", turnDurationMs: 1200 }),
+        bubble({ id: openUser, type: 1, text: "继续核对当前分支", requestId: live }),
+        bubble({ id: `${openUser}/s:1`, type: 2, text: "先看", thinking: "checking" }),
+        bubble({ id: `${openUser}/t:call-live-0`, toolName: "grep", toolStatus: "running" }),
+      ],
+    });
+    const cursor = cursorFromEmitted([
+      { source: "db", hook: "beforeSubmitPrompt", payload: { prompt: "当前Findesk", bubble_id: oldUser, generation_id: "old-gen", conversation_id: cid } },
+      ...historyTools.map((b) => ({
+        source: "db" as const, hook: "preToolUse",
+        payload: { tool_name: "read_file", bubble_id: b.id, generation_id: "old-gen", conversation_id: cid },
+      })),
+      { source: "db", hook: "afterAgentResponse", payload: { text: "上一轮已经结束。", bubble_id: `${oldUser}/s:1`, generation_id: "old-gen", conversation_id: cid } },
+      { source: "db", hook: "stop", payload: { status: "completed", generation_id: "old-gen", conversation_id: cid } },
+      { source: "db", hook: "beforeSubmitPrompt", payload: { prompt: "继续核对当前分支", bubble_id: openUser, generation_id: live, conversation_id: cid } },
+    ]);
+    const tick = composerTickView(full, cursor);
+    expect(tick.bubbles[0]?.id).toBe(openUser);
+    expect(tick.bubbles.some((b) => b.id.startsWith(`${oldUser}/t:`))).toBe(false);
+    const cold = planComposerTick(full, [], cursor);
+    const warm = planComposerTick(tick, [], cursor);
+    expect(warm.events.map((e) => e.hook)).toEqual(cold.events.map((e) => e.hook));
+    expect(warm.events.some((e) => e.hook === "preToolUse" && e.payload.bubble_id === `${openUser}/t:call-live-0`)).toBe(true);
   });
 });

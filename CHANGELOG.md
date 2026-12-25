@@ -49,7 +49,7 @@ Armada 按 **面** 发版：扩展、桌面、iOS、Android 可以不同号。RE
 
 ### 修复
 
-- 长对话按需读库：第一次仍整段装入，之后只核对当前轮长度和新增气泡。忙闲只读对话头；已停卡片不再每秒给全部历史气泡做 `length(value)` 指纹。空头列表的长对话不再堵住中台主线程（`r-1b059366`）。
+- 长对话按需读库：第一次仍整段装入，之后只核对当前轮长度和新增气泡。忙闲只读对话头；已停卡片不再每秒给全部历史气泡做 `length(value)` 指纹。已跟上的卡片只规划最后一条已见用户之后的气泡，历史工具/思考用集合判断是否发过。空头列表的长对话不再堵住中台主线程（`r-1b059366`）。
 - 卡片忙闲改跟 Cursor `conversationState.lastRun`：Agents Window 通知轮磁盘仍是 `aborted`+`unfinishedRunAt`+uuid 时，`lastRun.status===RUNNING` 且 runId 对上 live uuid 就继续转；`COMPLETED`/`FAILED`/`INTERRUPTED` 即使壳还在也收口。不再用通知显隐当执行态（`r-1b059366` 提前 completed，同时保住 `r-dc6e907a` / `r-f7b200f9` 停转）。Mac hub 与 Windows 扩展仍共用 `composerTurnInFlight`。
 - 详情、手机对话、复制正文按 Cursor `akl`/`lkl` 折叠后台任务通知：连续提醒合成一颗 Finished 芯片；有工具时只留最后一条助手正文，没有工具时提醒回复全部不进正文。操作员自己的正文仍在。
 - 提醒回复若先于 Finished 芯片入库（`r-3fda0d78` seq 414 再 416），按父气泡把回复排到芯片后面再折叠。操作员轮次只留最后一条正文，中间进度不进详情。
