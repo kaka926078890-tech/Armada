@@ -1068,6 +1068,105 @@ describe("Cursor generation rendering", () => {
     expect(phoneChatItems(events).some((item) => item.kind === "assistant" && item.text.includes("提醒回复"))).toBe(false);
   });
 
+  test("subagent completion keeps the report Cursor shows, then shell reminders fold to the last body", () => {
+    const table = "通用闭环已经按准确优先落地：宿主先核验证据，读值或操作不对时继续重看并换下一步。";
+    const lastShell = "口语数字授权后的那次 classic 重启也退出了，退出码 1。当前 Findesk 仍在运行。";
+    const events = [
+      ev({ seq: 1, source: "db", hook_event_name: "beforeSubmitPrompt", payload: JSON.stringify({
+        prompt: "主要是你现在任务的实现变成针对测试任务的逻辑跑偏",
+      }) }),
+      ev({ seq: 2, source: "db", hook_event_name: "afterAgentResponse", payload: JSON.stringify({
+        text: "理解。现在要做的是 Skydive 式的通用看屏-动手循环。",
+      }) }),
+      ev({ seq: 3, source: "db", hook_event_name: "beforeSubmitPrompt", payload: JSON.stringify({
+        prompt: [
+          "<timestamp>t</timestamp>",
+          "<system_notification>",
+          "The following task has finished.",
+          "<task>",
+          "kind: subagent",
+          "status: success",
+          "title: You are GPT-6.3 Astra acting as an independent implementation guide",
+          "</task>",
+          "</system_notification>",
+        ].join("\n"),
+        simulated: true,
+        simulated_reason: 3,
+        simulated_title: "You are GPT-6.3 Astra acting as an independent implementation guide",
+      }) }),
+      ev({ seq: 4, source: "db", hook_event_name: "afterAgentResponse", payload: JSON.stringify({
+        text: "6.3 老师的结论已经出来。我先对照代码核实关键判断。",
+      }) }),
+      ev({ seq: 5, source: "db", hook_event_name: "preToolUse", payload: JSON.stringify({
+        tool_name: "read_file_v2",
+        tool_input: { path: "findesk/host.ts" },
+      }) }),
+      ev({ seq: 6, source: "db", hook_event_name: "afterAgentResponse", payload: JSON.stringify({ text: table }) }),
+      ev({ seq: 7, source: "db", hook_event_name: "beforeSubmitPrompt", payload: JSON.stringify({
+        prompt: [
+          "<timestamp>t</timestamp>",
+          "<system_notification>",
+          "The following task has finished.",
+          "<task>",
+          "kind: shell",
+          "status: error",
+          "title: Start classic Findesk with calculator button prompt",
+          "</task>",
+          "</system_notification>",
+        ].join("\n"),
+        simulated: true,
+        simulated_reason: 3,
+        simulated_title: "Start classic Findesk with calculator button prompt",
+      }) }),
+      ev({ seq: 8, source: "db", hook_event_name: "preToolUse", payload: JSON.stringify({
+        tool_name: "run_terminal_command_v2",
+        tool_input: { command: "echo check" },
+      }) }),
+      ev({ seq: 9, source: "db", hook_event_name: "afterAgentResponse", payload: JSON.stringify({
+        text: "那次 start:classic 已经退出，退出码 1。",
+      }) }),
+      ev({ seq: 10, source: "db", hook_event_name: "beforeSubmitPrompt", payload: JSON.stringify({
+        prompt: [
+          "<timestamp>t</timestamp>",
+          "<system_notification>",
+          "The following task has finished.",
+          "<task>",
+          "kind: shell",
+          "status: error",
+          "title: Restart classic with spoken-number auth",
+          "</task>",
+          "</system_notification>",
+        ].join("\n"),
+        simulated: true,
+        simulated_reason: 3,
+        simulated_title: "Restart classic with spoken-number auth",
+      }) }),
+      ev({ seq: 11, source: "db", hook_event_name: "preToolUse", payload: JSON.stringify({
+        tool_name: "run_terminal_command_v2",
+        tool_input: { command: "echo check" },
+      }) }),
+      ev({ seq: 12, source: "db", hook_event_name: "afterAgentResponse", payload: JSON.stringify({ text: lastShell }) }),
+    ];
+    const blocks = eventsToChat(events);
+    expect(blocks.filter((b) => b.kind === "assistant").map((b) => b.kind === "assistant" ? b.text : "")).toEqual([
+      "理解。现在要做的是 Skydive 式的通用看屏-动手循环。",
+      table,
+      lastShell,
+    ]);
+    expect(blocks.filter((b) => b.kind === "notice").map((b) => b.kind === "notice" ? b.text : "")).toEqual([
+      "Finished You are GPT-6.3 Astra acting as an independent implementation guide",
+      "Finished Start classic Findesk with calculator button prompt",
+    ]);
+    expect(phoneChatItems(events).filter((item) => item.kind === "assistant").map((item) => item.kind === "assistant" ? item.text : "")).toEqual([
+      "理解。现在要做的是 Skydive 式的通用看屏-动手循环。",
+      table,
+      lastShell,
+    ]);
+    expect(operatorChatTurns(events).filter((t) => t.role === "assistant").map((t) => t.text)).toEqual([
+      `理解。现在要做的是 Skydive 式的通用看屏-动手循环。\n\n${table}\n\n${lastShell}`,
+    ]);
+  });
+
   test("composer progress lines before the final body stay out of the detail body", () => {
     const blocks = eventsToChat([
       ev({ seq: 1, source: "db", hook_event_name: "beforeSubmitPrompt", payload: JSON.stringify({

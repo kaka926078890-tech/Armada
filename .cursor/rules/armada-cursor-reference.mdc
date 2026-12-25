@@ -15,7 +15,7 @@ alwaysApply: true
 | --- | --- | --- |
 | 后台任务完成芯片 | `Rj`（旧名 `oj`）：HUMAN 且 `isSimulatedMsg===true` 且 `simulatedMsgReason===BACKGROUND_TASK_COMPLETION`（3）。`suppressUIDisplay` 则芯片也不画 | `isSimulatedMsg`、`simulatedMsgReason`、`simulatedMessageMetadata` |
 | 合成用户句显不显示 | `Csd`（旧名 `Eyo`）：`isSimulatedMsg` 为真时，只放行一组 reason；其余不画成人话 | 同一组 reason。旧事件没有该字段时才允许文案兜底，并在注释里写明不是主判据 |
-| 通知之后的正文 | `akl` / `lkl`：连续通知折叠；有工具留最后一条 assistant markdown，无工具全折 | 通知分组、工具、最后一条正文。详情只画正文，工具仍参与分组。提醒回复若先于芯片入库，按父气泡排到芯片后再折 |
+| 通知之后的正文 | `akl` / `lkl`：同一 `kind: shell\|subagent` 的连续通知折叠；有工具或子代理组留最后一条 assistant markdown，shell 无工具全折 | 通知分组、工具、最后一条正文。详情只画正文，工具仍参与分组。子代理组与后面的 shell 组分开，不把子代理报告收进后一组。提醒回复若先于芯片入库，按父气泡排到芯片后再折 |
 | 侧栏是否在跑 | `isComposerRunning` / `isComposerLive`：`generating`、applying、Ask、待确认计划。Agents Window 磁盘壳另读 `conversationState.lastRun` | `composerTurnInFlight`：generating/Ask/plan，或匹配 live uuid 的 `lastRun.status===RUNNING` |
 
 Agents Window 常把 `status` 停在 `aborted`，同时留下 `unfinishedRunAt` 和 `chatGenerationUUID`。这是磁盘壳。忙闲跟 `lastRun`，不跟通知显不显示，也不另造「有没有 `<user_query>`」。

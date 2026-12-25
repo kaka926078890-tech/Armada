@@ -11,13 +11,21 @@ const BODY_HOOKS = new Set([
   "followupRejected",
 ]);
 
+/** Cursor `lkl` needs tools to decide which post-notice assistant stays visible. Detail still paints body only. */
+const FOLD_HOOKS = new Set([
+  "preToolUse",
+  "afterFileEdit",
+  "subagentStart",
+  "subagentStop",
+]);
+
 type EventDb = {
   query(sql: string): { all(...args: unknown[]): unknown[] };
 };
 
 function isBodyEvent(ev: RunEvent): boolean {
   if (ev.source === "transcript") return true;
-  return !!ev.hook_event_name && BODY_HOOKS.has(ev.hook_event_name);
+  return !!ev.hook_event_name && (BODY_HOOKS.has(ev.hook_event_name) || FOLD_HOOKS.has(ev.hook_event_name));
 }
 
 export function parseTurnLimit(raw: string | undefined, fallback = DETAIL_OPEN_TURNS): number | "all" {
@@ -27,7 +35,7 @@ export function parseTurnLimit(raw: string | undefined, fallback = DETAIL_OPEN_T
   return Math.min(Math.floor(n), 50);
 }
 
-/** Last N operator turns of body events. Thoughts and tools stay in sqlite. */
+/** Last N operator turns of body events. Thoughts stay in sqlite; tools stay so notification fold can match Cursor. */
 export function readThreadPage(
   db: EventDb,
   runId: string,

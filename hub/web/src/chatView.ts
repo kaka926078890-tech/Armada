@@ -10,7 +10,7 @@ export type UserMention = { text: string; name: string; kind: string };
 export type ChatBlock =
   | { kind: "user"; text: string; seq: number; imageIds?: string[]; mentions?: UserMention[] }
   | { kind: "assistant"; text: string; seq: number }
-  | { kind: "notice"; text: string; seq: number; task?: boolean }
+  | { kind: "notice"; text: string; seq: number; task?: boolean; taskKind?: "shell" | "subagent" }
   | { kind: "thought"; text: string; seq: number }
   | { kind: "turn_end"; seq: number }
   | { kind: "tool"; name: string; summary: string; seq: number; count?: number }
@@ -253,6 +253,12 @@ function finishedChip(title: string): string {
   return title ? `Finished ${title}` : "Finished";
 }
 
+/** Cursor `L4u`: notification text `kind: shell|subagent`. `lkl` groups only the same kind. */
+function notificationTaskKind(raw: string): "shell" | "subagent" | undefined {
+  const kind = raw.match(/^\s*kind:\s*(shell|subagent)\s*$/im)?.[1]?.toLowerCase();
+  return kind === "shell" || kind === "subagent" ? kind : undefined;
+}
+
 function isBackgroundTaskNotice(text: string, opts?: UserEmitOpts): boolean {
   if (opts?.simulated === true) return opts.simulatedReason === BACKGROUND_TASK_COMPLETION;
   const raw = opts?.raw ?? text;
@@ -261,8 +267,10 @@ function isBackgroundTaskNotice(text: string, opts?: UserEmitOpts): boolean {
 }
 
 function emitTaskNotice(seq: number, opts?: UserEmitOpts): ChatBlock[] {
-  if (opts?.suppressUi === true) return [{ kind: "notice", text: "", seq, task: true }];
-  return [{ kind: "notice", text: finishedChip(notificationTitle(opts?.raw ?? "", opts?.simulatedTitle)), seq, task: true }];
+  const taskKind = notificationTaskKind(opts?.raw ?? "");
+  const extra = taskKind ? { taskKind } : {};
+  if (opts?.suppressUi === true) return [{ kind: "notice", text: "", seq, task: true, ...extra }];
+  return [{ kind: "notice", text: finishedChip(notificationTitle(opts?.raw ?? "", opts?.simulatedTitle)), seq, task: true, ...extra }];
 }
 
 function emitUser(text: string, seq: number, imageIds?: string[], opts?: UserEmitOpts): ChatBlock[] {
@@ -558,9 +566,15 @@ function applyCursorGenerations(blocks: ChatBlock[]): ChatBlock[] {
     if (first) keep.add(first);
     if (last) keep.add(last);
     const noticeAt = turn.findIndex((b) => b.kind === "notice" && b.task);
-    if (noticeAt > 0) {
+    if (noticeAt >= 0) {
       const operatorBody = lastAssistantBlock(turn.slice(0, noticeAt));
       if (operatorBody) keep.add(operatorBody);
+      // `lkl` already chose which post-notice assistant stays visible. Do not
+      // drop an earlier group's report just because a later group also kept one.
+      for (let i = noticeAt + 1; i < turn.length; i++) {
+        const b = turn[i];
+        if (b?.kind === "assistant") keep.add(b);
+      }
     }
     for (const gen of gens) {
       for (const b of gen) {
@@ -614,9 +628,15 @@ function groupHasTool(rows: ChatBlock[]): boolean {
   return rows.some((b) => b.kind === "tool" || b.kind === "file" || b.kind === "subagent");
 }
 
+function sameNoticeKind(a: Extract<ChatBlock, { kind: "notice" }>, b: ChatBlock): boolean {
+  return isTaskNotice(b) && (a.taskKind ?? "") === (b.taskKind ?? "");
+}
+
 /**
- * Cursor `akl`/`lkl`: consecutive background-task notifications collapse.
- * Tool batches keep the last assistant markdown; batches without tools hide every reminder reply.
+ * Cursor `akl`/`lkl`: consecutive background-task notifications of the same
+ * `kind: shell|subagent` collapse. Tool batches, and every subagent batch, keep
+ * the last assistant markdown; shell batches without tools hide every reminder reply.
+ * A later shell group does not swallow the subagent report Cursor already left visible.
  * Detail is body-only, but tools still decide which reply Cursor leaves visible.
  */
 function foldCursorNotificationGroups(blocks: ChatBlock[]): ChatBlock[] {
@@ -633,6 +653,7 @@ function foldCursorNotificationGroups(blocks: ChatBlock[]): ChatBlock[] {
     while (i < blocks.length) {
       const b = blocks[i]!;
       if (b.kind === "user") break;
+      if (isTaskNotice(b) && batch.length > 0 && !sameNoticeKind(cur, b)) break;
       if (isTaskNotice(b) || batch.length > 0) {
         batch.push(b);
         i += 1;
@@ -641,8 +662,9 @@ function foldCursorNotificationGroups(blocks: ChatBlock[]): ChatBlock[] {
       break;
     }
     const tools = groupHasTool(batch);
+    const keepLast = tools || cur.taskKind === "subagent";
     let lastAssistant = -1;
-    if (tools) {
+    if (keepLast) {
       for (let k = batch.length - 1; k >= 0; k--) {
         if (batch[k]?.kind === "assistant") {
           lastAssistant = k;
