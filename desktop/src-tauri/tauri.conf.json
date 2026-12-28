@@ -39,12 +39,16 @@
       "resources/": ""
     },
     "macOS": {
+      "entitlements": "./Entitlements.plist",
+      "infoPlist": "./Info.plist"
     }
   },
   "plugins": {
     "deep-link": {
       "desktop": {
-        "schemes": ["armada"]
+        "schemes": [
+          "armada"
+        ]
       }
     }
   }
