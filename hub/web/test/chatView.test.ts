@@ -992,7 +992,7 @@ describe("Cursor generation rendering", () => {
     expect(phone.some((item) => item.kind === "assistant" && item.text === reply)).toBe(true);
   });
 
-  test("seven shell notifications match Cursor lkl: fold six replies, keep the last body", () => {
+  test("seven shell notifications match foldNotificationGroups: fold six replies, keep the last body", () => {
     const replies = [
       "路线证据那次 classic 重启已被后续重启停掉。当前仍是后面拉起的进程。",
       "窗口身份过滤那次 classic 重启也已被后续重启停掉。当前进程没有变。",

@@ -57,7 +57,7 @@ class ModelsTest {
         assertEquals(BoardColumn.Waiting, BoardColumn.column("queued"))
         assertEquals(BoardColumn.Running, BoardColumn.column("running"))
         assertEquals(BoardColumn.Completed, BoardColumn.column("completed"))
-        assertEquals(BoardColumn.Cancelled, BoardColumn.column("aborted"))
+        assertEquals(BoardColumn.Completed, BoardColumn.column("aborted"))
         assertEquals(BoardColumn.Error, BoardColumn.column("unknown"))
     }
 
@@ -536,7 +536,7 @@ class ModelsTest {
         assertTrue(isUnread(doneB, workspace.readAt))
 
         val completed = applyMarkAllRead(seen, rows, 50.0, MarkReadScope.Column("m1", "/a", BoardColumn.Completed))
-        assertEquals(setOf("done-a"), completed.stampedIds)
+        assertEquals(setOf("done-a", "aborted-a"), completed.stampedIds)
         assertTrue(isUnread(errA, completed.readAt))
         assertTrue(isUnread(askA, completed.readAt))
 
@@ -548,8 +548,7 @@ class ModelsTest {
         assertEquals(setOf("ask-a"), runningCol.stampedIds)
 
         val cancelledCol = applyMarkAllRead(seen, rows, 9.0, MarkReadScope.Column("m1", "/a", BoardColumn.Cancelled))
-        assertEquals(setOf("aborted-a"), cancelledCol.stampedIds)
-        assertEquals(10.0, cancelledCol.readAt["aborted-a"])
+        assertEquals(emptySet<String>(), cancelledCol.stampedIds)
     }
 
     @Test

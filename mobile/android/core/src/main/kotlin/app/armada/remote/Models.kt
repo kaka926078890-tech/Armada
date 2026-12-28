@@ -328,8 +328,8 @@ enum class BoardColumn(val title: String) {
         fun column(status: String): BoardColumn = when (status) {
             "created", "queued", "dispatched", "binding" -> Waiting
             "running" -> Running
-            "completed" -> Completed
-            "cancelled", "aborted" -> Cancelled
+            "completed", "aborted" -> Completed
+            "cancelled" -> Cancelled
             else -> Error
         }
     }

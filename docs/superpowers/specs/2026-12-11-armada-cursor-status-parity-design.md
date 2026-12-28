@@ -17,8 +17,8 @@
 | 项 | 内容 |
 | --- | --- |
 | 问题 | 看板 busy/idle 仍被 generation 武装、`decideStop` 闸门、静默扫、协议/队列/子代理旁路左右；不是 Cursor 小豆子的薄映射。操作员要求：**完整按 Cursor，冗余/兜底/特殊逻辑都不应存在。** |
-| 核心方案 | **`runs.status` busy = `composerTreeBusy`（父∪Task 子 `composerTurnInFlight`：generating/Ask/plan，或匹配 live uuid 的 `conversationState.lastRun.status===RUNNING`）。通知显隐不参与忙闲。`lastRun` 已 COMPLETED/FAILED/INTERRUPTED 时，即使磁盘仍是 aborted+ura+uuid 也 idle。idle 后终态种类跟 Cursor 写下的 `status`+`abortReason`：`COMPLETED`/`status=completed` → `completed`；`WHt` → `aborted`；`FAILED`/`abortReason=error` → `error`。芯片跟 `Rj`，合成句跟 `Csd`，通知后正文跟 `akl`/`lkl`。双 idle → 立刻终态。终态且仍 busy → 单一 `reopenWhenDbBusy`。** 详情只画 Cursor 可见正文。 |
-| 关键约束 | ① 不另造状态机与文案。② 一卡一 `conversation_id`。③ 收口 p95 ≤ 读库 2 周期（默认 ≤2s）；>3s 无协议托底算回归。④ 取消 = 代停 Cursor，**失败不先改卡**。⑤ 终态种类跟 Cursor `lastRun` 收口写下的 `status` + `abortReason`：用户中止只认 `WHt`（`aborted` 且 `abortReason` 为 `user`/`remote_control`）。磁盘单独一个 `aborted` 壳不是用户中止。⑥ 有 live 时迟到 RETIRED/MISMATCH 只审计 ignore；**无 live 时 retired stop 仍 apply**（避免假 loading）。⑦ Task 子 busy 只认子 inFlight；feed **一条** reopen 路径并同步武装 live。 |
+| 核心方案 | **`runs.status` busy = `composerTreeBusy`（父∪Task 子 `composerTurnInFlight`：generating/Ask/plan，或匹配 live uuid 的 `conversationState.lastRun.status===RUNNING`）。通知显隐不参与忙闲。`lastRun` 已 COMPLETED/FAILED/INTERRUPTED 时，即使磁盘仍是 aborted+ura+uuid 也 idle。idle 后终态种类跟 Cursor 写下的 `status`+`abortReason`：`COMPLETED`/`status=completed` → `completed`；`isUserAbortedComposer` → `aborted`；`FAILED`/`abortReason=error` → `error`。芯片跟 `isBackgroundTaskCompletion`，合成句跟 `isSimulatedUserHidden`，通知后正文跟 `foldNotificationGroups`。双 idle → 立刻终态。终态且仍 busy → 单一 `reopenWhenDbBusy`。** 详情只画 Cursor 可见正文。 |
+| 关键约束 | ① 不另造状态机与文案。② 一卡一 `conversation_id`。③ 收口 p95 ≤ 读库 2 周期（默认 ≤2s）；>3s 无协议托底算回归。④ 取消 = 代停 Cursor，**失败不先改卡**。⑤ 终态种类跟 Cursor `lastRun` 收口写下的 `status` + `abortReason`：用户中止只认 `isUserAbortedComposer`（`aborted` 且 `abortReason` 为 `user`/`remote_control`）。磁盘单独一个 `aborted` 壳不是用户中止。⑥ 有 live 时迟到 RETIRED/MISMATCH 只审计 ignore；**无 live 时 retired stop 仍 apply**（避免假 loading）。⑦ Task 子 busy 只认子 inFlight；feed **一条** reopen 路径并同步武装 live。 |
 | 明确不做 | 进程/DOM 猜状态；任何静默时长结卡（含 `NO_ACTIVITY`、phantom/orphan/unstarted）；为协议句拖延收口；idle 时用协议 BSP 拉回 running；双入口 `reopenWhenComposerInFlight`+`reopenWhenDbBusy` 分叉；用 `closed`/正文事件钉死父卡；关窗映射成 completed；推公司仓（除非点名）。 |
 
 **备选（不选）：**
@@ -54,7 +54,7 @@ flowchart LR
 | R4 | 完成要通知；reopen 不重复吵 | 操作员轮次首次 completed 通知一次 |
 | R5 | 不另造状态机/文案 | 删静默文案与全部静默结卡；薄映射 |
 | R6 | 多任务独立 | 一卡一 cid |
-| R7 | 终态种类按 Cursor | idle 后跟 `lastRun` 收口的 `status`+`abortReason`。`WHt` 才是用户中止。磁盘 `aborted` 壳不是 |
+| R7 | 终态种类按 Cursor | idle 后跟 `lastRun` 收口的 `status`+`abortReason`。`isUserAbortedComposer` 才是用户中止。磁盘 `aborted` 壳不是 |
 | R8 | **完整按 Cursor；拆冗余/兜底/特殊逻辑** | 见 §12 拆除清单；ownership 不否决 idle |
 
 决策记录（grill + 后续锁定）：
@@ -84,7 +84,7 @@ flowchart LR
 | 可复用 | `composerTurnInFlight`（generating / Ask / plan）；读库 feed；详情/通知去重管线 |
 | 已删（v1） | `sweepSilentRunning` / `NO_ACTIVITY` 写入；看板「已无活动」；手机时钟「已无活动」 |
 | **仍有害（v1.1 拆）** | 见 §12：phantom/orphan/unstarted 静默扫；`QUEUE_DRAIN`/`BG_DRAIN`；`childBusy`；`heldForContinuation` 文案三分；`decideStop` 否决 idle；reopen 文案白名单与 reopen 武装；jsonl/`sessionEnd` 改卡；取消先改卡 等 |
-| 规格冲突 | 2026-09-04 ownership 把忙闲定义成「live gen 对得上才收口」；**本基准覆盖执行态**：idle 直达终态，gen 表只审计。终态种类跟 Cursor `Y6h`/`WHt`，不跟磁盘单独一个 `aborted` 壳，也不跟「有没有正文」 |
+| 规格冲突 | 2026-09-04 ownership 把忙闲定义成「live gen 对得上才收口」；**本基准覆盖执行态**：idle 直达终态，gen 表只审计。终态种类跟 `mapLastRunOutcomeToComposerStatus` / `isUserAbortedComposer`，不跟磁盘单独一个 `aborted` 壳，也不跟「有没有正文」 |
 
 ---
 
@@ -94,11 +94,11 @@ flowchart LR
 2. **idle 立刻收口**：小豆子灭了就终态；禁止静默时长、队列、子代理、文案分支拖延。
 3. **再亮再跟**：只有读到又 in flight 才回到 `running`；不靠 hook 文案猜。
 4. **闸门降级为审计**：`decideArm` / `decideStop` / live / retired **不得**把已确认的 idle stop 丢掉。
-5. **详情保真**：Cursor 对话里能看见的正文，详情能对上。芯片跟 `Rj`，合成句跟 `Csd`，通知折叠跟 `akl`/`lkl`。
+5. **详情保真**：Cursor 对话里能看见的正文，详情能对上。芯片跟 `isBackgroundTaskCompletion`，合成句跟 `isSimulatedUserHidden`，通知折叠跟 `foldNotificationGroups`。
 6. **通知跟轮次**：同操作员轮次完成横幅 / APNs 一次。
 7. **可验证**：§12 每项拆除都有测试或「代码不存在」验收。夹具是 composer 真气泡。
 8. **参考代码优先**：本机 workbench 与本文冲突时，先改本文和代码去贴源码。见 `armada-cursor-reference.mdc`。
-9. **终态种类跟 Cursor**：idle 后读 `Y6h` 写下的 `status`+`abortReason`。用户中止只认 `WHt`。禁止用「有没有助手正文」或磁盘单独一个 `aborted` 壳决定 `completed`/`aborted`。
+9. **终态种类跟 Cursor**：idle 后读 `mapLastRunOutcomeToComposerStatus` 写下的 `status`+`abortReason`。用户中止只认 `isUserAbortedComposer`。禁止用「有没有助手正文」或磁盘单独一个 `aborted` 壳决定 `completed`/`aborted`。
 
 ---
 
@@ -110,10 +110,10 @@ flowchart LR
 | --- | --- | --- |
 | `generating` / applying / blocking Ask / pending plan，或匹配 uuid 的 `lastRun=RUNNING` | `running`（可带 `pending_ask`） | 运行中 |
 | idle 且 `lastRun=COMPLETED`，或 composer `status=completed` | `completed` | 完成 |
-| idle 且 Cursor `WHt`：`status=aborted` 且 `abortReason` 为 `user` 或 `remote_control` | `aborted` | 中止。看板列并进「已完成」，详情写已中止 |
+| idle 且 `isUserAbortedComposer`：`status=aborted` 且 `abortReason` 为 `user` 或 `remote_control` | `aborted` | 中止。看板列并进「已完成」，详情写已中止 |
 | idle 且 `lastRun=FAILED`，或 `abortReason=error` | `error` | 错误 |
 | 仅有磁盘 `status=aborted`、`abortReason` 为空 | 不是用户中止 | 忙闲仍看 `lastRun`。idle 时不得收成 `aborted` |
-| 代停成功且 Cursor `WHt` | `cancelled` | 已取消 |
+| 代停成功且 `isUserAbortedComposer` | `cancelled` | 已取消 |
 
 **禁止写入：** `NO_ACTIVITY`、`FOLLOWUP_NOT_STARTED`（静默猜）、`STOP_PHANTOM_REARM` / `STOP_ORPHAN_RUNNING` 结卡路径。
 
@@ -125,7 +125,7 @@ flowchart LR
 | 轮次键 | `alert_prompt + prompt`（操作员句） |
 | reopen→running→再 completed | 同键不二次横幅 / APNs |
 | 新操作员续聊 | 键变 → 允许再通知 |
-| `aborted` 横幅 / APNs | 只在卡片按 Cursor `WHt` 收成 `aborted` 时发。磁盘 `aborted` 壳不得触发「任务已中止」 |
+| `aborted` 横幅 / APNs | 只在卡片按 `isUserAbortedComposer` 收成 `aborted` 时发。磁盘 `aborted` 壳不得触发「任务已中止」 |
 
 落点：桌面 `completionNotify`；relay `notified_status` + `notified_prompt_key`。
 
@@ -169,7 +169,7 @@ isComposerLive(e,t):
 status === "aborted" → 若干「是否在跑」辅助直接 false
 后台纯 shell 默认不把列表钉在 in_progress
 
-Y6h(lastRun, isLocalStop) 把 lastRun.outcome 写成 composer status + abortReason：
+mapLastRunOutcomeToComposerStatus(lastRun, isLocalStop) 把 lastRun.outcome 写成 composer status + abortReason：
   COMPLETED → status=completed, abortReason 空
   FAILED → status=aborted, abortReason=error
   INTERRUPTED + USER_STOP → status=aborted, abortReason= isLocalStop ? user : remote_control
@@ -177,8 +177,8 @@ Y6h(lastRun, isLocalStop) 把 lastRun.outcome 写成 composer status + abortReas
   INTERRUPTED + CLIENT_ERROR|HOST → status=aborted, abortReason=error
   INTERRUPTED + UNSPECIFIED|缺省 → status=aborted, abortReason=user
   其它 outcome → status=none, abortReason 空
-收口时 updateComposerDataSetStore 写入 status 与 abortReason。
-WHt(e): status==="aborted" && (abortReason==="user" || abortReason==="remote_control")
+收口时把 status 与 abortReason 写回 composer。
+isUserAbortedComposer(e): status==="aborted" && (abortReason==="user" || abortReason==="remote_control")
 ```
 
 **推论：**
@@ -323,7 +323,7 @@ idle 收口初版、删 `NO_ACTIVITY`/「已无活动」、通知去重、详情
 | 2026-12-17 | 空 requestId 插话的收口改看这一轮自己的 settled step。`livedGens` 只在 `generating` 时写入，Agents Window 用不上，不能当放行条件。无自身回复的新用户仍不收。 |
 | 2026-12-23 | `r-dc6e907a`：纯通知开轮在非 generating 时，残留 `aborted`+ura+uuid 不钉 busy、不 reopen；uuid 未清且从未 lived 时仍允许 stop。操作员 Agents Window 续聊仍认 ura+uuid。Mac/Windows 共用 `composerTurnInFlight`。 |
 | 2026-12-24 | `r-f7b200f9`：reason 3 后台任务完成气泡附带 Briefly inform 时，同样不把残留 ura+uuid 当成操作员续聊。核心思想改为：显示与忙闲只跟 Cursor 落地函数，禁止自造文案闸。 |
-| 2026-12-28 | 终态种类改跟 Cursor `lastRun` 收口的 `status`+`abortReason`。用户中止只认 `WHt`。删掉「Windows aborted+正文 → completed」和「idle + 用户中止、无结论」这两条会把磁盘 `aborted` 壳判成中止的旧表。 |
+| 2026-12-28 | 终态种类改跟 Cursor `lastRun` 收口的 `status`+`abortReason`。用户中止只认 `isUserAbortedComposer`。删掉「Windows aborted+正文 → completed」和「idle + 用户中止、无结论」这两条会把磁盘 `aborted` 壳判成中止的旧表。契约改用工程名，不再把 Cursor 压缩函数名写成判据。 |
 
 ---
 

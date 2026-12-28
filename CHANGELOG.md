@@ -97,13 +97,14 @@ Armada 按 **面** 发版：扩展、桌面、iOS、Android 可以不同号。RE
 
 ---
 
-## 2026-12-28 — 文档：终态种类改跟 Cursor `Y6h` / `WHt`
+## 2026-12-28 — 终态种类改跟 Cursor `status` + `abortReason`
 
-- 规格与规则不再把磁盘单独一个 `aborted` 壳当成用户中止。用户中止只认 Cursor `WHt`：`status=aborted` 且 `abortReason` 为 `user` 或 `remote_control`。`FAILED` / `abortReason=error` 记异常。忙闲仍跟 `lastRun`。
-- 删掉会误导后续判断的旧表：「Windows aborted+正文 → completed」「idle + 用户中止、无结论」「已取消 = 本机中止」。看板 `aborted` 仍在「已完成」列，详情写已中止。
-- 完成通知：同一操作员轮次 reopen 后再 completed 不二弹。`aborted` 横幅只在真正的用户中止时发。
+- 卡片收口读 composer `abortReason`。用户中止只认 `isUserAbortedComposer`：`status=aborted` 且 `abortReason` 为 `user` 或 `remote_control`。磁盘单独一个 `aborted` 壳、通知轮没有新正文，都收成完成，不再误进已中止，也不再误弹「任务已中止」。
+- `FAILED` / `abortReason=error` 记异常。忙闲仍跟 `lastRun`。Mac 中台与 Windows 扩展共用 `composerIdleStopStatus`。
+- 规则和规格改用工程名（`isBackgroundTaskCompletion`、`foldNotificationGroups`、`isUserAbortedComposer`），不再把 Cursor 压缩函数名写成契约。
+- 手机看板 `aborted` 与桌面一样进「已完成」列，详情写已中止。
 
-本条只改文档与规则，扩展、桌面、手机号都不升。
+本条改中台读库与手机列映射。扩展若从本仓源码打包，需重新 pack。桌面、手机号这一轮不升。
 
 ---
 

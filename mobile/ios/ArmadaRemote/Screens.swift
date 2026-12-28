@@ -196,7 +196,8 @@ func statusLabel(_ status: String) -> String {
     case "running": return "运行中"
     case "completed": return "已完成"
     case "cancelled": return "已取消"
-    case "error", "aborted", "unknown": return "异常"
+    case "aborted": return "已中止"
+    case "error", "unknown": return "异常"
     default: return status
     }
 }

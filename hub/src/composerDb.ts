@@ -68,7 +68,7 @@ export type ComposerView = {
   status: string;
   /** In-flight `chatGenerationUUID`. Empty once Cursor has cleared it. */
   generationId: string | null;
-  /** `queueItems` length. Not a sidebar busy signal (glass `c0n` ignores it). */
+  /** `queueItems` length. Not a sidebar busy signal. */
   queueCount?: number;
   /** `latestChatGenerationUUID` after the live uuid is gone. Not a busy signal. */
   lastGenerationId?: string | null;
@@ -83,6 +83,11 @@ export type ComposerView = {
   unfinishedRunAt?: number | null;
   /** Cursor `conversationState.lastRun`. Disk busy follows this, not notification type. */
   lastRun?: ComposerLastRun | null;
+  /**
+   * Cursor `abortReason`. User abort is `status==="aborted"` plus `user` or
+   * `remote_control`. `error` is a failed turn. Empty means a leftover disk shell.
+   */
+  abortReason?: string;
   /** Composer-level `errorDetails`. A bubble may carry its own `errorText`. */
   errorText?: string;
   subagentIds: string[];
@@ -274,7 +279,10 @@ function generationField(o: Record<string, unknown>, key: string): string | null
 }
 
 const LAST_RUN_RUNNING = 1;
-const LAST_RUN_SETTLED = new Set([2, 3, 4]);
+const LAST_RUN_COMPLETED = 2;
+const LAST_RUN_FAILED = 3;
+const LAST_RUN_INTERRUPTED = 4;
+const LAST_RUN_SETTLED = new Set([LAST_RUN_COMPLETED, LAST_RUN_FAILED, LAST_RUN_INTERRUPTED]);
 
 function decodeVarint(buf: Uint8Array, i: number): { n: number; i: number } | null {
   let n = 0;
@@ -484,6 +492,7 @@ export function parseComposer(cid: string, raw: unknown, bubbles: ComposerBubble
     hasPendingPlan: o.hasPendingPlan === true,
     unfinishedRunAt,
     lastRun: lastRunOf(o),
+    abortReason: typeof o.abortReason === "string" ? o.abortReason : "",
     errorText: composerErrorText(o.errorDetails),
     subagentIds: ids,
     bubbles,
@@ -969,6 +978,35 @@ function childOf(cursor: ComposerCursor, cid: string): ChildCursor {
 
 function doneStatus(status: string): boolean {
   return status === "completed" || status === "success";
+}
+
+function abortReasonOf(snap: { abortReason?: string | null }): string {
+  return typeof snap.abortReason === "string" ? snap.abortReason.trim() : "";
+}
+
+/** Cursor user abort: composer aborted, and abortReason is user or remote_control. */
+export function isUserAbortedComposer(snap: { status?: string; abortReason?: string | null }): boolean {
+  const reason = abortReasonOf(snap);
+  return snap.status === "aborted" && (reason === "user" || reason === "remote_control");
+}
+
+/**
+ * Idle stop kind. Follow Cursor lastRun outcome plus abortReason.
+ * A leftover `status==="aborted"` shell with empty abortReason is not a user abort.
+ */
+export function composerIdleStopStatus(
+  snap: {
+    status: string;
+    abortReason?: string | null;
+    lastRun?: ComposerLastRun | null;
+  },
+  turnError?: unknown,
+): "completed" | "aborted" | "error" {
+  const reason = abortReasonOf(snap);
+  const last = snap.lastRun?.status;
+  if (turnError || snap.status === "error" || reason === "error" || last === LAST_RUN_FAILED) return "error";
+  if (isUserAbortedComposer(snap)) return "aborted";
+  return "completed";
 }
 
 /**
@@ -1607,16 +1645,17 @@ export function planComposerTick(
       const freshOpen = !!(openGen && closeGen === openGen && !next.livedGens.includes(openGen)
         && (snap.status === "aborted" || snap.status === "error"));
       if (!freshOpen) {
-        const hadText = snap.bubbles.slice(0, cut).some((b) => b.type === 2 && !!b.text.trim() && seenAssistants.has(b.id));
+        const stopStatus = composerIdleStopStatus(snap);
         next.stopped = true;
         emit({
           source: "db",
           hook: "stop",
           conversationId: snap.cid,
           payload: {
-            status: hadText ? "completed" : snap.status === "error" ? "error" : "aborted",
+            status: stopStatus,
             conversation_id: snap.cid,
             ...(closeGen ? { generation_id: closeGen } : {}),
+            ...(stopStatus === "error" ? { error: "COMPOSER_ERROR" } : {}),
           },
         });
       }
@@ -1651,25 +1690,26 @@ export function planComposerTick(
       }
       if (live || hold) continue;
       {
-        const hadText = slice.some((b) => b.type === 2 && !!b.text.trim() && seenAssistants.has(b.id));
         const freshText = slice.some((b) => b.type === 2 && !!b.text.trim() && !b.toolName && !priorAssistants.has(b.id));
         // r-5d82dd7b / r-7a755f88: status is still the previous turn's completed
         // or aborted, and a step row already emitted sits after the new user.
         // That is not this turn's reply. Cursor leaves status at aborted after
         // a normal turn, so completed/success alone does not cover it.
         if (isLast && !freshText && (doneStatus(snap.status) || snap.status === "aborted")) continue;
-        // Sidebar busy (glass c0n): generating / Ask / plan — not uuid alone.
+        // Sidebar busy: generating / Ask / plan — not uuid alone.
         if (isLast && cursorHoldsThisTurn(snap, group.gen || "", genChanged)) continue;
         next.stopped = true;
         const closeGen = gen || liveGenerationId || next.armedGen;
+        const stopStatus = composerIdleStopStatus(snap);
         emit({
           source: "db",
           hook: "stop",
           conversationId: snap.cid,
           payload: {
-            status: hadText ? "completed" : isLast && snap.status === "error" ? "error" : "aborted",
+            status: stopStatus,
             conversation_id: snap.cid,
             ...(closeGen ? { generation_id: closeGen } : {}),
+            ...(stopStatus === "error" ? { error: "COMPOSER_ERROR" } : {}),
           },
         });
       }
@@ -1828,14 +1868,9 @@ export function planComposerTick(
     });
     if (!idleBeforeStart) {
       for (const b of openOwned.slice) flushText(b, liveGenerationId || next.generationId);
-      // Cursor leaves composer status at "aborted" after a normal Windows turn.
-      // A reply of this generation is completion. Aborted with no reply stays aborted.
-      // hadText 只把 aborted 升为 completed，不吞 error。
-      const hadText = openOwned.slice.some((b) => b.type === 2 && !!b.text.trim() && !b.toolName && seenAssistants.has(b.id));
-      const stopStatus = turnError || snap.status === "error" ? "error"
-        : hadText || doneStatus(snap.status) ? "completed"
-        : snap.status === "aborted" ? "aborted"
-        : "completed";
+      // Terminal kind follows lastRun outcome and abortReason, not leftover
+      // disk aborted and not whether this slice has assistant text.
+      const stopStatus = composerIdleStopStatus(snap, turnError);
       if (!next.armedGen) next.armedGen = openReq || liveGenerationId || snap.lastGenerationId || null;
       // uuid 已空：决定权在 hub live（decideStop 对 live）。openReq/armedGen 若已 retire，
       // 盖上它们会 STOP_GEN_RETIRED，卡片停在运行中（r-6fcfec37）。
@@ -1925,10 +1960,7 @@ export function planComposerTick(
     if (uuidGone || lived || hungNotification || lastRunSettled(snap)) {
       const owned = turnSlice(snap.bubbles, gen);
       for (const b of owned.slice) flushText(b, gen);
-      const hadText = owned.slice.some((b) => b.type === 2 && !!b.text.trim() && !b.toolName && seenAssistants.has(b.id));
-      const stopStatus = turnError || snap.status === "error" ? "error"
-        : hadText ? "completed"
-        : "aborted";
+      const stopStatus = composerIdleStopStatus(snap, turnError);
       if (!next.armedGen) next.armedGen = openReq || liveGenerationId || snap.lastGenerationId || null;
       const closeGen = liveGenerationId || next.armedGen || gen;
       next.stopped = true;

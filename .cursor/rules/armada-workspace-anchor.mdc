@@ -9,7 +9,7 @@ alwaysApply: true
 
 ## 核心思想
 
-操作员看见的和卡片转不转，都按 Cursor 已经落地的函数做薄映射。权威是本机 workbench 源码和它读写的字段。禁止用自造文案闸代替 `isSimulatedMsg`、`simulatedMsgReason`、`generating`。终态种类跟 Cursor 写下的 `status`+`abortReason`；用户中止只认 `WHt`（`aborted` 且 `abortReason` 为 `user` 或 `remote_control`）。磁盘单独一个 `aborted` 壳不是用户中止。Mac 与 Windows 共用同一函数。源码与规格冲突时先改 Armada 去贴源码。全文见 `armada-cursor-reference.mdc`。
+操作员看见的和卡片转不转，都按 Cursor 已经落地的判定做薄映射。权威是本机 workbench 读写的字段和返回条件。禁止用自造文案闸代替 `isSimulatedMsg`、`simulatedMsgReason`、`generating`。终态种类跟 Cursor 写下的 `status`+`abortReason`；用户中止只认 `isUserAbortedComposer`（`aborted` 且 `abortReason` 为 `user` 或 `remote_control`）。磁盘单独一个 `aborted` 壳不是用户中止。Cursor 压缩函数名不进契约。Mac 与 Windows 共用同一函数。源码与规格冲突时先改 Armada 去贴源码。全文见 `armada-cursor-reference.mdc`。
 
 ## Layout
 

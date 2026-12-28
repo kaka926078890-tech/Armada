@@ -222,7 +222,7 @@ type UserEmitOpts = {
 const BACKGROUND_TASK_COMPLETION = 3;
 
 /**
- * Cursor `Eyo` returns false for these `SimulatedMsgReason` numbers: the bubble is a
+ * `isSimulatedUserHidden` returns false for these `SimulatedMsgReason` numbers: the bubble is a
  * visible user action (plan execution, diff-tab buttons, quick actions). Other simulated
  * reasons are not drawn as a human message. Background task completion (3) is a
  * notification chip, and the acknowledgement sentence is not the chip.
@@ -253,7 +253,7 @@ function finishedChip(title: string): string {
   return title ? `Finished ${title}` : "Finished";
 }
 
-/** Cursor `L4u`: notification text `kind: shell|subagent`. `lkl` groups only the same kind. */
+/** Notification text `kind: shell|subagent`. `foldNotificationGroups` groups only the same kind. */
 function notificationTaskKind(raw: string): "shell" | "subagent" | undefined {
   const kind = raw.match(/^\s*kind:\s*(shell|subagent)\s*$/im)?.[1]?.toLowerCase();
   return kind === "shell" || kind === "subagent" ? kind : undefined;
@@ -262,7 +262,7 @@ function notificationTaskKind(raw: string): "shell" | "subagent" | undefined {
 function isBackgroundTaskNotice(text: string, opts?: UserEmitOpts): boolean {
   if (opts?.simulated === true) return opts.simulatedReason === BACKGROUND_TASK_COMPLETION;
   const raw = opts?.raw ?? text;
-  // jsonl 协议确认句走 Csd 隐藏，不进 Finished 折叠组。折叠只跟 Rj：reason 3 或 system_notification。
+  // jsonl 协议确认句走 isSimulatedUserHidden，不进 Finished 折叠组。折叠只跟 isBackgroundTaskCompletion：reason 3 或 system_notification。
   return raw.includes("<system_notification>");
 }
 
@@ -569,7 +569,7 @@ function applyCursorGenerations(blocks: ChatBlock[]): ChatBlock[] {
     if (noticeAt >= 0) {
       const operatorBody = lastAssistantBlock(turn.slice(0, noticeAt));
       if (operatorBody) keep.add(operatorBody);
-      // `lkl` already chose which post-notice assistant stays visible. Do not
+      // `foldNotificationGroups` already chose which post-notice assistant stays visible. Do not
       // drop an earlier group's report just because a later group also kept one.
       for (let i = noticeAt + 1; i < turn.length; i++) {
         const b = turn[i];
@@ -633,7 +633,7 @@ function sameNoticeKind(a: Extract<ChatBlock, { kind: "notice" }>, b: ChatBlock)
 }
 
 /**
- * Cursor `akl`/`lkl`: consecutive background-task notifications of the same
+ * `foldNotificationGroups`: consecutive background-task notifications of the same
  * `kind: shell|subagent` collapse. Tool batches, and every subagent batch, keep
  * the last assistant markdown; shell batches without tools hide every reminder reply.
  * A later shell group does not swallow the subagent report Cursor already left visible.

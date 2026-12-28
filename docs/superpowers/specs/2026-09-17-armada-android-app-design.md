@@ -236,7 +236,7 @@ SSE 失败 / 进后台：停连接；失败则 2s→60s 退避后 GET 三件套�
 | `created` `queued` `dispatched` `binding` | 待回车 |
 | `running` | 运行中 |
 | `completed` | 已完成 |
-| `aborted` | 已完成。详情写已中止。只在 Cursor `WHt` 时出现 |
+| `aborted` | 已完成。详情写已中止。只在 `isUserAbortedComposer` 时出现 |
 | `cancelled` | 已取消 |
 | 其它 | 异常 |
 

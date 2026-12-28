@@ -322,6 +322,7 @@ describe("composer table plan", () => {
     const { events, cursor } = planComposerTick(snap({
       cid: "f5560b93-d435-4a33-8bd6-8e9f03e2690e",
       status: "aborted",
+      abortReason: "user",
       generationId: gen,
       bubbles: open,
     }), [], armed);
@@ -450,6 +451,7 @@ describe("composer table plan", () => {
     const { events, cursor } = planComposerTick(snap({
       cid: "f5560b93-d435-4a33-8bd6-8e9f03e2690e",
       status: "aborted",
+      abortReason: "user",
       generationId: gen,
       bubbles: open,
     }), [], armed);
@@ -1071,7 +1073,7 @@ describe("composer table plan", () => {
     expect(again.events.find((e) => e.hook === "stop")).toBeUndefined();
   });
 
-  test("an operator follow-up with no assistant text still aborts the open turn", () => {
+  test("an operator follow-up with no assistant text still closes the prior aborted shell", () => {
     const open = [
       bubble({ id: "u1", type: 1, text: "upload the package" }),
       bubble({ id: "tool", type: 2, toolName: "Shell", toolStatus: "completed", text: "", toolInput: { command: "echo" } }),
@@ -1092,7 +1094,7 @@ describe("composer table plan", () => {
       ],
     }), [], armed);
     const stop = events.find((e) => e.hook === "stop");
-    expect(stop?.payload).toMatchObject({ status: "aborted", generation_id: "gen-1" });
+    expect(stop?.payload).toMatchObject({ status: "completed", generation_id: "gen-1" });
     expect(events.some((e) => e.hook === "beforeSubmitPrompt" && e.payload.prompt === "second")).toBe(true);
   });
 
@@ -1237,7 +1239,7 @@ describe("composer table plan", () => {
   });
 
   // v1.1: 无 abortHold；uuid 清空且 aborted 当拍即 stop。
-  test("uuid cleared with aborted status stops on the first sample", () => {
+  test("uuid cleared with aborted shell and empty abortReason stops as completed", () => {
     const armed = planComposerTick(snap({
       cid: "cid-1",
       status: "generating",
@@ -1245,7 +1247,7 @@ describe("composer table plan", () => {
     }), [], emptyCursor()).cursor;
     const cleared = snap({ cid: "cid-1", status: "aborted", generationId: null, bubbles: [bubble({ id: "u", type: 1, text: "hi" })] });
     const hold = planComposerTick(cleared, [], armed);
-    expect(hold.events.find((e) => e.hook === "stop")?.payload.status).toBe("aborted");
+    expect(hold.events.find((e) => e.hook === "stop")?.payload.status).toBe("completed");
     expect(hold.cursor.stopped).toBe(true);
   });
 
@@ -2024,7 +2026,7 @@ describe("windows composer bind", () => {
     expect(done.events.find((e) => e.hook === "stop")?.payload.status).toBe("completed");
   });
 
-  test("a finished aborted composer with no reply still stops as aborted", () => {
+  test("a finished aborted shell with no reply and empty abortReason stops as completed", () => {
     const armed = planComposerTick(snap({
       cid: "cid-1",
       bubbles: [bubble({ id: "u", type: 1, text: "hi" })],
@@ -2032,6 +2034,23 @@ describe("windows composer bind", () => {
     const cleared = snap({
       cid: "cid-1",
       status: "aborted",
+      abortReason: "",
+      generationId: null,
+      bubbles: [bubble({ id: "u", type: 1, text: "hi" })],
+    });
+    const done = planComposerTick(cleared, [], armed);
+    expect(done.events.find((e) => e.hook === "stop")?.payload.status).toBe("completed");
+  });
+
+  test("a finished user abort with abortReason user stops as aborted", () => {
+    const armed = planComposerTick(snap({
+      cid: "cid-1",
+      bubbles: [bubble({ id: "u", type: 1, text: "hi" })],
+    }), [], emptyCursor()).cursor;
+    const cleared = snap({
+      cid: "cid-1",
+      status: "aborted",
+      abortReason: "user",
       generationId: null,
       bubbles: [bubble({ id: "u", type: 1, text: "hi" })],
     });
@@ -2079,7 +2098,7 @@ describe("windows composer bind", () => {
     });
     const done = planComposerTick(cleared, [], cursor);
     expect(done.events.find((e) => e.hook === "stop")?.payload).toMatchObject({
-      status: "aborted",
+      status: "completed",
       generation_id: "gen-live",
     });
   });

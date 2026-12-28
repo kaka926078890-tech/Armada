@@ -220,7 +220,7 @@ Body（未压缩 JSON ≤ 4KB；超限视为实现 bug，不截 `finalText` 来�
 | `completed` | `Armada 任务完成` | prompt ≤120 |
 | `error` | `Armada 任务失败` | 同上 |
 | `unknown` | `Armada 任务异常` | 同上 |
-| `aborted` | `Armada 任务已中止` | 仅 hub 按 Cursor `WHt` 收成 `aborted` 时推。磁盘 `aborted` 壳不得推这条 |
+| `aborted` | `Armada 任务已中止` | 仅 hub 按 `isUserAbortedComposer` 收成 `aborted` 时推。磁盘 `aborted` 壳不得推这条 |
 
 **禁止字段：** `finalText`、完整 prompt、Ask 选项全文、`hubSecret`、op token。
 

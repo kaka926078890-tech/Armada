@@ -629,8 +629,8 @@ enum BoardColumn: String, CaseIterable, Identifiable {
         switch status {
         case "created", "queued", "dispatched", "binding": return .waiting
         case "running": return .running
-        case "completed": return .completed
-        case "cancelled", "aborted": return .cancelled
+        case "completed", "aborted": return .completed
+        case "cancelled": return .cancelled
         default: return .error
         }
     }

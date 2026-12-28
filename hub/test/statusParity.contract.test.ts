@@ -4,7 +4,8 @@
  */
 import { describe, expect, test } from "bun:test";
 import {
-  STOP_RESEND_MAX, composerTreeBusy, composerTurnInFlight, emptyCursor, planComposerTick,
+  STOP_RESEND_MAX, composerIdleStopStatus, composerTreeBusy, composerTurnInFlight, emptyCursor,
+  isUserAbortedComposer, parseComposer, planComposerTick,
   shouldHoldStopBeforeTurnLived, unlatchForStopResend,
   type ComposerBubble, type ComposerView,
 } from "../src/composerDb";
@@ -379,5 +380,82 @@ describe("status parity contracts", () => {
       generation_id: live,
     });
     expect(cursor.stopped).toBe(true);
+  });
+
+  test("C11: disk aborted shell with empty abortReason is not a user abort", () => {
+    expect(isUserAbortedComposer({ status: "aborted", abortReason: "" })).toBe(false);
+    expect(isUserAbortedComposer({ status: "aborted" })).toBe(false);
+    expect(composerIdleStopStatus({
+      status: "aborted",
+      abortReason: "",
+      lastRun: { runId: "gen-1", status: 2 },
+    })).toBe("completed");
+    const view = parseComposer("cid-1", {
+      status: "aborted",
+      abortReason: "",
+      chatGenerationUUID: "",
+    }, []);
+    expect(view?.abortReason).toBe("");
+    expect(isUserAbortedComposer(view!)).toBe(false);
+  });
+
+  test("C11b: user abort needs abortReason user or remote_control, even when a reply exists", () => {
+    expect(isUserAbortedComposer({ status: "aborted", abortReason: "user" })).toBe(true);
+    expect(isUserAbortedComposer({ status: "aborted", abortReason: "remote_control" })).toBe(true);
+    expect(composerIdleStopStatus({ status: "aborted", abortReason: "user" })).toBe("aborted");
+    expect(composerIdleStopStatus({ status: "aborted", abortReason: "error" })).toBe("error");
+    expect(composerIdleStopStatus({
+      status: "aborted",
+      abortReason: "",
+      lastRun: { runId: "gen-1", status: 3 },
+    })).toBe("error");
+  });
+
+  test("C11c: lastRun COMPLETED notification turn with no new body stops completed, not aborted", () => {
+    const live = "f3b69656-4a63-437d-8858-0848579d52a5";
+    const inform = "<timestamp>t</timestamp>\n<system_notification>task notified</system_notification>\n<user_query>Briefly inform the user about the task result.</user_query>";
+    const hung = snap({
+      cid: "cid-1",
+      status: "aborted",
+      abortReason: "",
+      generationId: live,
+      unfinishedRunAt: 1_798_112_571_219,
+      lastRun: { runId: live, status: 2, finishedAtMs: 1_798_112_580_000 },
+      bubbles: [
+        bubble({ id: "u1", type: 1, text: "启动工程", requestId: "g-old" }),
+        bubble({ id: "a1", type: 2, text: "工程已启动。", turnDurationMs: 10 }),
+        bubble({
+          id: "u2", type: 1, text: inform, requestId: "",
+          simulated: true, simulatedReason: 3,
+        }),
+      ],
+    });
+    expect(composerTurnInFlight(hung)).toBe(false);
+    const armed = planComposerTick(snap({
+      cid: "cid-1",
+      status: "generating",
+      generationId: "g-old",
+      bubbles: hung.bubbles.slice(0, 2),
+    }), [], emptyCursor()).cursor;
+    const stopped = planComposerTick(hung, [], armed);
+    expect(stopped.events.find((e) => e.hook === "stop")?.payload.status).toBe("completed");
+  });
+
+  test("C11d: abortReason user stops aborted even after a reply", () => {
+    const armed = planComposerTick(snap({
+      cid: "cid-1",
+      bubbles: [bubble({ id: "u", type: 1, text: "hi" })],
+    }), [], emptyCursor()).cursor;
+    const stopped = planComposerTick(snap({
+      cid: "cid-1",
+      status: "aborted",
+      abortReason: "user",
+      generationId: null,
+      bubbles: [
+        bubble({ id: "u", type: 1, text: "hi" }),
+        bubble({ id: "a", type: 2, text: "partial reply" }),
+      ],
+    }), [], armed);
+    expect(stopped.events.find((e) => e.hook === "stop")?.payload.status).toBe("aborted");
   });
 });

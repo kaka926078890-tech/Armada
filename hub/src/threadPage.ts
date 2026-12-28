@@ -11,7 +11,7 @@ const BODY_HOOKS = new Set([
   "followupRejected",
 ]);
 
-/** Cursor `lkl` needs tools to decide which post-notice assistant stays visible. Detail still paints body only. */
+/** `foldNotificationGroups` needs tools to decide which post-notice assistant stays visible. Detail still paints body only. */
 const FOLD_HOOKS = new Set([
   "preToolUse",
   "afterFileEdit",
