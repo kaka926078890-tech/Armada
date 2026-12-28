@@ -13,7 +13,7 @@ alwaysApply: true
 
 | 操作员看见的 | Cursor 落地判据 | Armada 只准调用同一组输入 |
 | --- | --- | --- |
-| 后台任务完成芯片 | `oj`：HUMAN 且 `isSimulatedMsg===true` 且 `simulatedMsgReason===BACKGROUND_TASK_COMPLETION`（3）。`suppressUIDisplay` 则芯片也不画 | `isSimulatedMsg`、`simulatedMsgReason`、`simulatedMessageMetadata` |
+| 后台任务完成芯片 | `oj`：HUMAN 且 `isSimulatedMsg===true` 且 `simulatedMsgReason===BACKGROUND_TASK_COMPLETION`（3）。`suppressUIDisplay` 则芯片也不画。主线程再走 `qzl` / `Vzl`：芯片后面到下一句人话之间的复述收进芯片；多颗芯片收成 `Finished N background tasks` | `isSimulatedMsg`、`simulatedMsgReason`、`simulatedMessageMetadata` |
 | 合成用户句显不显示 | `Eyo`：`isSimulatedMsg` 为真时，只放行一组 reason；其余不画成人话 | 同一组 reason。旧事件没有该字段时才允许文案兜底，并在注释里写明不是主判据 |
 | 侧栏是否在跑 | `isComposerRunning` / `isComposerLive`：`generating`、applying、Ask、待确认计划 | `composerTurnInFlight` 的输入必须能指回这些字段 |
 

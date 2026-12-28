@@ -50,7 +50,7 @@ flowchart LR
 | --- | --- | --- |
 | R1 | 卡片运行结束跟随 Cursor | busy = `composerTurnInFlight`；灭则 stop |
 | R2 | Cursor 停了又跑，卡也跟随 | **本拍 `composerTreeBusy`** 才 `running`（含 Agents Window 操作员续聊：`aborted`+`unfinishedRunAt`+live uuid）；Cursor 自插入开轮（`oj`：reason 3，或纯通知）在非 generating 时不因残留 ura+uuid 拉回；单一 `reopenWhenDbBusy` 并武装 Cursor uuid |
-| R3 | 详情完整对照 Cursor | 主对话+思考+工具；纯 notification 折叠；协议句进时间线；subagent 可展开 |
+| R3 | 详情完整对照 Cursor | 主对话+思考+工具；纯 notification 折叠；Finished 芯片按 `qzl` / `Vzl` 收起后面的复述；协议句进时间线；subagent 可展开 |
 | R4 | 完成要通知；reopen 不重复吵 | 操作员轮次首次 completed 通知一次 |
 | R5 | 不另造状态机/文案 | 删静默文案与全部静默结卡；薄映射 |
 | R6 | 多任务独立 | 一卡一 cid |
@@ -63,7 +63,7 @@ flowchart LR
 | --- | --- |
 | Q1 执行态 | 跟随小豆子 |
 | Q2 弹窗 | 完成应通知；同轮不重复 |
-| Q3 详情 | 通知折叠；协议句进线；subagent 子线程 |
+| Q3 详情 | 通知折叠；Finished 芯片收起后面的复述；协议句进线；subagent 子线程 |
 | Q4 状态文案 | 完全跟随 Cursor |
 | Q5 多卡 | 彼此独立 |
 | Q6 通知次数 | 操作员轮次首次一次 |

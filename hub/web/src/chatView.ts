@@ -806,9 +806,9 @@ export type ProcessSegment = {
 
 export type ChatSegment = ChatBlock | ProcessSegment;
 
-/** 详情「复制正文」：只拼助手回复，不含思考/工具/用户句。 */
+/** 详情「复制正文」：只拼助手回复，不含思考/工具/用户句。跟主线程同一套 Finished 折叠。 */
 export function assistantBodyText(blocks: ChatBlock[]): string {
-  return blocks.filter((b) => b.kind === "assistant").map((b) => b.text).join("\n\n").trim();
+  return segmentChat(blocks).filter((s) => s.kind === "assistant").map((s) => s.text).join("\n\n").trim();
 }
 
 /** Snap / App 终态正文：最后一折助手，不按 prompt 对齐。 */
@@ -935,9 +935,119 @@ export function assistantBodyForPrompt(blocks: ChatBlock[], prompt: string): str
   return assistantBodyText(blocks);
 }
 
+function isVisibleTaskNotice(block: ChatBlock | undefined): block is Extract<ChatBlock, { kind: "notice" }> {
+  return !!block && block.kind === "notice" && block.task === true && !!block.text.trim();
+}
+
+function isTranscriptBreak(block: ChatBlock | undefined): boolean {
+  return !!block && (block.kind === "user" || block.kind === "ask");
+}
+
+/** Cursor `HDo`: tool-call rows keep the last assistant body after a Finished chip. */
+function isToolCallRow(block: ChatBlock): boolean {
+  return block.kind === "tool" || block.kind === "file" || block.kind === "subagent";
+}
+
+function lastAssistantIndex(rows: ChatBlock[]): number {
+  for (let i = rows.length - 1; i >= 0; i--) {
+    if (rows[i]?.kind === "assistant") return i;
+  }
+  return -1;
+}
+
+/** Cursor `zDo`: several Finished chips become `Finished N background tasks`. */
+function groupedFinishedChip(notices: Extract<ChatBlock, { kind: "notice" }>[]): Extract<ChatBlock, { kind: "notice" }> {
+  const first = notices[0]!;
+  if (notices.length === 1) return first;
+  return { kind: "notice", text: `Finished ${notices.length} background tasks`, seq: first.seq, task: true };
+}
+
+/** Cursor `Uzl`: consecutive same-kind Finished chips merge; rows between them stay in the fold. */
+function mergeConsecutiveTaskNotices(rows: ChatBlock[]): ChatBlock[] {
+  const out: ChatBlock[] = [];
+  let r = 0;
+  while (r < rows.length) {
+    const row = rows[r];
+    if (!row) {
+      r += 1;
+      continue;
+    }
+    if (!isVisibleTaskNotice(row)) {
+      out.push(row);
+      r += 1;
+      continue;
+    }
+    let s = r + 1;
+    while (s < rows.length && isVisibleTaskNotice(rows[s])) s += 1;
+    out.push(groupedFinishedChip(rows.slice(r, s).filter(isVisibleTaskNotice)));
+    r = s;
+  }
+  return out;
+}
+
+/**
+ * Cursor `Vzl`: from a Finished chip, walk until the next human / Ask.
+ * Rows in that span fold into the chip. If the span has a tool call, the last
+ * assistant body stays on the main thread (`Z_n`).
+ */
+function foldOneBackgroundTaskGroup(rows: ChatBlock[], start: number): {
+  header: ChatBlock;
+  visibleRows: ChatBlock[];
+  nextIndex: number;
+} {
+  let sawTool = false;
+  let f = start;
+  while (f < rows.length && (f === start || isVisibleTaskNotice(rows[f]))) {
+    let m = f + 1;
+    while (m < rows.length && !isTranscriptBreak(rows[m]) && !isVisibleTaskNotice(rows[m])) m += 1;
+    const between = rows.slice(f + 1, m);
+    const hitTool = between.some(isToolCallRow);
+    f = m;
+    if (hitTool) sawTool = true;
+    if (hitTool && !isVisibleTaskNotice(rows[f])) break;
+  }
+  const consumed = rows.slice(start, f);
+  let cut = consumed.length;
+  if (sawTool) {
+    const last = lastAssistantIndex(consumed);
+    if (last !== -1) cut = last;
+  }
+  const folded = consumed.slice(0, cut);
+  const notices = mergeConsecutiveTaskNotices(folded).filter(isVisibleTaskNotice);
+  return {
+    header: groupedFinishedChip(notices.length ? notices : folded.filter(isVisibleTaskNotice)),
+    visibleRows: consumed.slice(cut),
+    nextIndex: f,
+  };
+}
+
+/** Cursor `qzl`: Finished chips absorb the notification-turn replies the main thread does not draw. */
+function foldBackgroundTaskGroups(blocks: ChatBlock[]): ChatBlock[] {
+  const rows = blocks.filter((b) => b.kind !== "turn_end");
+  const out: ChatBlock[] = [];
+  let o = 0;
+  while (o < rows.length) {
+    const row = rows[o];
+    if (!row) {
+      o += 1;
+      continue;
+    }
+    if (!isVisibleTaskNotice(row)) {
+      out.push(row);
+      o += 1;
+      continue;
+    }
+    const grouped = foldOneBackgroundTaskGroup(rows, o);
+    out.push(grouped.header);
+    out.push(...grouped.visibleRows);
+    o = grouped.nextIndex;
+  }
+  return out;
+}
+
 /** 有正文后把该轮思考/工具收成一段；尚未出正文时同样折叠（Cursor 生成中也不平铺工具墙）。 */
 export function segmentChat(blocks: ChatBlock[]): ChatSegment[] {
-  const turns = splitChatTurns(blocks);
+  const turns = splitChatTurns(foldBackgroundTaskGroups(blocks));
   const out: ChatSegment[] = [];
   for (const turn of turns) {
     const buf: ChatBlock[] = [];

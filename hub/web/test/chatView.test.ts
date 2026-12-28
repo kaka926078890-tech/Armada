@@ -548,7 +548,7 @@ describe("eventsToChat", () => {
     expect(blocks.filter((b) => b.kind === "assistant")).toHaveLength(2);
   });
 
-  test("Cursor scope-done acknowledgement is omitted; the status reply stays (r-4510dd36 seq 3685)", () => {
+  test("Cursor scope-done acknowledgement is omitted; a tool-less status reply folds into Finished (r-4510dd36 seq 3685)", () => {
     const protocol = "Briefly inform the user about the task result and perform any follow-up actions (if needed). If there's no follow-ups needed, don't explicitly say that.";
     const blocks = eventsToChat([
       ev({ seq: 3677, source: "transcript", payload: JSON.stringify({
@@ -568,7 +568,12 @@ describe("eventsToChat", () => {
     expect(blocks.filter((b) => b.kind === "user")).toEqual([
       { kind: "user", text: "怎么还有团队的事？", seq: 3677 },
     ]);
-    expect(assistantBodyText(blocks)).toContain("47 过、1 失败");
+    expect(blocks.some((b) => b.kind === "assistant" && b.text.includes("47 过、1 失败"))).toBe(true);
+    // Cursor `Vzl`: 芯片后没有工具时，通知轮正文收进 Finished，主线程只留操作员那一轮的答复。
+    expect(segmentChat(blocks).filter((s) => s.kind === "assistant").map((s) => s.kind === "assistant" ? s.text : "")).toEqual([
+      "FinDesk 没有团队产品面。",
+    ]);
+    expect(assistantBodyText(blocks)).toBe("FinDesk 没有团队产品面。");
   });
 
   test("Cursor plan-mode protocol user_query stays in the timeline (r-0f0eadc6 seq 2358)", () => {
@@ -913,9 +918,10 @@ describe("Cursor generation rendering", () => {
     const segs = segmentChat(blocks);
     expect(segs.some((s) => s.kind === "process")).toBe(false);
     expect(segs.filter((s) => s.kind === "notice").map((s) => s.kind === "notice" ? s.text : "")).toEqual(["Finished"]);
+    expect(segs.some((s) => s.kind === "assistant" && s.text.includes("测试已经通过"))).toBe(false);
   });
 
-  test("background-task completion matches Cursor: Finished chip, no thought fold, assistant stays", () => {
+  test("background-task completion matches Cursor: Finished chip, no thought fold, last assistant stays after tools", () => {
     const prompt = [
       "<timestamp>Thursday, Dec 24, 2026, 2:40 AM (UTC+8)</timestamp>",
       "<system_notification>",
@@ -962,13 +968,77 @@ describe("Cursor generation rendering", () => {
       "Finished Check empty excerpts and reextract samples",
     ]);
     const segs = segmentChat(blocks);
-    expect(segs.map((s) => s.kind)).toEqual(["user", "assistant", "notice", "tool", "assistant"]);
+    // Cursor `Vzl`: 芯片后有工具时，最后一条助手正文仍留在主线程；工具收进 Finished 芯片。
+    expect(segs.map((s) => s.kind)).toEqual(["user", "assistant", "notice", "assistant"]);
     expect(segs.some((s) => s.kind === "process")).toBe(false);
     expect(segs.some((s) => s.kind === "assistant" && s.text === reply)).toBe(true);
     const phone = phoneChatItems(events);
-    expect(phone.map((item) => item.kind)).toEqual(["user", "assistant", "notice", "process", "assistant"]);
+    expect(phone.map((item) => item.kind)).toEqual(["user", "assistant", "notice", "assistant"]);
     expect(phone.some((item) => item.kind === "notice" && item.text === "Finished Check empty excerpts and reextract samples")).toBe(true);
     expect(phone.some((item) => item.kind === "process" && item.label.startsWith("思考过程"))).toBe(false);
+  });
+
+  test("consecutive background-task completions fold restated assistant replies like Cursor qzl", () => {
+    const first = "安装包已打好。版本保持 **0.1.13**。路径和校验值已经写在这一段，这一句故意写得比后面的后台任务复述更长。";
+    const restated = [
+      "刚才关掉的 Unicom-Dev 开发进程已经退出，退出码是 1。这是打包前主动停掉的，避免文件被占用。",
+      "安装包已经打好，版本仍是 **0.1.13**。",
+      "这是同一条 Unicom-Dev 进程退出通知。打包前已经主动停掉该进程，安装包不受影响。",
+    ];
+    const notice = (seq: number, title: string) => ev({
+      seq, source: "db", hook_event_name: "beforeSubmitPrompt", payload: JSON.stringify({
+        prompt: [
+          "<system_notification>",
+          "The following task has finished. If you were already aware, ignore this notification and do not restate prior responses.",
+          "<task>",
+          `title: ${title}`,
+          "</task>",
+          "</system_notification>",
+          "<user_query>Briefly inform the user about the task result and perform any follow-up actions (if needed).</user_query>",
+        ].join("\n"),
+        simulated: true,
+        simulated_reason: 3,
+        simulated_title: title,
+      }),
+    });
+    const events = [
+      ev({ seq: 1, source: "db", hook_event_name: "beforeSubmitPrompt", payload: JSON.stringify({ prompt: "forcebuild一个安装包吧" }) }),
+      ev({ seq: 2, source: "db", hook_event_name: "afterAgentResponse", payload: JSON.stringify({ text: first }) }),
+      notice(3, "Force-build Unicom after extract integrity fix"),
+      ev({ seq: 4, source: "db", hook_event_name: "afterAgentThought", payload: JSON.stringify({ text: "The user wants a brief update about the force-build task." }) }),
+      ev({ seq: 5, source: "db", hook_event_name: "afterAgentResponse", payload: JSON.stringify({ text: restated[0] }) }),
+      notice(6, "Force-build Unicom Windows installer 0.1.13"),
+      ev({ seq: 7, source: "db", hook_event_name: "afterAgentThought", payload: JSON.stringify({ text: "The installer task finished; restate the package path." }) }),
+      ev({ seq: 8, source: "db", hook_event_name: "afterAgentResponse", payload: JSON.stringify({ text: restated[1] }) }),
+      notice(9, "Force-build Unicom after extract integrity fix"),
+      ev({ seq: 10, source: "db", hook_event_name: "afterAgentThought", payload: JSON.stringify({ text: "This is the same Unicom-Dev exit notification." }) }),
+      ev({ seq: 11, source: "db", hook_event_name: "afterAgentResponse", payload: JSON.stringify({ text: restated[2] }) }),
+      ev({ seq: 12, source: "db", hook_event_name: "beforeSubmitPrompt", payload: JSON.stringify({ prompt: "上传的地址呢？" }) }),
+      ev({ seq: 13, source: "db", hook_event_name: "afterAgentResponse", payload: JSON.stringify({ text: "安装包已上传，服务器上的 upload.sh 也已执行完成。" }) }),
+    ];
+    const blocks = eventsToChat(events);
+    const segs = segmentChat(blocks);
+    expect(segs.filter((s) => s.kind === "assistant").map((s) => s.kind === "assistant" ? s.text : "")).toEqual([
+      first,
+      "安装包已上传，服务器上的 upload.sh 也已执行完成。",
+    ]);
+    expect(segs.filter((s) => s.kind === "notice").map((s) => s.kind === "notice" ? s.text : "")).toEqual([
+      "Finished 3 background tasks",
+    ]);
+    const phone = phoneChatItems(events);
+    expect(phone.map((item) => item.kind)).toEqual(["user", "assistant", "notice", "user", "assistant"]);
+    expect(phone.filter((item) => item.kind === "assistant").map((item) => item.kind === "assistant" ? item.text : "")).toEqual([
+      first,
+      "安装包已上传，服务器上的 upload.sh 也已执行完成。",
+    ]);
+    expect(operatorChatTurns(events)).toEqual([
+      { role: "user", text: "forcebuild一个安装包吧" },
+      { role: "assistant", text: first },
+      { role: "user", text: "上传的地址呢？" },
+      { role: "assistant", text: "安装包已上传，服务器上的 upload.sh 也已执行完成。" },
+    ]);
+    expect(assistantBodyForPrompt(blocks, "forcebuild一个安装包吧")).toBe(first);
+    expect(lastTurnAssistantBody(blocks)).toBe("安装包已上传，服务器上的 upload.sh 也已执行完成。");
   });
 
   test("suppressUIDisplay hides the Finished chip and still drops the acknowledgement sentence", () => {
@@ -986,6 +1056,7 @@ describe("Cursor generation rendering", () => {
     expect(blocks.some((b) => b.kind === "notice" && b.text.trim())).toBe(false);
     expect(blocks.some((b) => b.kind === "user" && b.text.includes("Briefly inform"))).toBe(false);
     expect(blocks.some((b) => b.kind === "assistant" && b.text.includes("后台任务已经结束"))).toBe(true);
+    expect(segmentChat(blocks).some((s) => s.kind === "assistant" && s.text.includes("后台任务已经结束"))).toBe(true);
   });
 });
 
