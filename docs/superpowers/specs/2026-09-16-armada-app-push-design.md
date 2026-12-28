@@ -173,7 +173,8 @@ DELETE /mobile/push-token
 | --- | --- |
 | seed 快照已 completed | 不推 |
 | running → completed/error/unknown/aborted | 各推一次；同状态再 snap 不推 |
-| completed → running → completed | 再推一次 |
+| 新操作员续聊后再 completed | 再推一次 |
+| 同一操作员轮次 reopen 后再 completed | 不二推 |
 | seed 之后新 id 已是 completed | 推 |
 | running → cancelled | **不推** |
 | pendingAsk 出现 | `kind=ask` 一次；同一 `request_id` 不推 |
@@ -219,7 +220,7 @@ Body（未压缩 JSON ≤ 4KB；超限视为实现 bug，不截 `finalText` 来�
 | `completed` | `Armada 任务完成` | prompt ≤120 |
 | `error` | `Armada 任务失败` | 同上 |
 | `unknown` | `Armada 任务异常` | 同上 |
-| `aborted` | `Armada 任务已中止` | 同上 |
+| `aborted` | `Armada 任务已中止` | 仅 hub 按 Cursor `WHt` 收成 `aborted` 时推。磁盘 `aborted` 壳不得推这条 |
 
 **禁止字段：** `finalText`、完整 prompt、Ask 选项全文、`hubSecret`、op token。
 

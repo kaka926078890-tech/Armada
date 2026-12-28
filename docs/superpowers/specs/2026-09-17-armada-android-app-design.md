@@ -236,7 +236,8 @@ SSE 失败 / 进后台：停连接；失败则 2s→60s 退避后 GET 三件套�
 | `created` `queued` `dispatched` `binding` | 待回车 |
 | `running` | 运行中 |
 | `completed` | 已完成 |
-| `cancelled` `aborted` | 已取消 |
+| `aborted` | 已完成。详情写已中止。只在 Cursor `WHt` 时出现 |
+| `cancelled` | 已取消 |
 | 其它 | 异常 |
 
 未读：有 `pendingAsk`，或终态 ∈ {completed, error, unknown, aborted}，且未见过或 `updatedAt > readAt`。打开详情即已读。
