@@ -1994,4 +1994,71 @@ describe("event ingest", () => {
     expect(((await (await api(`/api/runs/${runId}`)).json()) as any).status).toBe("running");
     ws.close();
   });
+
+  test("r-fcfa0548 lost steer is failed when a later user sentence lands", async () => {
+    // Real shape: Mac Intel work card. Live steer ACK became steered, Cursor never
+    // wrote the user sentence, then a later operator line was consumed. The lost
+    // sentence stayed steered, so the completed detail kept painting it at the end.
+    const { ws, api, runId } = await startBoundRun();
+    ws.send(JSON.stringify({
+      type: "heartbeat", openWorkspaces: ["/ws/a"], queueMessageDefaultBehavior: "steer",
+    }));
+    await new Promise((r) => setTimeout(r, 40));
+    const lost = "停一下。我觉得你现在的实现特别有问题。";
+    const later = "现在的实现卡顿特别久，特别不流畅。按个键，然后等一会，然后我就看到Findesk Standard应用启动，然后有关掉，这样反复处理特别多遍。延迟也久，压根达不到别人的dive的效果。";
+    const first = await api(`/api/runs/${runId}/followup`, { method: "POST", body: JSON.stringify({ prompt: lost }) });
+    expect(first.status).toBe(201);
+    ws.send(JSON.stringify({ type: "run.ack", runId, status: "accepted" }));
+    await new Promise((r) => setTimeout(r, 60));
+    expect(((await (await api(`/api/runs/${runId}`)).json()) as any).outbound[0]).toMatchObject({
+      prompt: lost, state: "steered",
+    });
+    const second = await api(`/api/runs/${runId}/followup`, { method: "POST", body: JSON.stringify({ prompt: later }) });
+    expect(second.status).toBe(201);
+    ws.send(JSON.stringify({ type: "run.ack", runId, status: "accepted" }));
+    await new Promise((r) => setTimeout(r, 60));
+    ws.send(JSON.stringify(ev(runId, 3, "beforeSubmitPrompt", {
+      prompt: later, conversation_id: "cid-1", generation_id: "g-later",
+    })));
+    await new Promise((r) => setTimeout(r, 80));
+    const live = (await (await api(`/api/runs/${runId}`)).json()) as any;
+    expect(live.outbound.find((o: any) => o.prompt === later)).toBeUndefined();
+    expect(live.outbound.find((o: any) => o.prompt === lost)).toBeUndefined();
+    const rows = hub!.db.query("SELECT prompt, state FROM run_outbound WHERE run_id=?1 ORDER BY created_at").all(runId) as { prompt: string; state: string }[];
+    expect(rows).toEqual([
+      { prompt: lost, state: "failed" },
+      { prompt: later, state: "consumed" },
+    ]);
+    ws.send(JSON.stringify(ev(runId, 4, "stop", {
+      status: "completed", conversation_id: "cid-1", generation_id: "g-later",
+    })));
+    await new Promise((r) => setTimeout(r, 80));
+    const done = (await (await api(`/api/runs/${runId}`)).json()) as any;
+    expect(done.status).toBe("completed");
+    expect(done.outbound).toEqual([]);
+    expect(done.alert_prompt).toBe(later);
+    ws.close();
+  });
+
+  test("r-fcfa0548 leftover steered is failed when the run completes", async () => {
+    const { ws, api, runId } = await startBoundRun();
+    ws.send(JSON.stringify({
+      type: "heartbeat", openWorkspaces: ["/ws/a"], queueMessageDefaultBehavior: "steer",
+    }));
+    await new Promise((r) => setTimeout(r, 40));
+    const lost = "停一下。我觉得你现在的实现特别有问题。";
+    await api(`/api/runs/${runId}/followup`, { method: "POST", body: JSON.stringify({ prompt: lost }) });
+    ws.send(JSON.stringify({ type: "run.ack", runId, status: "accepted" }));
+    await new Promise((r) => setTimeout(r, 60));
+    ws.send(JSON.stringify(ev(runId, 3, "stop", {
+      status: "completed", conversation_id: "cid-1", generation_id: "g-live",
+    })));
+    await new Promise((r) => setTimeout(r, 80));
+    const done = (await (await api(`/api/runs/${runId}`)).json()) as any;
+    expect(done.status).toBe("completed");
+    expect(done.outbound).toEqual([]);
+    const row = hub!.db.query("SELECT state FROM run_outbound WHERE run_id=?1").get(runId) as { state: string };
+    expect(row.state).toBe("failed");
+    ws.close();
+  });
 });

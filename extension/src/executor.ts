@@ -152,7 +152,7 @@ export interface ExecutorDeps {
    */
   waitForFollowupStart?: (
     runId: string,
-    opts?: { shouldAbort?: () => boolean; conversationId?: string; workspaceRoot?: string; prompt?: string },
+    opts?: { shouldAbort?: () => boolean; conversationId?: string; workspaceRoot?: string; prompt?: string; expectedMode?: string | null },
   ) => Promise<{ ok: boolean; reason?: string }>;
   /** 续聊开始前清掉上一轮的 started 标记，避免把旧 beforeSubmitPrompt 当成这一轮已发出。 */
   resetFollowupStart?: (runId: string) => void;
@@ -672,7 +672,7 @@ export class Executor {
   private async confirmFollowupStart(
     runId: string,
     shouldAbort: (() => boolean) | undefined,
-    msg: { conversationId: string; workspaceRoot: string; prompt: string },
+    msg: { conversationId: string; workspaceRoot: string; prompt: string; expected_mode?: string | null },
   ): Promise<{ ok: boolean; reason?: string }> {
     if (!this.deps.waitForFollowupStart) return { ok: true };
     return this.deps.waitForFollowupStart(runId, {
@@ -680,6 +680,7 @@ export class Executor {
       conversationId: msg.conversationId,
       workspaceRoot: msg.workspaceRoot,
       prompt: msg.prompt,
+      expectedMode: msg.expected_mode,
     });
   }
 
@@ -732,6 +733,7 @@ export class Executor {
     workspaceRoot: string;
     attachments?: { id?: string; sha256?: string; mime?: string }[];
     live?: boolean;
+    expected_mode?: string | null;
     model?: string;
     modelParams?: { id: string; value: string }[];
   }): Promise<void> {

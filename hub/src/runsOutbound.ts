@@ -156,6 +156,41 @@ export class OutboundStore {
     this.db.query("UPDATE runs SET deferred_stop=NULL WHERE id=?1").run(runId);
   }
 
+  /**
+   * 后面一句操作员话已经落地时，更早却从未出现的 steer/queue 视为丢失。
+   * r-fcfa0548：steer ACK 成 steered，Cursor 没有这句，后一句进了 transcript，详情一直挂着假用户气泡。
+   */
+  failSuperseded(runId: string, claimedId: string, promptNorm: string, eventTs: number): void {
+    const rows = this.db.query(
+      `SELECT id, prompt, attachments, created_at FROM run_outbound
+       WHERE run_id=?1 AND state IN ('injecting','queued','steered') ORDER BY id ASC`,
+    ).all(runId) as { id: string; prompt: string; attachments: string; created_at: number }[];
+    for (const row of rows) {
+      if (row.id === claimedId) continue;
+      if (row.created_at > eventTs) continue;
+      const stored = stripImageMarkers(row.prompt);
+      if (promptNorm && stored === promptNorm) continue;
+      this.setState(row.id, "failed");
+    }
+  }
+
+  /** 卡片已经 completed 时，从未落地的 steer 不能再当乐观用户句。queued 仍留给稍后认领。 */
+  failUnclaimedSteered(runId: string): void {
+    const rows = this.db.query(
+      `SELECT id FROM run_outbound WHERE run_id=?1 AND state='steered'`,
+    ).all(runId) as { id: string }[];
+    for (const r of rows) this.setState(r.id, "failed");
+  }
+
+  /** 终态卡片上残留的 steered：hub 重启后详情不能再画那句假用户话。 */
+  failTerminalSteered(): void {
+    const rows = this.db.query(
+      `SELECT o.id FROM run_outbound o JOIN runs r ON r.id=o.run_id
+       WHERE o.state='steered' AND r.status IN ('completed','cancelled','aborted','error','unknown')`,
+    ).all() as { id: string }[];
+    for (const r of rows) this.setState(r.id, "failed");
+  }
+
   /** 用户句出现在 transcript 里时，找对应的已注入出站行。只读，不改状态。 */
   findClaimable(runId: string, promptNorm: string, eventTs: number): OutboundClaimRow | undefined {
     const rows = this.db.query(

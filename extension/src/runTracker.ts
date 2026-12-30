@@ -24,7 +24,7 @@ export class RunTracker {
   readonly cancelledRuns = new Set<string>();
   readonly childConversations = new Map<string, string>();
   readonly sizeWatches = new Map<string, () => void>();
-  readonly followupStarted = new Set<string>();
+  readonly followupStarted = new Map<string, string>();
   readonly askLastByRun = new Map<string, string>();
   readonly askRecent = new Map<string, { requestId: string; key: string }>();
   readonly askPlanTextByRun = new Map<string, string>();
@@ -89,8 +89,13 @@ export class RunTracker {
   }
 
   // ── followup start ─────────────────────────────────────────────────────
-  markFollowupStarted(runId: string): void { this.followupStarted.add(runId); }
+  markFollowupStarted(runId: string, prompt?: string | null): void {
+    this.followupStarted.set(runId, typeof prompt === "string" ? prompt : "");
+  }
   hasFollowupStarted(runId: string): boolean { return this.followupStarted.has(runId); }
+  followupStartedPrompt(runId: string): string | null {
+    return this.followupStarted.has(runId) ? (this.followupStarted.get(runId) ?? "") : null;
+  }
   resetFollowupStart(runId: string): void { this.followupStarted.delete(runId); }
 
   // ── ask ────────────────────────────────────────────────────────────────

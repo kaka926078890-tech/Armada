@@ -466,7 +466,12 @@ export function activate(context: vscode.ExtensionContext): void {
       return { runId: run.id, liveGenerationId: run.live_generation_id ?? null };
     },
     onEvent: (runId, ev) => {
-      if (ev.hook === "beforeSubmitPrompt") runs.markFollowupStarted(runId);
+      if (ev.hook === "beforeSubmitPrompt") {
+        const prompt = typeof (ev.payload as { prompt?: unknown } | undefined)?.prompt === "string"
+          ? (ev.payload as { prompt: string }).prompt
+          : "";
+        runs.markFollowupStarted(runId, prompt);
+      }
       // Composer rows do not pass the hook spool. Without this, the stamp stays
       // on the hub gen from run.followup after that gen is retired, and a later
       // stop is STOP_GEN_RETIRED (r-37a32bff).
@@ -793,6 +798,9 @@ export function activate(context: vscode.ExtensionContext): void {
       const roots = [opts?.workspaceRoot, ...workspaces()].filter((x): x is string => !!x);
       const cid = opts?.conversationId;
       const want = opts?.prompt ? normalizePrompt(opts.prompt) : "";
+      const expectedMode = opts?.expectedMode === "queue" || opts?.expectedMode === "steer" || opts?.expectedMode === "unknown"
+        ? opts.expectedMode
+        : null;
       let originSize: number | null = null;
       const initialPath = cid ? findTranscriptForConversation(homedir(), roots, cid) : null;
       if (initialPath) {
@@ -813,24 +821,24 @@ export function activate(context: vscode.ExtensionContext): void {
           shouldAbort: opts?.shouldAbort,
           hasStarted: () => {
             const hookStarted = runs.hasFollowupStarted(runId);
+            const hookPrompt = runs.followupStartedPrompt(runId);
             const inFlight = composerInFlight();
-            if (!cid) return followupTurnStarted({ hookStarted, want, composerInFlight: inFlight });
+            const evidence = { hookStarted, hookPrompt, want, composerInFlight: inFlight, expectedMode };
+            if (!cid) return followupTurnStarted(evidence);
             const path = findTranscriptForConversation(homedir(), roots, cid);
-            if (!path) return followupTurnStarted({ hookStarted, want, composerInFlight: inFlight });
+            if (!path) return followupTurnStarted(evidence);
             try {
               const size = statSync(path).size;
               const turns = extractUserTurns(readFileSync(path, "utf8"));
               const last = turns[turns.length - 1];
               return followupTurnStarted({
-                hookStarted,
+                ...evidence,
                 lastPrompt: last?.prompt,
                 size,
                 originSize,
-                want,
-                composerInFlight: inFlight,
               });
             } catch {
-              return followupTurnStarted({ hookStarted, want, composerInFlight: inFlight });
+              return followupTurnStarted(evidence);
             }
           },
         });
@@ -911,7 +919,10 @@ export function activate(context: vscode.ExtensionContext): void {
       const runId = (match && "run" in match ? match.run.runId : undefined)
         ?? runs.runIdForHook(cid);
       if (runId && ev.hook === "beforeSubmitPrompt") {
-        runs.markFollowupStarted(runId);
+        const prompt = typeof (ev.raw as { prompt?: unknown } | undefined)?.prompt === "string"
+          ? (ev.raw as { prompt: string }).prompt
+          : "";
+        runs.markFollowupStarted(runId, prompt);
         const gen = typeof (ev.raw as any)?.generation_id === "string" ? (ev.raw as any).generation_id : "";
         if (gen) cancelWatcher.noteBsp(runId, gen);
       }

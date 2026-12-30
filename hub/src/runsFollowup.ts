@@ -350,6 +350,7 @@ export class FollowupCoordinator {
       conversationId: run.conversation_id,
       workspaceRoot: run.workspace_root,
       prompt,
+      expected_mode: queueModeOf(this.registry.getMachine(run.machine_id)?.queue_message_default_behavior),
       ...(live ? { live: true } : {}),
       ...(attachments?.length ? { attachments } : {}),
       ...(generationId ? { generation_id: generationId } : {}),

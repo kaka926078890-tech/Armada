@@ -9,6 +9,8 @@ export const FOLLOWUP_START_TIMEOUT_MS = 20_000;
 export type FollowupStartEvidence = {
   /** 本轮续聊开始之后才记下的 hook（beforeSubmitPrompt 等）。上一轮遗留的不算。 */
   hookStarted?: boolean;
+  /** 本轮 reset 之后那条 beforeSubmitPrompt 的提示词。必须和 want 对上。 */
+  hookPrompt?: string | null;
   /** 当前 transcript 最后一句用户提示词。 */
   lastPrompt?: string | null;
   /** 当前 transcript 字节数。找不到文件时不要当成 0 去和旧文件比大小。 */
@@ -19,6 +21,8 @@ export type FollowupStartEvidence = {
   want?: string | null;
   /** Cursor 仍把这个 composer 当成在途：generating、生成号还在、或队列没空。 */
   composerInFlight?: boolean;
+  /** queue 才允许用在途当「已进队列」。steer 必须看到这一句自己落地。 */
+  expectedMode?: "queue" | "steer" | "unknown" | null;
 };
 
 /**
@@ -31,10 +35,14 @@ export function followupTurnStarted(ev: FollowupStartEvidence): boolean {
   const grew = ev.originSize != null && ev.size != null && ev.size > ev.originSize;
   // 同文重试时，上一轮的最后一句也会和 want 相同，必须再看到文件变大。
   if (want && last && last === want && grew) return true;
-  // hookStarted 必须是本轮 reset 之后才记下的 beforeSubmitPrompt。
-  if (ev.hookStarted) return true;
-  // 崩溃重启后的生成号由 Cursor 自己清。库里还在途就不判成没提交。
-  if (ev.composerInFlight) return true;
+  // hookStarted 必须是本轮 reset 之后、且正文就是这一句的 beforeSubmitPrompt。
+  if (ev.hookStarted) {
+    const hooked = ev.hookPrompt ? normalizePrompt(ev.hookPrompt) : "";
+    if (!want || (hooked && hooked === want)) return true;
+  }
+  // 上一轮还在 generating 只说明 composer 忙，不能证明这一句 steer 已经发出去。
+  // queue 进托盘时往往还没有新用户句，才允许用在途当已提交。
+  if (ev.composerInFlight && (!want || ev.expectedMode === "queue")) return true;
   if (want) return false;
   // 没有文字（只有附件）时，才用「文件变大且已有用户句」兜底。
   return grew && !!last;

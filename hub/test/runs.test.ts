@@ -1567,6 +1567,8 @@ describe("running followup outbound", () => {
     await new Promise((x) => setTimeout(x, 50));
     const after = (await (await api(`/api/runs/${run.id}`)).json()) as any;
     expect(after.status).toBe("completed");
+    expect(after.outbound).toEqual([]);
+    expect((hub!.db.query("SELECT state FROM run_outbound WHERE run_id=?1").get(run.id) as { state: string }).state).toBe("failed");
     ws.close();
   });
 

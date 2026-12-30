@@ -103,6 +103,7 @@ export class RunService {
       noteAlertPrompt: (runId, raw) => this.noteAlertPrompt(runId, raw),
     }, this.blobs);
     registry.onMachineOffline = (id) => this.onMachineOffline(id);
+    this.outbound.failTerminalSteered();
   }
 
   setComposerInFlightProbe(probe: ((machineId: string, cid: string) => boolean | null) | null): void {
@@ -250,6 +251,7 @@ export class RunService {
       }
     }
     this.outbound.setState(hit.id, "consumed");
+    this.outbound.failSuperseded(runId, hit.id, promptNorm, eventTs);
     if (queueTurn || hit.state === "steered") this.outbound.clearDeferredStop(runId);
   }
 
@@ -1028,6 +1030,7 @@ export class RunService {
     if (s === "completed" || s === "success") {
       // 操作员已点取消、Cursor 随后 idle：按取消记，不记 completed。
       this.setStatus(runId, wasCancel ? "cancelled" : "completed", { end_reason: wasCancel ? "cancelled" : "completed" }, "extension");
+      if (!wasCancel) this.outbound.failUnclaimedSteered(runId);
     }
     else if (s === "aborted") {
       this.setStatus(runId, wasCancel ? "cancelled" : "aborted", { end_reason: wasCancel ? "cancelled" : "aborted" }, "extension");

@@ -252,7 +252,7 @@ queued 在 drain 后 120s 仍未认领（含人手删 Cursor 队列）
 | --- | --- |
 | `eventsToChat` | 现网 jsonl/hooks；running 续发 **不** `recordFollowupPrompt`（queue 与 steer 都不写） |
 | outbound `queued` | 托盘，**不**进用户气泡 |
-| outbound `steered` | 当前轮乐观用户句；jsonl 同文到达后只留 transcript |
+| outbound `steered` | 当前轮乐观用户句；jsonl 同文到达后只留 transcript。后一句已落地或卡片 completed 仍未同文 → `failed`，详情不再画这句 |
 | DOM 纠偏 | **v1 不做** |
 
 **降级：**
@@ -382,3 +382,4 @@ turn_ended(G1) + queued → ignore QUEUE_DRAIN
 | 2026-09-20 | Windows 续聊注入记过（`r-922b4664` / cid `4f64e60e`）。同页双框仍 blocked。 |
 | 2026-09-21 | BG_DRAIN 闩只计本轮 child。120s 超时即使孤儿 jsonl 未 `turn_ended` 也重放；`replayDeferred` 防止二次 BG_DRAIN。不新开 decideStop 码（`r-b770619c`）。 |
 | 2026-09-24 | 未落成用户句的 `steered` 与 `queued` 一样挡住上一轮 completed。认领后清 deferred；120s 仍未认领则失败并重放。不新开 decideStop 码。 |
+| 2026-12-30 | steer 开轮只认这一句自己的 BSP / transcript 用户句；上一轮 `composerInFlight` 不能当 steer 已发出。后一句认领或 completed 时，未落地的 `steered` → `failed`（`r-fcfa0548`）。queue 仍可用在途当已进队列。 |

@@ -80,15 +80,16 @@ describe("followupTurnStarted", () => {
     })).toBe(true);
   });
 
-  test("Cursor still holding the composer counts as started", () => {
+  test("Cursor still holding the previous turn is not proof this steer started", () => {
     expect(followupTurnStarted({
       hookStarted: false,
       lastPrompt: "上一轮",
       size: 406,
       originSize: 406,
-      want: "刚才Windows派发任务失败了",
+      want: "停一下。我觉得你现在的实现特别有问题。",
       composerInFlight: true,
-    })).toBe(true);
+      expectedMode: "steer",
+    })).toBe(false);
     expect(followupTurnStarted({
       hookStarted: false,
       lastPrompt: "上一轮",
@@ -99,14 +100,35 @@ describe("followupTurnStarted", () => {
     })).toBe(false);
   });
 
-  test("a hook recorded after reset counts even if the transcript has not flushed", () => {
+  test("queue mode may treat an in-flight composer as the queued submit", () => {
+    expect(followupTurnStarted({
+      hookStarted: false,
+      lastPrompt: "上一轮",
+      size: 406,
+      originSize: 406,
+      want: "排队句",
+      composerInFlight: true,
+      expectedMode: "queue",
+    })).toBe(true);
+  });
+
+  test("a hook recorded after reset counts only when it is this prompt", () => {
     expect(followupTurnStarted({
       hookStarted: true,
+      hookPrompt: "天气？",
       lastPrompt: "你好",
       size: 406,
       originSize: 406,
       want: "天气？",
     })).toBe(true);
+    expect(followupTurnStarted({
+      hookStarted: true,
+      hookPrompt: "上一轮还在跑",
+      lastPrompt: "你好",
+      size: 406,
+      originSize: 406,
+      want: "停一下。我觉得你现在的实现特别有问题。",
+    })).toBe(false);
   });
 
   test("attachment-only followup needs the transcript to grow", () => {
