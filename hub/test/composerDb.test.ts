@@ -2673,6 +2673,47 @@ describe("on-demand composer scan", () => {
     raw.close();
   });
 
+  test("a primed cache sees a notification user and its reply after they fill in place", () => {
+    const raw = new Database(":memory:");
+    const put = seedLongChat(raw);
+    const cache = emptyComposerReadCache();
+    readComposerView(raw, cid, cache);
+    const note = "b85d65fc-7314-42af-943b-e56da6528f97";
+    put(`bubbleId:${cid}:${note}`, {
+      type: 1, text: "", requestId: "6e37f6f8-a967-4904-82f2-96306b54d91f",
+      createdAt: "2027-01-02T12:09:19.842Z", isSimulatedMsg: true, simulatedMsgReason: 3,
+    });
+    expect(readComposerView(raw, cid, cache)?.bubbles.some((b) => b.id === note)).toBe(true);
+    put(`bubbleId:${cid}:${note}`, {
+      type: 1, text: "<system_notification>Studio 已重启</system_notification>",
+      requestId: "6e37f6f8-a967-4904-82f2-96306b54d91f",
+      createdAt: "2027-01-02T12:09:19.842Z", isSimulatedMsg: true, simulatedMsgReason: 3,
+    });
+    const filledUser = readComposerView(raw, cid, cache);
+    expect(filledUser?.bubbles.find((b) => b.id === note)?.text).toContain("Studio 已重启");
+    put(`bubbleId:${cid}:${note}/s:0`, {
+      type: 2, text: "", createdAt: "2027-01-02T12:09:22.064Z",
+    });
+    put(`bubbleId:${cid}:${note}/s:4`, {
+      type: 2, text: "", createdAt: "2027-01-02T12:09:28.017Z",
+    });
+    readComposerView(raw, cid, cache);
+    put(`bubbleId:${cid}:${note}/s:0`, {
+      type: 2, text: "", thinking: { text: "The user wants me to briefly inform them" },
+      createdAt: "2027-01-02T12:09:22.064Z",
+    });
+    put(`bubbleId:${cid}:${note}/s:4`, {
+      type: 2, text: "刚才停掉的是上一轮用来验证对话层定位的 Studio 进程",
+      createdAt: "2027-01-02T12:09:28.017Z", turnDurationMs: 8822,
+    });
+    const watched = track(raw);
+    const done = readComposerView(watched.db, cid, cache);
+    expect(done?.bubbles.find((b) => b.id === `${note}/s:0`)?.thinking).toContain("briefly inform");
+    expect(done?.bubbles.find((b) => b.id === `${note}/s:4`)?.text).toContain("刚才停掉的是上一轮");
+    expect(fullLengthScans(watched.calls)).toEqual([]);
+    raw.close();
+  });
+
   test("a primed idle head does not length-scan history, and still notices open-step text", () => {
     const raw = new Database(":memory:");
     const put = seedLongChat(raw);

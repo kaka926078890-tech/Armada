@@ -743,9 +743,11 @@ function bubbleValueLengths(db: Kv, cid: string, start?: string, end?: string): 
 }
 
 function lastUserParent(bubbles: readonly ComposerBubble[]): string {
+  // Empty text still opens the turn. Notification bubbles land unloaded, then
+  // fill in place; watching the previous user would miss that fill.
   for (let i = bubbles.length - 1; i >= 0; i--) {
     const b = bubbles[i];
-    if (b?.type === 1 && b.text.trim()) return bubbleSplit(b.id)?.parent ?? b.id;
+    if (b?.type === 1) return bubbleSplit(b.id)?.parent ?? b.id;
   }
   return "";
 }
