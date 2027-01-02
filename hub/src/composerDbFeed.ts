@@ -124,6 +124,11 @@ export function startComposerFeed(opts: {
     return cache;
   };
 
+  const closeCursor = () => {
+    try { cursor?.close(); } catch { /* already closed */ }
+    cursor = null;
+  };
+
   const open = (): Database | null => {
     if (cursor) return cursor;
     const path = opts.cursorPath === undefined ? cursorDbPath() : opts.cursorPath;
@@ -135,6 +140,17 @@ export function startComposerFeed(opts: {
       return null;
     }
     return cursor;
+  };
+
+  // Cursor writes state.vscdb in WAL mode. A long-lived readonly bun connection
+  // can keep a snapshot from an earlier tick: r-babc191c finished the
+  // notification turn at 02:22:16, hub last ingested tools at 02:22:14, and the
+  // card stayed running until 02:39:49. Reopening each tick starts a new read
+  // snapshot so later commits are visible without waiting for the window to
+  // regain focus.
+  const refreshCursor = (): Database | null => {
+    closeCursor();
+    return open();
   };
 
   // reopen 只认读库 in flight：把本机 state.vscdb 的读法借给 RunService。
@@ -158,8 +174,7 @@ export function startComposerFeed(opts: {
       tickBody();
     } catch (err) {
       console.error("composer-db tick", err);
-      try { cursor?.close(); } catch { /* retry next tick */ }
-      cursor = null;
+      closeCursor();
     } finally {
       ticking = false;
     }
@@ -175,7 +190,7 @@ export function startComposerFeed(opts: {
       cursors.clear();
       return;
     }
-    const db = open();
+    const db = refreshCursor();
     if (!db) return;
 
     let runs = (opts.hub.query(
@@ -324,8 +339,7 @@ export function startComposerFeed(opts: {
       opts.runs.setComposerInFlightProbe(null);
       views.clear();
       promptCache.clear();
-      try { cursor?.close(); } catch { /* already closed */ }
-      cursor = null;
+      closeCursor();
     },
   };
 }
