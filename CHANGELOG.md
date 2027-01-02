@@ -49,6 +49,7 @@ Armada 按 **面** 发版：扩展、桌面、iOS、Android 可以不同号。RE
 
 ### 修复
 
+- 空 header 长对话里，后台任务通知用户气泡第一次落盘时文本可能还是空的。中台现在把这条空用户也当成当前开轮，随后原地填上的正文、思考和回复会在下一拍读到，卡片不用再等到窗口重新获得焦点才出结果。
 - 运行中 steer 不再把「上一轮还在 generating」当成这一句已经发出。扩展要看到这一句自己的 beforeSubmitPrompt 或 transcript 新用户句才 ACK。后一句已经落地、或卡片 completed 时，从未出现的 steered 标 failed，详情不再把这句假用户气泡挂在末尾（`r-fcfa0548`「停一下。我觉得你现在的实现特别有问题。」）。
 - 长对话按需读库：第一次仍整段装入，之后只核对当前轮长度和新增气泡。忙闲只读对话头；已停卡片不再每秒给全部历史气泡做 `length(value)` 指纹。已跟上的卡片只规划最后一条已见用户之后的气泡，历史工具/思考用集合判断是否发过。空头列表的长对话不再堵住中台主线程（`r-1b059366`）。
 - 卡片忙闲改跟 Cursor `conversationState.lastRun`：Agents Window 通知轮磁盘仍是 `aborted`+`unfinishedRunAt`+uuid 时，`lastRun.status===RUNNING` 且 runId 对上 live uuid 就继续转；`COMPLETED`/`FAILED`/`INTERRUPTED` 即使壳还在也收口。不再用通知显隐当执行态（`r-1b059366` 提前 completed，同时保住 `r-dc6e907a` / `r-f7b200f9` 停转）。Mac hub 与 Windows 扩展仍共用 `composerTurnInFlight`。
