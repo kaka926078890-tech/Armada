@@ -752,6 +752,34 @@ function lastUserParent(bubbles: readonly ComposerBubble[]): string {
   return "";
 }
 
+function parentOfId(id: string): string {
+  return bubbleSplit(id)?.parent ?? id;
+}
+
+/** Parents whose rows are still missing from the cache. The open user can land unloadable. */
+function unloadedParents(cache: ComposerReadCache): string[] {
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const id of cache.orderedIds) {
+    if (cache.loaded.has(id)) continue;
+    const parent = parentOfId(id);
+    if (seen.has(parent)) continue;
+    seen.add(parent);
+    out.push(parent);
+  }
+  return out;
+}
+
+function refreshWatchedTurns(db: Kv, cid: string, cache: ComposerReadCache): void {
+  // Count can stay put while an unloadable user fills in place. Retry those
+  // rows, and keep watching their parent even before lastParent can move.
+  loadMissingBubbles(db, cid, cache);
+  refreshParentRange(db, cid, cache.lastParent, cache);
+  for (const parent of unloadedParents(cache)) {
+    if (parent !== cache.lastParent) refreshParentRange(db, cid, parent, cache);
+  }
+}
+
 function assembleCachedBubbles(cache: ComposerReadCache, fromHeaders: boolean): ComposerBubble[] {
   const rows: { bubble: ComposerBubble; createdAt: number | null }[] = [];
   for (const id of cache.orderedIds) {
@@ -878,8 +906,11 @@ export function readComposerView(db: Kv, cid: string, cache?: ComposerReadCache)
     if (!fromHeaders) {
       const count = bubbleKeyCount(db, cid);
       if (count === cache.keyCount) {
-        refreshParentRange(db, cid, cache.lastParent, cache);
-        const bubbles = assembleCachedBubbles(cache, false);
+        refreshWatchedTurns(db, cid, cache);
+        let bubbles = assembleCachedBubbles(cache, false);
+        const nextParent = lastUserParent(bubbles);
+        if (nextParent && nextParent !== cache.lastParent) refreshParentRange(db, cid, nextParent, cache);
+        bubbles = assembleCachedBubbles(cache, false);
         cache.lastParent = lastUserParent(bubbles);
         return parseComposer(cid, composer, bubbles);
       }
@@ -889,6 +920,9 @@ export function readComposerView(db: Kv, cid: string, cache?: ComposerReadCache)
         cache.keyCount = count;
         loadMissingBubbles(db, cid, cache);
         refreshParentRange(db, cid, prev, cache);
+        for (const parent of unloadedParents(cache)) {
+          if (parent !== prev) refreshParentRange(db, cid, parent, cache);
+        }
         let bubbles = assembleCachedBubbles(cache, false);
         const nextParent = lastUserParent(bubbles);
         if (nextParent && nextParent !== prev) refreshParentRange(db, cid, nextParent, cache);
@@ -1378,8 +1412,12 @@ export function readComposerHead(
   let watch: string[];
   if (ids.length > 0) watch = ids;
   else if (cache?.primed && !cache.fromHeaders && cache.lastParent) {
-    const range = parentRange(cid, cache.lastParent);
-    const tail = bubbleValueLengths(db, cid, range.start, range.end);
+    const parents = new Set<string>([cache.lastParent, ...unloadedParents(cache)]);
+    const tail = new Map<string, number>();
+    for (const parent of parents) {
+      const range = parentRange(cid, parent);
+      for (const [id, n] of bubbleValueLengths(db, cid, range.start, range.end)) tail.set(id, n);
+    }
     watch = [`count:${bubbleKeyCount(db, cid)}`, ...[...tail.entries()].map(([id, n]) => `${id}#${n}`).sort()];
   } else watch = bubbleRowFingerprint(db, cid);
   return { generationId: gen, idleKey: composerIdleKey(status, gen, watch, lastRunOf(o)) };

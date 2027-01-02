@@ -2714,6 +2714,46 @@ describe("on-demand composer scan", () => {
     raw.close();
   });
 
+  test("a primed cache retries a notification user that first landed unloadable", () => {
+    const raw = new Database(":memory:");
+    const put = seedLongChat(raw);
+    const cache = emptyComposerReadCache();
+    readComposerView(raw, cid, cache);
+    const note = "5f4c3000-125f-4dbf-9b39-c058fd071b39";
+    raw.query("INSERT OR REPLACE INTO cursorDiskKV (key, value) VALUES (?1,?2)").run(`bubbleId:${cid}:${note}`, "");
+    put(`bubbleId:${cid}:${note}/t:call-ce58fda6`, {
+      type: 2, text: "", createdAt: "2027-01-02T17:51:28.155Z",
+      toolFormerData: { name: "read_file_v2", status: "completed" },
+    });
+    const unloaded = readComposerView(raw, cid, cache);
+    expect(unloaded?.bubbles.some((b) => b.id === note)).toBe(false);
+    expect(unloaded?.bubbles.some((b) => b.toolName === "read_file_v2" && b.id.startsWith(note))).toBe(true);
+    put(`bubbleId:${cid}:${note}/s:0`, { type: 2, text: "", createdAt: "2027-01-02T17:51:26.485Z" });
+    put(`bubbleId:${cid}:${note}/s:4`, { type: 2, text: "", createdAt: "2027-01-02T17:51:30.876Z" });
+    readComposerView(raw, cid, cache);
+    put(`bubbleId:${cid}:${note}`, {
+      type: 1, text: "<system_notification>旧的 Studio 进程已经停掉</system_notification>",
+      requestId: "7f0c5085-0b44-4b4f-8087-a667e1daf1f9",
+      createdAt: "2027-01-02T17:51:24.646Z", isSimulatedMsg: true, simulatedMsgReason: 3,
+    });
+    put(`bubbleId:${cid}:${note}/s:0`, {
+      type: 2, text: "", thinking: { text: "The user wants me to briefly inform them" },
+      createdAt: "2027-01-02T17:51:26.485Z",
+    });
+    put(`bubbleId:${cid}:${note}/s:4`, {
+      type: 2, text: "旧的 Studio 进程已经停掉，这是重启时主动结束的。",
+      createdAt: "2027-01-02T17:51:30.876Z", turnDurationMs: 6770,
+    });
+    const watched = track(raw);
+    const done = readComposerView(watched.db, cid, cache);
+    expect(done?.bubbles.find((b) => b.id === note)?.text).toContain("旧的 Studio 进程已经停掉");
+    expect(done?.bubbles.find((b) => b.id === `${note}/s:0`)?.thinking).toContain("briefly inform");
+    expect(done?.bubbles.find((b) => b.id === `${note}/s:4`)?.text).toContain("旧的 Studio 进程已经停掉");
+    expect(cache.lastParent).toBe(note);
+    expect(fullLengthScans(watched.calls)).toEqual([]);
+    raw.close();
+  });
+
   test("a primed idle head does not length-scan history, and still notices open-step text", () => {
     const raw = new Database(":memory:");
     const put = seedLongChat(raw);
